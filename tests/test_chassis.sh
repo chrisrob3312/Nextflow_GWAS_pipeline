@@ -506,11 +506,11 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
     RD="$(ls -d "${C}"/results/study_cohort/run_record/*/ 2>/dev/null | head -1)"; RD="${RD%/}"
     CX="$(awk -F'\t' 'NR > 1 && $1 == "combine" {print $14}' "${RD}/trace.tsv" 2>/dev/null)"
     T2="${C}/results/study_cohort/gwas/os/lead_snp_comparison.tsv"
-    [[ $rc -eq 0 && "$CX" == 0 ]] && [[ "$(row 1:100 "$T2")|$(row 2:100 "$T2")|$(row 23:100 "$T2")" == "yes|yes|holds|no|no|opposite_direction|NA|no|missing_from_comparison" ]] \
+    [[ $rc -eq 0 && "$CX" == 0 ]] && [[ "$(row 1:100 "$T2")|$(row 2:100 "$T2")|$(row 23:100 "$T2")|$(row 3:100 "$T2")" == "yes|yes|holds|no|no|opposite_direction|NA|no|missing_from_comparison|yes|yes|holds" ]] \
         && grep -qx "## primary=${C}/results/pooled_unadjusted/gwas/os/POOLED.sumstats.gz" "$T2" && grep -qx "## comparison=${C}/results/study_cohort/gwas/os/POOLED.sumstats.gz" "$T2" \
-        && grep -qx '## n_lead=3' "$T2" && grep -q 'lead_snp_primary=pooled_unadjusted .*results/pooled_unadjusted/gwas/os/POOLED.sumstats.gz=' \
+        && grep -qx '## n_lead=4' "$T2" && grep -qx '## n_untested_in_primary=0' "$T2" && grep -q 'lead_snp_primary=pooled_unadjusted .*results/pooled_unadjusted/gwas/os/POOLED.sumstats.gz=' \
                <<< "$(awk -F'\t' 'NR > 1 && $1 == "combine" {print $10, $11}' "${RD}/trace.tsv")" \
-        && ok "ARM=study_cohort once the reference exists: STEP 2 writes results/study_cohort/gwas/os/lead_snp_comparison.tsv (holds, opposite, missing), the reference an input of the combine row" \
+        && ok "ARM=study_cohort once the reference exists: STEP 2 writes results/study_cohort/gwas/os/lead_snp_comparison.tsv with --all (every reference variant, 3:100 at P = 0.5 included: holds, opposite, missing), the reference an input of the combine row" \
         || bad "STEP 2 comparison: rc=$rc CX=$CX $(cat "$T2" 2>&1 | tail -4) $(tail -3 "${C}"/logs/combine_os_*.out 2>/dev/null)"
 else
     echo "  (real R with data.table and optparse, or real .rds files in the stub bundle, not available: the STEP 2 end-to-end check skipped)"
