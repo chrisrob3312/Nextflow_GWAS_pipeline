@@ -309,8 +309,11 @@ is in both, as in the main model).
 
 **The comparison table (decided 18 Nov 2026).** With `LEAD_SNP_PRIMARY` set, STEP 2 of the study-cohort
 launch runs `bin/lead_snp_comparison.sh` per trait and writes
-`results/study_cohort/gwas/<trait>/lead_snp_comparison.tsv`. A **lead SNP** is a variant with
-`P_TOTAL < LEAD_SNP_P` (1e-5) in the primary model, the reference's
+`results/study_cohort/gwas/<trait>/lead_snp_comparison.tsv`. A **lead SNP** is every variant of the
+primary model, i.e. every MR-MEGA lead the two refits were given (`--all`; decided 30 Nov 2026, so the
+table cannot come out empty because the whole-cohort refit is weaker than MR-MEGA; one with no `P_TOTAL`
+in the primary is listed as `untested_in_primary` and never holds). The primary model is the
+reference's
 `results/pooled_unadjusted/gwas/<trait>/POOLED.sumstats.gz`; it is looked up by `ID` (`chr:pos:ref:alt`,
 so the effect allele is the same) in the comparison model, this launch's `POOLED.sumstats.gz`, and it
 **holds** when its `BETA_TOTAL` has the same sign there (neither 0) **and** `P_TOTAL < 0.05` there
@@ -421,7 +424,9 @@ the chromosomes, plots each analysed stratum's QQ for `P_JOINT` and `P_TOTAL` (`
 and writes their genomic-control lambdas to `lambda_gc.tsv` (trait, stratum, P column, lambda, number of
 P values; also into the run record, section 9: the PC count is chosen from these), and pools the analysed
 strata into `POOLED.ivw_descriptive.sumstats.gz` (a
-descriptive IVW / random-effects summary), whose `##` lines name the strata pooled, the strata
+descriptive IVW fixed-effect summary with I² per variant; decided 30 Nov 2026, as the random-effects REML
+fit per variant would have taken ~80 h genome-wide in a 4 h job; MR-MEGA is the cross-ancestry test),
+whose `##` lines name the strata pooled, the strata
 skipped and the backgrounds. Its `P_JOINT` is Fisher's combination of the strata's (descriptive; its
 `## P_JOINT=` line says so): the plots, `bin/filter_gwas_results.py`, the local-ancestry PRS fallback,
 GxG hit selection and the Nextflow region / MAGMA / lambda steps read that line, default to `P_TOTAL` on

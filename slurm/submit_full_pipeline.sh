@@ -678,8 +678,9 @@ if [[ -n "${GWAS_RUN_DIR:-}" ]]; then
     mkdir -p "${GWAS_RUN_DIR}/lambda_gc.d"; tail -n +2 "${LAMBDA_TSV}" > "${GWAS_RUN_DIR}/lambda_gc.d/${GWAS_TRAIT}.tsv"
 fi
 
-# 4. Pool the analysed strata (the same ancestry background across strata). Descriptive: an IVW /
-#    random-effects summary of per-stratum estimates, named so (POOLED.ivw_descriptive), with the
+# 4. Pool the analysed strata (the same ancestry background across strata). Descriptive: an IVW
+#    fixed-effect summary with Q / I2 (decided 30 Nov 2026; random-effects REML took ~80 h
+#    genome-wide in a 4 h job), named so (POOLED.ivw_descriptive), with the
 #    strata pooled, the strata skipped and the backgrounds in its "##" lines.
 POOLED_OUT="${GWAS_DIR}/POOLED.ivw_descriptive.sumstats.gz"
 if [[ ${#ANALYSED[@]} -lt 2 ]]; then
@@ -691,18 +692,19 @@ else
         --input_dir "${GWAS_DIR}" \
         --strata "$(join "${ANALYSED[@]}")" \
         --strata_skipped "$(join ${SKIPPED[@]+"${SKIPPED[@]}"})" \
-        --method random \
+        --method fixed \
         --output "${POOLED_OUT}" \
         --threads 8
 fi
 
-# 5. LEAD_SNP_PRIMARY (the study-cohort sensitivity; a STRATA_LIST=POOLED launch): each lead SNP of the
-#    primary run's whole-cohort fit (P_TOTAL < LEAD_SNP_P) beside this run's estimate; it holds when the
-#    direction is the same and P_TOTAL < 0.05 here. A lead SNP missing here is named and never holds.
+# 5. LEAD_SNP_PRIMARY (the study-cohort sensitivity; a STRATA_LIST=POOLED launch): every variant of the
+#    primary run's whole-cohort fit, i.e. every MR-MEGA lead it was given (--all; decided 30 Nov 2026),
+#    beside this run's estimate; it holds when the direction is the same and P_TOTAL < 0.05 here. A lead
+#    SNP missing here, or untested in either fit, is named and never holds.
 if [[ -n "${LEAD_SNP_PRIMARY:-}" ]]; then
     PRIMARY_SS="${SCRIPT_DIR}/results/${LEAD_SNP_PRIMARY}/gwas/${GWAS_TRAIT}/POOLED.sumstats.gz"
     rr_args "${GWAS_TRAIT} ${STRATA_LIST} lead_snp_primary=${LEAD_SNP_PRIMARY}" "${PRIMARY_SS}"
-    "${SCRIPT_DIR}/bin/lead_snp_comparison.sh" --primary "${PRIMARY_SS}" \
+    "${SCRIPT_DIR}/bin/lead_snp_comparison.sh" --primary "${PRIMARY_SS}" --all \
         --comparison "${GWAS_DIR}/POOLED.sumstats.gz" --output "${GWAS_DIR}/lead_snp_comparison.tsv"
 fi
 EOF

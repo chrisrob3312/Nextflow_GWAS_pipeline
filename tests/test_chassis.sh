@@ -460,6 +460,17 @@ out="$("$LC" --p 1e-12 --primary "${TD}/primary.gz" --comparison "${TD}/comparis
 [[ $rc -eq 0 ]] && grep -qx '## note=no lead SNP: no variant has P_TOTAL < 1e-12 in the primary model (7 variants with a P_TOTAL); nothing to compare' "${TD}/none.tsv" \
     && grep -qx '## n_lead=0' "${TD}/none.tsv" && [[ "$(grep -vc '^##' "${TD}/none.tsv")" -eq 1 && "$(grep -v '^##' "${TD}/none.tsv")" == ID$'\t'* ]] \
     && ok "no lead SNP: the header, a note saying so and the column header; exit 0" || bad "no leads: rc=$rc $out $(cat "${TD}/none.tsv")"
+# --all (decided 30 Nov 2026: every MR-MEGA lead in the table): every primary variant whatever its P, an untested one last
+{ zcat "${TD}/primary.gz"; printf 'POOLED\t8\t800\t8:800:A:G\tA\tG\tNA\tNA\tNA\n'; } | gzip > "${TD}/primary_na.gz"
+out="$("$LC" --all --primary "${TD}/primary_na.gz" --comparison "${TD}/comparison.gz" --output "${TD}/all.tsv" 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] && grep -qx '## lead_rule=every variant of the primary model (its VARIANT_INCLUDE list: the MR-MEGA leads), whatever its P (--all)' "${TD}/all.tsv" \
+    && [[ "$(grep -v '^##' "${TD}/all.tsv" | awk -F'\t' 'NR > 1 {print $1}' | paste -sd, -)" == "1:100:A:G,2:200:C:T,3:300:G:A,4:400:T:C,5:500:A:C,6:600:A:T,7:700:C:G,8:800:A:G" ]] \
+    && [[ "$(row 6:600:A:T "${TD}/all.tsv")" == "yes|no|p_not_below_0.05" && "$(row 8:800:A:G "${TD}/all.tsv")" == "NA|no|untested_in_primary" ]] \
+    && grep -qx '## n_lead=8' "${TD}/all.tsv" && grep -qx '## n_untested_in_primary=1' "${TD}/all.tsv" \
+    && ok "--all: every primary variant listed whatever its P (8, incl. P = 1e-5 and 0.2), one untested in the primary last, never holding" || bad "--all: rc=$rc $out $(cat "${TD}/all.tsv")"
+out="$("$LC" --all --p 1e-5 --primary "${TD}/primary.gz" --comparison "${TD}/comparison.gz" --output "${TD}/x.tsv" 2>&1)"; rc=$?
+[[ $rc -eq 2 ]] && has "$out" "--p and --all together" && ok "--all with --p: refused (exit 2)" || bad "--all --p: rc=$rc $out"
+grep -q -- '--primary "${PRIMARY_SS}" --all' "${C}/slurm/submit_full_pipeline.sh" && ok "STEP 2 builds the study-cohort table with --all" || bad "STEP 2 does not pass --all"
 zcat "${TD}/comparison.gz" | sed 's/^P_TOTAL/P_X/' > "${TD}/nop.tsv"
 out="$("$LC" --primary "${TD}/primary.gz" --comparison "${TD}/nop.tsv" --output "${TD}/x.tsv" 2>&1)"; rc=$?
 [[ $rc -eq 1 && ! -e "${TD}/x.tsv" ]] && has "$out" "${TD}/nop.tsv lacks column(s) P_TOTAL" && ok "a comparison table without P_TOTAL: exit 1, naming the column, no table" || bad "no P_TOTAL: rc=$rc $out"
@@ -1516,7 +1527,7 @@ else
 fi
 
 section "CP-23: meta_analyze_strata.R: no single-stratum 'pooled' values, MAC over contributors, METHOD, sorted on the pooled P"
-check "STEP 2 passes --method explicitly" grep -q -- '--method random' "${C}/slurm/submit_full_pipeline.sh"
+check "STEP 2 pools with --method fixed (decided 30 Nov 2026: IVW for the descriptive file; REML took ~80 h genome-wide)" grep -q -- '--method fixed' "${C}/slurm/submit_full_pipeline.sh"
 if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
     TD="${W}/cp23"; rm -rf "${TD:?}"; mkdir -p "$TD"
     "${REAL_RSCRIPT}" -e '
@@ -1536,6 +1547,11 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
         unique(p[N_STRATA == 2]$METHOD), "|", all(c("Q_HET_NAIVE", "P_HET_NAIVE", "I2_NAIVE") %in% names(p)), any(c("Q_HET", "P_HET", "I2") %in% names(p)), "\n")' "${TD}/P.gz" 2>&1)"
     [[ "$out" == "1 TRUE | 60 NA 40 | v3 TRUE | IVW | TRUE FALSE " ]] && grep -qx '## sorted_on=P_TOTAL (pooled total-dose effect)' <<< "$(zcat "${TD}/P.gz" | sed -n 1,6p)" \
         && ok "a variant in one stratum: N_STRATA 1, every pooled value NA; MAC over contributing strata (60, NA, 40); METHOD set; top row the smallest P_TOTAL; heterogeneity *_NAIVE" || bad "meta CP-23: $out"
+    v3="$("${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages(library(data.table)); p <- fread(commandArgs(TRUE)[1])[ID == "v3"]
+        cat(sprintf("%.10f %.10f %.6f %s", p$BETA_TOTAL, p$SE_TOTAL, p$I2_STRATA_TOTAL, p$METHOD))' "${TD}/P.gz" 2>&1)"
+    [[ "$v3" == "0.9000000000 0.0353553391 0.000000 IVW" ]] \
+        && ok "fixed effect on whole columns (30 Nov 2026): v3 at 0.9 / SE 0.05 in both strata pools to 0.9, SE 0.05/sqrt(2), I2 0, METHOD IVW" \
+        || bad "IVW arithmetic: $v3"
     out="$("${REAL_RSCRIPT}" "${C}/bin/meta_analyze_strata.R" --input_dir "$TD" --strata S1,S3 --method fixed --output "${TD}/Q.gz" --threads 1 2>&1)"; rc=$?
     [[ $rc -ne 0 ]] && has "$out" "is pooled as stratum S3 but its STRATUM column says S9" && ok "the input's STRATUM column is kept and checked, not re-derived" || bad "STRATUM check: rc=$rc"
 fi

@@ -3,7 +3,7 @@
 # lead_snp_comparison.sh: each lead SNP of a primary model beside its estimate in a comparison
 # model (the study-cohort sensitivity; docs/WORKFLOW.md, "Study-cohort sensitivity")
 # ============================================================================
-# usage: bin/lead_snp_comparison.sh --primary FILE --comparison FILE --output FILE [--p P]
+# usage: bin/lead_snp_comparison.sh --primary FILE --comparison FILE --output FILE [--p P | --all]
 #   --primary     the model the lead SNPs come from: a GWAS table (.gz or plain, '##' lines
 #                 allowed), e.g. the whole-cohort refit without the study covariate,
 #                 results/pooled_unadjusted/gwas/<trait>/POOLED.sumstats.gz
@@ -11,6 +11,10 @@
 #                 results/study_cohort/gwas/<trait>/POOLED.sumstats.gz
 #   --p P         a lead SNP: P_TOTAL < P in the primary model (default LEAD_SNP_P: the
 #                 environment, else the settings file, else 5e-8; bin/run_record.sh)
+#   --all         every variant of the primary model is a lead SNP, whatever its P (decided 30 Nov
+#                 2026 for the study-cohort sensitivity: the refits test only the MR-MEGA lead list,
+#                 so every MR-MEGA lead goes in the table); one with no P_TOTAL in the primary is
+#                 listed with note untested_in_primary and never holds
 # The rule (decided 18 Nov 2026): a lead SNP HOLDS when, in the comparison model, its effect has
 # the same direction as in the primary model (BETA_TOTAL of the same sign, neither 0) AND
 # P_TOTAL < 0.05 (strictly: P = 0.05 does not hold). A lead SNP missing from the comparison
@@ -33,17 +37,19 @@
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/run_record.sh"   # rr_domain_problem, gs_effective
 HOLD_P=0.05      # decided 18 Nov 2026: a lead SNP holds at P_TOTAL < 0.05 in the comparison model
-PRIMARY=""; COMPARISON=""; OUT=""; P=""
+PRIMARY=""; COMPARISON=""; OUT=""; P=""; ALL=0
 while [[ $# -gt 0 ]]; do case "$1" in
     --primary) PRIMARY="${2:-}"; shift 2 ;;
     --comparison) COMPARISON="${2:-}"; shift 2 ;;
     --output) OUT="${2:-}"; shift 2 ;;
     --p) P="${2:-}"; shift 2 ;;
+    --all) ALL=1; shift ;;
     -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
 esac; done
 [[ -n "$PRIMARY" && -n "$COMPARISON" && -n "$OUT" ]] \
-    || { echo "usage: $0 --primary FILE --comparison FILE --output FILE [--p P]" >&2; exit 2; }
+    || { echo "usage: $0 --primary FILE --comparison FILE --output FILE [--p P | --all]" >&2; exit 2; }
+[[ "$ALL" -eq 0 || -z "$P" ]] || { echo "ERROR: --p and --all together: --all lists every variant of the primary model" >&2; exit 2; }
 [[ -n "$P" ]] || P="$(gs_effective LEAD_SNP_P)"
 problem="$(rr_domain_problem LEAD_SNP_P "$P")"; [[ -z "$problem" ]] || { echo "ERROR: --p ${P}: ${problem}" >&2; exit 2; }
 for f in "$PRIMARY" "$COMPARISON"; do [[ -s "$f" ]] || { echo "ERROR: ${f} is missing or empty" >&2; exit 1; }; done
@@ -56,7 +62,7 @@ gzip -cdf "$COMPARISON" > "${TMP}/comparison.tsv" 2>/dev/null || { echo "ERROR: 
 # The comparison model is read first (which=c), then the primary (which=p): each lead SNP of the
 # primary is looked up as it is read. Rows go to rows (unsorted), the '##' lines to meta, the
 # summary to summary.
-awk -v lead="$P" -v hold="$HOLD_P" -v fp="$PRIMARY" -v fc="$COMPARISON" \
+awk -v lead="$P" -v all="$ALL" -v hold="$HOLD_P" -v fp="$PRIMARY" -v fc="$COMPARISON" \
     -v rows="${TMP}/rows" -v metaf="${TMP}/meta" -v summ="${TMP}/summary" '
     function isnum(x) { return x ~ /^[-+]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][-+]?[0-9]+)?$/ }
     function sgn(x) { return (x + 0 > 0) ? 1 : ((x + 0 < 0) ? -1 : 0) }
@@ -101,13 +107,18 @@ awk -v lead="$P" -v hold="$HOLD_P" -v fp="$PRIMARY" -v fc="$COMPARISON" \
         if (id in seen) fail("ID " id " appears twice in " fp)
         seen[id] = 1
         pp = $(col["p", "P_TOTAL"])
-        if (!isnum(pp)) next
-        n_prim++
-        if (!(pp + 0 < lead + 0)) next
-        n_lead++
-        pb = $(col["p", "BETA_TOTAL"]); ps = $(col["p", "SE_TOTAL"])
         chr = (("p", "CHR") in col) ? $(col["p", "CHR"]) : "NA"
         pos = (("p", "POS") in col) ? $(col["p", "POS"]) : "NA"
+        if (!isnum(pp)) {
+            if (all + 0 != 1) next
+            n_lead++; n_untp++                                   # --all: listed, never holds
+            print id, na(chr), na(pos), "NA", "NA", "NA", "NA", "NA", "NA", "NA", "no", "untested_in_primary" > rows
+            next
+        }
+        n_prim++
+        if (all + 0 != 1 && !(pp + 0 < lead + 0)) next
+        n_lead++
+        pb = $(col["p", "BETA_TOTAL"]); ps = $(col["p", "SE_TOTAL"])
         if (!(id in cb)) {
             bc = sc = pc = "NA"; sd = "NA"; h = "no"; note = "missing_from_comparison"
             n_miss++; missing = missing " " id
@@ -125,7 +136,7 @@ awk -v lead="$P" -v hold="$HOLD_P" -v fp="$PRIMARY" -v fc="$COMPARISON" \
         if (err) exit 1
         printf "" > rows
         out = "## table=lead-SNP comparison: each lead SNP of the primary model beside its estimate in the comparison model\n"
-        out = out "## lead_rule=P_TOTAL < " lead " in the primary model (LEAD_SNP_P)\n"
+        out = out (all + 0 == 1 ? "## lead_rule=every variant of the primary model (its VARIANT_INCLUDE list: the MR-MEGA leads), whatever its P (--all)\n" : "## lead_rule=P_TOTAL < " lead " in the primary model (LEAD_SNP_P)\n")
         out = out "## holds_rule=same direction (BETA_TOTAL of the same sign, neither 0) AND P_TOTAL < " hold " in the comparison model (P = " hold " does not hold); a lead SNP missing from, or untested in, the comparison model does not hold\n"
         out = out "## effect=BETA_TOTAL / SE_TOTAL / P_TOTAL: the total-dose 1-df test, per ALT allele; the models joined on ID (chr:pos:ref:alt), so the effect allele is the same in both\n"
         out = out "## trait=" ((("p", "trait") in meta) ? meta["p", "trait"] : m("c", "trait")) "\n"
@@ -138,15 +149,18 @@ awk -v lead="$P" -v hold="$HOLD_P" -v fp="$PRIMARY" -v fc="$COMPARISON" \
         out = out "## covariates_comparison_only=" oc "\n## covariates_primary_only=" op "\n"
         out = out "## n_variants_primary=" n_prim + 0 "\n## n_variants_comparison=" n_comp + 0 "\n"
         out = out "## n_lead=" n_lead + 0 "\n## n_holds=" n_hold + 0 "\n## n_does_not_hold=" n_no + 0 "\n"
+        if (all + 0 == 1) out = out "## n_untested_in_primary=" n_untp + 0 "\n"
         out = out "## n_missing_from_comparison=" n_miss + 0 "\n## n_untested_in_comparison=" n_unt + 0 "\n"
+        rule_has  = (all + 0 == 1) ? "in the primary model (--all)" : "has P_TOTAL < " lead " in the primary model"
+        rule_with = (all + 0 == 1) ? "in the primary model (--all)" : "with P_TOTAL < " lead " in the primary model"
         if (n_lead + 0 == 0)
-            out = out "## note=no lead SNP: no variant has P_TOTAL < " lead " in the primary model (" n_prim + 0 " variants with a P_TOTAL); nothing to compare\n"
+            out = out "## note=no lead SNP: no variant " rule_has " (" n_prim + 0 " variants with a P_TOTAL); nothing to compare\n"
         printf "%s", out > metaf
         if (n_lead + 0 == 0) {
-            printf "Lead-SNP comparison: no variant has P_TOTAL < %s in %s (%d with a P_TOTAL); header and note only\n", lead, fp, n_prim > summ
+            printf "Lead-SNP comparison: no variant %s, %s (%d with a P_TOTAL); header and note only\n", rule_has, fp, n_prim > summ
         } else {
-            printf "Lead-SNP comparison: %d lead SNP(s) with P_TOTAL < %s in %s; in %s: %d hold (same direction, P_TOTAL < %s), %d do not, %d untested, %d missing\n", \
-                n_lead, lead, fp, fc, n_hold, hold, n_no, n_unt, n_miss > summ
+            printf "Lead-SNP comparison: %d lead SNP(s) %s, %s; in %s: %d hold (same direction, P_TOTAL < %s), %d do not, %d untested, %d missing%s\n", \
+                n_lead, rule_with, fp, fc, n_hold, hold, n_no, n_unt, n_miss, (all + 0 == 1 ? "; " n_untp + 0 " untested in the primary" : "") > summ
         }
         if (n_miss + 0 > 0) printf "WARNING: %d lead SNP(s) not in the comparison model, counted as not holding:%s\n", n_miss, missing > "/dev/stderr"
     }' which=c "${TMP}/comparison.tsv" which=p "${TMP}/primary.tsv"
@@ -155,7 +169,8 @@ mkdir -p "$(dirname "$OUT")"
 {
     cat "${TMP}/meta"
     printf 'ID\tCHR\tPOS\tbeta_primary\tse_primary\tp_primary\tbeta_comparison\tse_comparison\tp_comparison\tsame_direction\tholds\tnote\n'
-    LC_ALL=C sort -t$'\t' -k6,6g -k1,1 "${TMP}/rows"
+    awk -F'\t' '$6 != "NA"' "${TMP}/rows" | LC_ALL=C sort -t$'\t' -k6,6g -k1,1    # smallest p_primary first
+    awk -F'\t' '$6 == "NA"' "${TMP}/rows" | LC_ALL=C sort -t$'\t' -k1,1            # untested in the primary last
 } > "${OUT}.tmp.$$"
 mv -f "${OUT}.tmp.$$" "$OUT"
 echo "$(cat "${TMP}/summary"); written to ${OUT}"

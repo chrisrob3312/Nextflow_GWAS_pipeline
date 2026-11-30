@@ -4,8 +4,10 @@
 # Meta-analyse Tractor-GENESIS results across ancestry strata -> POOLED
 # ============================================================================
 # Combines per-stratum summary statistics (EUR, AAC, LAT1, LAT2, EAS, SAS,
-# OTHER) into one pooled result per variant using inverse-variance
-# random-effects meta-analysis (metafor if installed, else IVW fallback).
+# OTHER) into one pooled result per variant using inverse-variance (IVW) meta-analysis:
+# --method fixed (what STEP 2 runs since 30 Nov 2026; computed on whole columns, seconds per
+# million variants) or --method random (metafor REML per variant, ~30 ms each: ~80 h genome-wide,
+# kept for small sets and checks). The file is descriptive; MR-MEGA is the cross-ancestry test.
 #
 # Tractor-GENESIS output has one BETA/SE per ancestry background per stratum
 # (BETA_EUR, BETA_AFR, BETA_AMR ...). The same background is meta-analysed
@@ -100,8 +102,67 @@ fisher_p <- function(p) {
     pchisq(-2 * sum(log(p)), df = 2 * length(p), lower.tail = FALSE)
 }
 
+# Fixed effect on whole columns (30 Nov 2026): the same arithmetic as pool() and fisher_p(), done
+# once per column instead of once per variant. The per-variant loop below took ~10 s per 20,000
+# variants (about 1.5 h genome-wide); this takes seconds. tests/test_chassis.sh checks the two equal.
+pool_fixed_columns <- function(all, bg, has_total, strata_order) {
+    ids <- all[, .(CHR = CHR[1L], POS = POS[1L], REF = REF[1L], ALT = ALT[1L], N = sum(N, na.rm = TRUE), N_STRATA = .N), by = ID]
+    ids[, N := as.numeric(N)]
+    strata_str <- rep("", nrow(ids))
+    for (s in strata_order) {
+        has <- ids$ID %chin% all$ID[all$STRATUM == s]
+        strata_str <- ifelse(has, ifelse(nzchar(strata_str), paste0(strata_str, ";", s), s), strata_str)
+    }
+    ids[, STRATA := strata_str]
+    pool_cols <- function(bcol, scol) {          # columns of pool(): beta, se, p, i2, n, method
+        x <- data.table(ID = all$ID, b = all[[bcol]], s = all[[scol]])
+        x[, ok := !is.na(b) & !is.na(s) & s > 0]
+        x[, w := fifelse(ok, 1 / s^2, 0)]
+        x[, wb := fifelse(ok, w * b, 0)]
+        x[, oki := as.integer(ok)]
+        a <- x[, .(k = sum(oki), sw = sum(w), swb = sum(wb)), by = ID]
+        a[, bm := swb / sw]
+        x[a, bm := i.bm, on = "ID"]
+        x[, wq := fifelse(ok, w * (b - bm)^2, 0)]
+        a[x[, .(Q = sum(wq)), by = ID], Q := i.Q, on = "ID"]
+        a <- a[match(ids$ID, a$ID)]
+        k <- a$k; pooled_ok <- k >= 2
+        beta <- fifelse(pooled_ok, a$bm, NA_real_); se <- fifelse(pooled_ok, sqrt(1 / a$sw), NA_real_)
+        df <- k - 1; Q <- a$Q
+        list(beta = beta, se = se, p = fifelse(pooled_ok, 2 * pnorm(-abs(beta / se)), NA_real_),
+             i2 = fifelse(pooled_ok, fifelse(Q > 0, pmax(0, (Q - df) / Q * 100), 0), NA_real_),
+             n = k, method = fifelse(pooled_ok, "IVW", NA_character_), contrib = a$k)
+    }
+    out <- copy(ids)
+    if (has_total) {
+        m <- pool_cols("BETA_TOTAL", "SE_TOTAL")
+        out[, `:=`(BETA_TOTAL = m$beta, SE_TOTAL = m$se, P_TOTAL = m$p, I2_STRATA_TOTAL = m$i2, N_STRATA_TOTAL = m$n, METHOD = m$method)]
+    } else out[, METHOD := NA_character_]
+    lp <- data.table(ID = all$ID, l = fifelse(!is.na(all$P_JOINT) & all$P_JOINT > 0, log(all$P_JOINT), 0),
+                     v = as.integer(!is.na(all$P_JOINT) & all$P_JOINT > 0))
+    f <- lp[, .(S = sum(l), c = sum(v)), by = ID][match(ids$ID, ID)]
+    out[, P_JOINT := fifelse(N_STRATA >= 2 & f$c > 0, pchisq(-2 * f$S, df = 2 * f$c, lower.tail = FALSE), NA_real_)]
+    for (a in bg) {
+        bcol <- paste0("BETA_", a); scol <- paste0("SE_", a); mac_col <- paste0("MAC_", a)
+        m <- pool_cols(bcol, scol)
+        if (mac_col %in% names(all)) {
+            contributing <- !is.na(all[[bcol]]) & !is.na(all[[scol]]) & all[[scol]] > 0
+            mc <- data.table(ID = all$ID, v = fifelse(contributing & !is.na(all[[mac_col]]), as.numeric(all[[mac_col]]), 0))[
+                , .(S = sum(v)), by = ID][match(ids$ID, ID)]
+            out[, (mac_col) := fifelse(m$contrib > 0, mc$S, NA_real_)]
+        } else out[, (mac_col) := NA_real_]
+        out[, (bcol) := m$beta]
+        out[, (scol) := m$se]
+        out[, (paste0("Z_", a)) := fifelse(!is.na(m$se) & m$se > 0, m$beta / m$se, NA_real_)]
+        out[, (paste0("P_", a)) := m$p]
+        out[, (paste0("I2_STRATA_", a)) := m$i2]
+        out[, (paste0("N_STRATA_", a)) := m$n]
+    }
+    out
+}
+
 cat("Running meta-analysis on", length(unique(all$ID)), "variants...\n")
-pooled <- all[, {
+pooled <- if (opt$method == "fixed") pool_fixed_columns(all, bg, has_total, names(dt_list)) else all[, {
     out <- list(CHR = CHR[1], POS = POS[1], REF = REF[1], ALT = ALT[1],
                 N = as.numeric(sum(N, na.rm = TRUE)), N_STRATA = .N, STRATA = paste(STRATUM, collapse = ";"))
     if (has_total) {
@@ -131,12 +192,20 @@ pooled <- all[, {
 # Heterogeneity across ancestry BACKGROUNDS of the pooled estimates: a naive Cochran's Q that
 # ignores the covariance between backgrounds (the adapter's Q_HET / P_HET / I2 use it), hence the
 # _NAIVE names, so the two never share a column name (CP-23)
-pooled[, c("Q_HET_NAIVE", "DF_HET_NAIVE", "P_HET_NAIVE", "I2_NAIVE") := {
-    b <- unlist(.SD[, paste0("BETA_", bg), with = FALSE]); s <- unlist(.SD[, paste0("SE_", bg), with = FALSE])
-    ok <- !is.na(b) & !is.na(s) & s > 0
-    if (sum(ok) >= 2) { w <- 1 / s[ok]^2; bm <- sum(w * b[ok]) / sum(w); Q <- sum(w * (b[ok] - bm)^2); df <- sum(ok) - 1
-        list(Q, df, pchisq(Q, df, lower.tail = FALSE), if (Q > 0) max(0, (Q - df) / Q * 100) else 0) } else list(NA_real_, NA_integer_, NA_real_, NA_real_)
-}, by = ID]
+# On whole columns (30 Nov 2026; it was a per-variant loop): the same arithmetic, backgrounds in order.
+local({
+    n <- nrow(pooled); sw <- swb <- numeric(n); k <- integer(n)
+    B <- lapply(bg, function(a) pooled[[paste0("BETA_", a)]]); S <- lapply(bg, function(a) pooled[[paste0("SE_", a)]])
+    OK <- lapply(seq_along(bg), function(j) !is.na(B[[j]]) & !is.na(S[[j]]) & S[[j]] > 0)
+    W <- lapply(seq_along(bg), function(j) fifelse(OK[[j]], 1 / S[[j]]^2, 0))
+    for (j in seq_along(bg)) { sw <- sw + W[[j]]; swb <- swb + fifelse(OK[[j]], W[[j]] * B[[j]], 0); k <- k + OK[[j]] }
+    bm <- swb / sw; Q <- numeric(n)
+    for (j in seq_along(bg)) Q <- Q + fifelse(OK[[j]], W[[j]] * (B[[j]] - bm)^2, 0)
+    het <- k >= 2; df <- k - 1
+    pooled[, `:=`(Q_HET_NAIVE = fifelse(het, Q, NA_real_), DF_HET_NAIVE = fifelse(het, as.numeric(df), NA_real_),
+                  P_HET_NAIVE = fifelse(het, pchisq(Q, df, lower.tail = FALSE), NA_real_),
+                  I2_NAIVE = fifelse(het, fifelse(Q > 0, pmax(0, (Q - df) / Q * 100), 0), NA_real_))]
+})
 
 # Sorted, and tallied, on the pooled P (the total-dose effect pooled across strata), not on the
 # Fisher P_JOINT
