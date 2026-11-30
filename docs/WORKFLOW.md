@@ -339,10 +339,10 @@ flowchart TD
     S0b["STEPS 0b-0d  RUN_TRACTOR_PREP=true<br/>submit_la_extract.sh: FLARE -> Tractor (22 tasks, lai)<br/>submit_tractor_layout.sh: ancestries, then strata x 22 split"]
     S0 -.-> S0b -.-> S1
     S0 --> S1
-    S2["STEP 2  per trait: strata disjoint, every stratum complete or skipped<br/>chr* -> <stratum>.sumstats.gz<br/>bin/meta_analyze_strata.R -> POOLED.ivw_descriptive.sumstats.gz"]
+    S2["STEP 2  per trait: strata disjoint, every stratum complete or skipped<br/>chr* -> <stratum>.sumstats.gz, QQ + lambda GC per stratum<br/>bin/meta_analyze_strata.R -> POOLED.ivw_descriptive.sumstats.gz"]
     S3["STEP 3  submit_prs_array.sh<br/>6 PRS methods per trait<br/>RUN_PRS=true"]
-    S4["STEP 4  colocalization, one array per trait<br/>results/gwas/&lt;trait&gt;/POOLED.ivw_descriptive.sumstats.gz<br/>6 QTL types x 3 methods<br/>RUN_COLOC=true"]
-    S5["STEP 5  PRS validation<br/>overall + per stratum<br/>RUN_VALIDATION=true"]
+    S4["STEP 4  colocalization, one array per trait<br/>results/gwas/&lt;trait&gt;/POOLED.ivw_descriptive.sumstats.gz<br/>one task per QTL type (6)<br/>RUN_COLOC=true"]
+    S5["STEP 5  PRS validation tables combined per trait<br/>(the summary report is not implemented)<br/>RUN_VALIDATION=true"]
     S6["STEP 6  submit_gxg_array.sh<br/>per trait: POOLED + each stratum,<br/>then ancestry-heterogeneity job<br/>RUN_GXG=true"]
     S2b["STEP 2b  submit_mrmega.sh, per trait<br/>K strata with sumstats, pc_axes = min(K-2, MRMEGA_PCS)<br/>K=2 fixed effect, K&lt;2 excluded<br/>RUN_MRMEGA=true"]
     S2 -.-> S2b
@@ -417,9 +417,16 @@ STEP 2 (one job per trait) first checks the strata: no sample in two
 `results/strata/<S>.samples.txt` (else `strata not disjoint`), and every stratum either has all 22
 chromosomes' results or was skipped below `MIN_STRATUM_N` on every chromosome (each task's
 `run_counts.tsv` says which); anything else stops the job naming the stratum. It then combines
-the chromosomes and pools the analysed strata into `POOLED.ivw_descriptive.sumstats.gz` (a
+the chromosomes, plots each analysed stratum's QQ for `P_JOINT` and `P_TOTAL` (`qq/<S>.<P column>.qq.png`)
+and writes their genomic-control lambdas to `lambda_gc.tsv` (trait, stratum, P column, lambda, number of
+P values; also into the run record, section 9: the PC count is chosen from these), and pools the analysed
+strata into `POOLED.ivw_descriptive.sumstats.gz` (a
 descriptive IVW / random-effects summary), whose `##` lines name the strata pooled, the strata
-skipped and the backgrounds. With fewer than two analysed strata no pooled file is written. On a
+skipped and the backgrounds. Its `P_JOINT` is Fisher's combination of the strata's (descriptive; its
+`## P_JOINT=` line says so): the plots, `bin/filter_gwas_results.py`, the local-ancestry PRS fallback,
+GxG hit selection and the Nextflow region / MAGMA / lambda steps read that line, default to `P_TOTAL` on
+such a file and refuse an explicit `P_JOINT` (30 Nov 2026); a per-stratum table keeps `P_JOINT`, Tractor's
+joint test. With fewer than two analysed strata no pooled file is written. On a
 launch with `LEAD_SNP_PRIMARY` (the study-cohort arm) it also writes `lead_snp_comparison.tsv`
 (section 5). PRS adds the local-ancestry partial scores, and
 GxG reports every interaction pooled, per stratum, and for ancestry
@@ -437,7 +444,8 @@ Every launch of `slurm/submit_full_pipeline.sh` writes `results/run_record/<run_
 | `jobs.tsv` | the launcher | every job it submitted: label, job id |
 | `trace.d/*.tsv` | each task, for itself | one row per task (below) |
 | `trace.tsv` | the finalise job | all rows, plus `state`, `max_rss`, `elapsed` from `sacct`, `exit_from`, `task_status` |
-| `summary.md` | the finalise job | tasks per step: exit codes, strata skipped below `MIN_STRATUM_N`, largest MaxRSS, longest Elapsed; the tasks that did not exit 0; the adapter's totals; the QC assertions per id, with every FAIL and OVERRIDE |
+| `summary.md` | the finalise job | tasks per step: exit codes, strata skipped below `MIN_STRATUM_N`, largest MaxRSS, longest Elapsed; the tasks that did not exit 0; the adapter's totals; the QC assertions per id, with every FAIL and OVERRIDE; the lambda GC table |
+| `lambda_gc.d/<trait>.tsv`, `lambda_gc.tsv` | each combine job; merged by the finalise job | genomic-control lambda per trait, stratum and P column (`P_JOINT`, `P_TOTAL`), with the number of P values and the QQ plot's path |
 | `qc/assertions.d/`, `qc/accounting.d/` | each step, for itself | one small file per QC verdict and per sample-accounting row (section 10) |
 | `qc/qc_assertions.tsv` | the finalise job | every verdict: `id`, `verdict` (`PASS`, `FAIL`, `INFO`, `OVERRIDE`), `n`, `message` |
 | `qc/sample_accounting.tsv` | the finalise job | samples at every join: `step`, `stratum`, `trait`, `chromosome`, `n_in`, `n_out`, `n_removed`, `reason` (the bundle's `qc/sample_accounting.tsv` columns, plus where) |
@@ -447,7 +455,9 @@ keeps two launches in the same minute on the same commit apart. A trace row hold
 host, env and the sha256 of its yml (from `envs.tsv`), the sha256 of the job script, the command
 line, the md5 of each input, start, end and exit status. For GWAS tasks it also holds the adapter's
 counts from `<output_prefix>.run_counts.tsv`: `n_null` (samples in the null model), `n_tested`,
-`n_pass_mac`, `n_failed`, and `task_status` (`ok`, or `skipped_below_min_stratum_n`); other steps
+`n_pass_mac`, `n_failed`, and `task_status` (`ok`, `skipped_below_min_stratum_n`, or
+`refused_zero_events`). The counts file itself also holds `n_events` (survival; `n_cases` for a binary
+trait), `null_converged`, `null_warnings` and `frailty_variance` (coxme only, per unit of the GRM); other steps
 have `NA` there. Each task writes its own file, so concurrent array tasks never write to the same
 file. The row is written when the task starts, before the env is activated, and rewritten when it
 ends: a task that fails at activation still has a row, a task killed by Slurm's time limit records
@@ -478,9 +488,10 @@ Sensitivity arms (B-05): `RUN_LABEL=<name>` puts a launch's results under `resul
 `results/pcair/` and `results/strata/` stay shared, so step 0 runs once (`SKIP_PCAIR=true` for the
 later arms). `RUN_LABEL` is recorded in `run_info.tsv`, not in `params.tsv`, so two arms' `params.tsv`
 differ exactly in the switches that differ. A dry run prints the `params.tsv` it would write.
-`PC_SCALE` (`stratum`, default: each stratum's within-stratum PCs; `cohort`: the cohort PCs) and
-`MIX_RETAIN` (`true`, default; `false` leaves the bundle's MIX stratum out) are the other arm switches. `STRATUM_MIN_N` (the scripts read `MIN_STRATUM_N`), `PC_SCALE` and
-`BUNDLE_RULES` are read by no script; the launcher refuses to start if any of them is set,
+`PC_SCALE` (`stratum`, default: each stratum's within-stratum PCs; `cohort`: the cohort PCs; read by
+`slurm/submit_gwas_array.sh` and checked by the launcher) and
+`MIX_RETAIN` (`true`, default; `false` leaves the bundle's MIX stratum out) are the other arm switches. `STRATUM_MIN_N` (the scripts read `MIN_STRATUM_N`) and
+`BUNDLE_RULES` are read by no script; the launcher refuses to start if either of them is set,
 rather than ignore it.
 
 ## 10. QC verdicts and gates (SLURM)
@@ -504,7 +515,7 @@ is there and did not fail. "The check did not run" and "the check passed" are ke
 | gate | runs in | requires | filed by |
 |---|---|---|---|
 | step 0 -> 1 | every GWAS task, before the adapter | `pcair_pc_merge`: every row of each `*.phenotypes.with_pcs.tsv` has its PCs; `duplicates_removed`: the duplicate / MZ check ran (below) | `bin/ingest_structure.R` (`pcair_pc_merge` once per file: cohort and each stratum), or the comparator `bin/genesis_pcair_pcrelate.R` |
-| step 1 -> 2 | the combine job, before combining | `adapter_stratum_check` (samples belong to the stratum; `INFO` when no strata file), `adapter_sample_join` (phenotype and Tractor samples overlap), `adapter_grm_cover` (every joined sample is in the GRM; `INFO` without `--kinship`), `adapter_model_n` (the null model was fitted on exactly the complete cases; `INFO` for a stratum skipped below `MIN_STRATUM_N`) | `bin/tractor_genesis_adapter.R`, every task |
+| step 1 -> 2 | the combine job, before combining | `adapter_stratum_check` (samples belong to the stratum; `INFO` when no strata file), `adapter_sample_join` (phenotype and Tractor samples overlap), `adapter_grm_cover` (every joined sample is in the GRM; `INFO` without `--kinship`), `adapter_model_n` (the null model was fitted on exactly the complete cases; `INFO` for a stratum skipped below `MIN_STRATUM_N`), `adapter_null_converged` (the null fit converged, with its warnings, e.g. coxph's "coefficient may be infinite" naming the covariate; `INFO` when the fitter reports no convergence, `FAIL` for a survival trait with no event, which also stops the task), `adapter_hapcount_sum` (every sample's hapcounts over the modelled ancestries sum to 2 at every variant; a `FAIL` also stops the task; `INFO` for a one-ancestry stratum without a hapcount file) | `bin/tractor_genesis_adapter.R`, every task |
 
 `structure_ingest` (`PASS`, or `FAIL` with the reason the ingest refused) is filed too, for the
 record; the ingest's refusal already stops the launch through the job dependency.

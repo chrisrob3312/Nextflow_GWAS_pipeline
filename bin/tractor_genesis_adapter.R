@@ -237,7 +237,17 @@ n_anc <- length(ancestries)
 ref_anc <- if (!is.null(opt$ref_ancestry)) opt$ref_ancestry else ancestries[1]
 
 if (!ref_anc %in% ancestries) {
-    stop("Reference ancestry '", ref_anc, "' not in ancestries list")
+    if (n_anc == 1) {
+        # One ancestry (k = 1): there is no local-ancestry term, so there is nothing to be the reference
+        # for; the stratum's one label is used instead of refusing the trait (30 Nov 2026)
+        cat("Note: --ref_ancestry ", ref_anc, " is not this stratum's ancestry; with one ancestry (", ancestries,
+            ") there is no local-ancestry term, so ", ancestries, " is the reference\n", sep = "")
+        ref_anc <- ancestries[1]
+    } else {
+        # k > 1 without it: which ancestry is the reference then is the owner's decision, not made here
+        stop("Reference ancestry '", ref_anc, "' is not in --ancestries (", opt$ancestries, "): the reference ancestry for strata ",
+             "without ", ref_anc, " is not decided; pass --ref_ancestry (REF_ANCESTRY) naming one of ", opt$ancestries)
+    }
 }
 
 # Non-reference ancestries (for LA terms)
@@ -349,10 +359,16 @@ if (opt$model == "binary") {
 # Load Kinship Matrix
 # ============================================================================
 kinship <- NULL
-if (!is.null(opt$kinship) && file.exists(opt$kinship)) {
+if (!is.null(opt$kinship)) {
+    # A --kinship that is missing or unreadable stops the run (30 Nov 2026). It used to be passed over
+    # without a word and the null fitted with no GRM, filed only as INFO "no --kinship".
+    if (!file.exists(opt$kinship)) stop("--kinship ", opt$kinship, " does not exist (the GRM; KINSHIP in slurm/submit_gwas_array.sh)")
+    if (file.access(opt$kinship, 4) != 0) stop("--kinship ", opt$kinship, " is not readable")
     cat("\nLoading kinship matrix...\n")
-    kinship <- readRDS(opt$kinship)
-    cat("  Dimensions:", nrow(kinship), "x", ncol(kinship), "\n")
+    kinship <- tryCatch(readRDS(opt$kinship), error = function(e) stop("--kinship ", opt$kinship, " is not an .rds file: ", conditionMessage(e), call. = FALSE))
+    if (!is.matrix(kinship) && !inherits(kinship, "Matrix")) stop("--kinship ", opt$kinship, " holds a ", class(kinship)[1], ", not a matrix")
+    cat("  Dimensions:", nrow(kinship), "x", ncol(kinship), "| median diagonal:", signif(stats::median(diag(kinship)), 3),
+        "(the GRM, 2 x kinship, has ~1)\n")
 }
 
 # ============================================================================
@@ -366,14 +382,19 @@ index_map <- if (!is.null(opt$ancestry_index_map)) read_index_map(opt$ancestry_i
 # One ancestry (k = 1, B-01): there is no local ancestry to model, so no hapcount file is read;
 # every sample carries two haplotypes of that ancestry, and the dose file is the hard-call dosage
 # (docs/SUMSTATS_SCHEMA.md). The test then reduces to the standard 1-df score test (P_JOINT = P_<anc>),
-# with the GRM in the null as for every stratum.
+# with the GRM in the null as for every stratum. A one-ancestry layout has no hapcount file; when one
+# is there all the same (30 Nov 2026), it is read, and must be 2 for every sample (check_hapcounts
+# below): one label taken from a multi-ancestry layout would otherwise be tested as if it were all of it.
 single_ancestry <- n_anc == 1
 tractor_files <- lapply(setNames(ancestries, ancestries), function(a) list(
-    hapcount = if (single_ancestry) NULL else resolve_tractor_file(opt$tractor_prefix, a, "hapcount", index_map),
+    hapcount = if (single_ancestry) tryCatch(resolve_tractor_file(opt$tractor_prefix, a, "hapcount", index_map), error = function(e) NULL)
+               else resolve_tractor_file(opt$tractor_prefix, a, "hapcount", index_map),
     dosage   = resolve_tractor_file(opt$tractor_prefix, a, "dosage", index_map)
 ))
+hapcount_by_construction <- single_ancestry && is.null(tractor_files[[1]]$hapcount)
 for (a in ancestries) {
-    cat("  ", a, ": ", if (single_ancestry) "(one ancestry: hapcount 2 for every sample)" else basename(tractor_files[[a]]$hapcount$path),
+    cat("  ", a, ": ", if (hapcount_by_construction) "(one ancestry: hapcount 2 for every sample)" else
+            paste0(basename(tractor_files[[a]]$hapcount$path), if (single_ancestry) " (one ancestry: read to check it is 2 for every sample)" else ""),
         ", ", basename(tractor_files[[a]]$dosage$path), " (", tractor_files[[a]]$dosage$how, ")\n", sep = "")
 }
 
@@ -481,6 +502,9 @@ if (n_null < opt$min_stratum_n) {
     write_run_counts(opt$output_prefix, run_counts)
     qc_assert("adapter_model_n", verdict = "INFO", n = n_null,
               message = sprintf("%s: skipped, %d analysable samples < --min_stratum_n %d", qc_where, n_null, opt$min_stratum_n))
+    # filed as "did not run", so a gate never reads a skipped stratum as a missing check (30 Nov 2026)
+    for (id in c("adapter_null_converged", "adapter_hapcount_sum"))
+        qc_assert(id, verdict = "INFO", n = n_null, message = sprintf("%s: skipped below --min_stratum_n: no null fitted, no Tractor file read", qc_where))
     cat("\nSKIPPED: stratum ", opt$stratum %||% "(unnamed)", " has ", n_null,
         " analysable samples, fewer than --min_stratum_n ", opt$min_stratum_n,
         ". No association results are written; see ", opt$output_prefix, ".run_counts.tsv\n", sep = "")
@@ -496,6 +520,26 @@ if (length(common_samples) == 0) stop("No overlapping samples between phenotype 
 pheno <- pheno[sample_id %in% common_samples]
 pheno <- pheno[match(common_samples, sample_id)]
 n_samples <- length(common_samples)
+
+# Events among the analysed samples (30 Nov 2026): written above every results table and into the
+# run counts, so a stratum's GWAS on a handful of events is visible where its results are read. No
+# minimum beyond 0 is applied here (that threshold is the owner's decision); a survival null with
+# no event at all cannot be fitted, and is refused, named, rather than left to fail inside coxph.
+event_key <- unname(c(survival = "n_events", binary = "n_cases")[opt$model])
+n_events_model <- if (opt$model == "survival") sum(as.integer(pheno[[opt$event_col]]) == 1L) else
+    if (opt$model == "binary") sum(pheno[[opt$trait]] == 1) else NA_integer_
+if (!is.na(event_key)) {
+    run_counts[[event_key]] <- n_events_model
+    cat("  ", if (opt$model == "survival") paste0("Events (", opt$event_col, " == 1)") else paste0("Cases (", opt$trait, " == 1)"),
+        " among the analysed samples: ", n_events_model, " of ", n_samples, "\n", sep = "")
+}
+if (opt$model == "survival" && n_events_model == 0) {
+    run_counts$status <- "refused_zero_events"
+    write_run_counts(opt$output_prefix, run_counts)
+    msg <- sprintf("%s: 0 events (%s == 1) among the %d analysed samples: a Cox null cannot be fitted", qc_where, opt$event_col, n_samples)
+    qc_assert("adapter_null_converged", FALSE, n = n_samples, message = msg)
+    stop(msg, call. = FALSE)
+}
 
 # Categorical covariates: one 0/1 indicator per level other than the reference, among the analysed
 # samples (bin/qc_assert.R, expand_factor_covariates). The expansion goes above every results table
@@ -514,11 +558,25 @@ if (length(factor_spec) > 0) {
 
 # The Tractor matrices (M-02, bin/tractor_io.R): streamed chunk by chunk during the tests (default),
 # or read whole here with --read_mode full. Either way the sample columns are common_samples, in order.
+# Every chunk read is checked: each sample's hapcounts over the modelled ancestries sum to 2
+# (30 Nov 2026; bin/tractor_model.R, hapcount_sum_problem). A chunk that does not stops the task,
+# naming the variants, filed as adapter_hapcount_sum FAIL; the combine step's gate requires the verdict.
+n_hap_checked <- 0L
+check_hapcounts <- function(ch) {
+    pr <- hapcount_sum_problem(ch, ancestries)
+    if (!is.null(pr)) {
+        qc_assert("adapter_hapcount_sum", FALSE, n = nrow(ch$variant_info), message = paste0(qc_where, ": ", pr))
+        stop(pr, call. = FALSE)
+    }
+    n_hap_checked <<- n_hap_checked + nrow(ch$variant_info)
+    invisible(TRUE)
+}
 tractor_data <- NULL
 if (opt$read_mode == "full") {
     cat("  Reading the Tractor files whole (--read_mode full)...\n")
     tractor_data <- tractor_read_full(tractor_files, ancestries, common_samples)
     cat("  Variants:", nrow(tractor_data$variant_info), "\n")
+    check_hapcounts(tractor_data)
 }
 
 # ============================================================================
@@ -544,7 +602,8 @@ if (!is.null(kinship)) {
 #   binary / quantitative : P and Py from the GENESIS mixed-model null
 #                           (kinship enters through Sigma)
 #   survival              : y -> martingale residuals from a Cox null
-#                           (coxme frailty on 2*kinship when available);
+#                           (coxme frailty on the --kinship GRM, as given,
+#                           when available);
 #                           P from the Breslow risk-set information,
 #                           projected on the null covariates.
 #                           This is the Cox score test used by SPACox/GATE.
@@ -561,25 +620,59 @@ cov_mat <- if (length(covariates) > 0) {
 
 # --- the null model: from the cache (--null_model_rds) when it matches, else fitted -------------
 # The key names everything the null depends on: the samples (in order), the outcome, the model,
-# the covariates and the GRM file's contents. 22 chromosome tasks share one cache per stratum x
-# trait; a task that finds none (or a stale one) fits and writes it (a temporary file renamed into
-# place, so a reader never sees half a file).
-null_key <- list(samples = common_samples, trait = opt$trait, model = opt$model,
+# the covariates, the GRM file's contents, and (30 Nov 2026) the values the null is fitted on: an
+# md5 of the outcome, Cox strata and covariate columns of the analysed samples, after the landmark
+# and the subsets, so changed event times or covariate values refit instead of reusing a stale null.
+# cache_format names the layout of the cached object; a cache written by an older adapter (format 1:
+# no values, no fit record) is refitted. 22 chromosome tasks share one cache per stratum x trait; a
+# task that finds none (or a stale one) fits and writes it (a temporary file renamed into place, so
+# a reader never sees half a file).
+NULL_CACHE_FORMAT <- 2L
+null_value_cols <- unique(intersect(c(cc_cols, covariates), names(pheno)))
+null_values_md5 <- local({
+    f <- tempfile(); on.exit(unlink(f))
+    con <- file(f, "wb"); serialize(lapply(as.list(pheno[, null_value_cols, with = FALSE]), function(x) x), con); close(con)
+    unname(tools::md5sum(f))
+})
+null_key <- list(cache_format = NULL_CACHE_FORMAT, values_md5 = null_values_md5, value_columns = null_value_cols,
+                 samples = common_samples, trait = opt$trait, model = opt$model,
                  outcome = outcome_cols, covariates = covariates %||% character(),
                  kinship = if (!is.null(opt$kinship)) unname(tools::md5sum(opt$kinship)) else NA_character_,
                  allow_unrelated_cox = isTRUE(opt$allow_unrelated_cox),
                  time_origin = if (opt$model == "survival") c(opt$time_origin, if (opt$time_origin == "eoi") opt$eoi_col) else NA_character_,
                  cox_strata = opt$cox_strata %||% NA_character_,
                  factor_covariates = if (length(factor_spec)) paste(names(factor_spec), factor_spec, sep = ":") else character())
-null_ops <- NULL; nullmod <- NULL; null_source <- "fitted"
+null_ops <- NULL; nullmod <- NULL; null_source <- "fitted"; fit_info <- NULL
 if (!is.null(opt$null_model_rds) && file.exists(opt$null_model_rds)) {
     cached <- tryCatch(readRDS(opt$null_model_rds), error = function(e) NULL)
     if (!is.null(cached) && identical(cached$key, null_key)) {
-        null_ops <- cached$null_ops; nullmod <- cached$nullmod; null_method <- cached$method; null_source <- "loaded"
+        null_ops <- cached$null_ops; nullmod <- cached$nullmod; null_method <- cached$method; fit_info <- cached$fit_info
+        null_source <- "loaded"
         cat("  null loaded from", opt$null_model_rds, "\n")
     } else {
-        cat("  null cache", opt$null_model_rds, "was fitted on other samples or settings: refitting\n")
+        differs <- if (is.null(cached) || !is.list(cached$key)) "unreadable" else
+            names(null_key)[!vapply(names(null_key), function(k) identical(null_key[[k]], cached$key[[k]]), NA)]
+        cat("  null cache", opt$null_model_rds, "was fitted on other samples or settings: refitting (differs in:",
+            paste(differs, collapse = ", "), ")\n")
     }
+}
+
+# fit_recorded(expr): the fit's value and every warning it raised, kept instead of printed and lost
+# (30 Nov 2026): the warnings go into the convergence verdict, the run counts and the '##' lines
+fit_recorded <- function(expr) {
+    w <- character()
+    val <- withCallingHandlers(expr, warning = function(cond) {
+        w <<- c(w, trimws(gsub("\\s+", " ", conditionMessage(cond)))); invokeRestart("muffleWarning") })
+    list(value = val, warnings = unique(w))
+}
+# coxph's "Loglik converged before variable 2 ; coefficient may be infinite": the variable named
+name_cox_variables <- function(msg, coef_names) {
+    m <- regmatches(msg, regexec("variable\\s+([0-9][0-9 ,]*)", msg))[[1]]
+    if (length(m) < 2) return(msg)
+    idx <- suppressWarnings(as.integer(strsplit(trimws(m[2]), "[ ,]+")[[1]]))
+    idx <- idx[!is.na(idx) & idx >= 1 & idx <= length(coef_names)]
+    if (length(idx) == 0) return(msg)
+    paste0(msg, " [variable ", paste(idx, collapse = ","), " = ", paste(coef_names[idx], collapse = ", "), "]")
 }
 
 if (!is.null(null_ops)) {
@@ -614,28 +707,48 @@ if (!is.null(null_ops)) {
     }
 
     if (!is.null(kinship) && has_coxme) {
-        K <- as.matrix(kinship) * 2                     # expected relationship = 2 * kinship
+        # The frailty covariance is the --kinship matrix as given (30 Nov 2026). KINSHIP is
+        # cohort.pcrelate.grm.rds, already the GRM (2 x kinship, bin/genesis_pcair_pcrelate.R); it used
+        # to be doubled again here, so the frailty variance printed was per 4 x kinship. The fit is the
+        # same either way (only the variance's scale moves); the variance is now per unit of the GRM, as
+        # in the GENESIS nulls. Ties: Breslow, passed explicitly (coxme's default is Efron), so the null
+        # agrees with cox_ops' Breslow risk-set information and with the coxph null.
+        K <- as.matrix(kinship)
         dimnames(K) <- list(common_samples, common_samples)
         surv_df$sample_id <- common_samples
         f_me <- as.formula(paste("Surv(time, event) ~ 1", cov_str, "+ (1 | sample_id)"))
-        cox_null <- coxme::coxme(f_me, data = surv_df,
-                                 varlist = coxme::coxmeMlist(list(K), rescale = FALSE))
+        ff <- fit_recorded(coxme::coxme(f_me, data = surv_df, ties = "breslow",
+                                        varlist = coxme::coxmeMlist(list(K), rescale = FALSE)))
+        cox_null <- ff$value
         eta <- as.numeric(cox_null$linear.predictor)   # fixed effects + frailty
-        cat("  Fitted Cox MIXED model (coxme; frailty on 2 x kinship)\n")
-        null_method <- "Cox mixed model (coxme, frailty on 2 x GRM, Breslow ties)"
+        tau <- as.numeric(coxme::VarCorr(cox_null)[[1]])[1]
+        cat("  Fitted Cox MIXED model (coxme; frailty on the GRM as given, Breslow ties)\n")
+        null_method <- "Cox mixed model (coxme, frailty on the GRM as given (2 x kinship), Breslow ties)"
         if (!is.null(opt$cox_strata)) null_method <- paste0(null_method, ", baseline stratified on ", opt$cox_strata)
-        cat("    Frailty variance:", signif(as.numeric(coxme::VarCorr(cox_null)[[1]]), 4), "\n")
+        cat("    Frailty variance (per unit of the GRM):", signif(tau, 4), "\n")
+        # coxme keeps no single convergence flag: judged by the warnings it raised
+        conv <- !any(grepl("converge|iteration", ff$warnings, ignore.case = TRUE))
+        fit_info <- list(converged = conv, how = "coxme: no convergence warning", warnings = ff$warnings, frailty_variance = tau)
+        if (!conv) fit_info$how <- "coxme: a convergence warning"
     } else {
         if (!is.null(kinship)) {
             cat("  WARNING: --allow_unrelated_cox and no coxme: the Cox null is fitted WITHOUT the GRM\n")
         }
         f_null <- as.formula(paste("Surv(time, event) ~ 1", cov_str))
-        cox_null <- coxph(f_null, data = surv_df, ties = "breslow")
+        ff <- fit_recorded(coxph(f_null, data = surv_df, ties = "breslow"))
+        cox_null <- ff$value
         eta <- as.numeric(cox_null$linear.predictors)
         cat("  Fitted Cox proportional hazards model (Breslow ties)\n")
         null_method <- if (is.null(kinship)) "Cox proportional hazards (Breslow ties), no GRM" else
             "Cox proportional hazards (Breslow ties), GRM NOT used (--allow_unrelated_cox, no coxme)"
         if (!is.null(opt$cox_strata)) null_method <- paste0(null_method, ", baseline stratified on ", opt$cox_strata)
+        # converged: coxph iterated fewer times than its maximum and did not say it ran out of iterations
+        it_max <- coxph.control()$iter.max
+        n_coef <- length(coef(cox_null))
+        conv <- n_coef == 0 || ((cox_null$iter %||% 0) < it_max && !any(grepl("Ran out of iterations|did not converge", ff$warnings)))
+        fit_info <- list(converged = conv, warnings = vapply(ff$warnings, name_cox_variables, "", coef_names = names(coef(cox_null)), USE.NAMES = FALSE),
+                         how = if (n_coef == 0) "coxph: no coefficient to iterate" else sprintf("coxph: %d iteration(s) of at most %d", cox_null$iter %||% 0L, it_max),
+                         frailty_variance = NA_real_)
     }
     null_ops <- cox_ops(surv_time, surv_event, eta, cov_mat, strata = cox_strata_values)
     nullmod  <- list(type = "cox", model = cox_null, martingale = null_ops$PY,
@@ -649,14 +762,19 @@ if (!is.null(null_ops)) {
         pheno[, c(opt$trait, covariates), with = FALSE]
     ))
     fam <- if (opt$model == "binary") binomial(link = "logit") else gaussian()
-    nullmod <- fitNullModel(
+    ff <- fit_recorded(fitNullModel(
         scanAnnot,
         outcome = opt$trait,
         covars = covariates,
         cov.mat = kinship,
         family = fam,
         verbose = opt$verbose
-    )
+    ))
+    nullmod <- ff$value
+    # GENESIS reports its own convergence (fitNullModel's 'converged'); absent, it is not judged here
+    conv <- if (is.null(nullmod$converged)) NA else isTRUE(nullmod$converged)
+    fit_info <- list(converged = conv, warnings = ff$warnings, frailty_variance = NA_real_,
+                     how = if (is.na(conv)) "GENESIS: no 'converged' in the null model" else paste0("GENESIS: converged = ", conv))
     null_method <- sprintf("GENESIS %s mixed model%s", if (opt$model == "binary") "logistic" else "linear",
                            if (is.null(kinship)) ", no GRM" else " with the GRM")
     cat("  Fitted", if (opt$model == "binary") "logistic" else "linear",
@@ -666,18 +784,34 @@ if (!is.null(null_ops)) {
 if (null_source == "fitted" && !is.null(opt$null_model_rds)) {
     tmp <- paste0(opt$null_model_rds, ".tmp.", Sys.getpid())
     dir.create(dirname(opt$null_model_rds), recursive = TRUE, showWarnings = FALSE)
-    saveRDS(list(key = null_key, null_ops = null_ops, nullmod = nullmod, method = null_method), tmp)
+    saveRDS(list(key = null_key, null_ops = null_ops, nullmod = nullmod, method = null_method, fit_info = fit_info), tmp)
     file.rename(tmp, opt$null_model_rds)
     cat("  null saved to", opt$null_model_rds, "\n")
 }
 
+# The null fit's convergence and warnings (30 Nov 2026), fitted here or loaded with the cache: filed
+# as the verdict adapter_null_converged (the combine step's gate requires it: a FAIL stops the
+# pooling until QC_GATE_OVERRIDE=adapter_null_converged), printed, and kept in the run counts and
+# the '##' lines, instead of the warnings being printed once and lost
+null_warnings <- fit_info$warnings %||% character()
+for (w in null_warnings) cat("  WARNING (null fit):", w, "\n")
+qc_assert("adapter_null_converged", verdict = if (is.na(fit_info$converged)) "INFO" else if (fit_info$converged) "PASS" else "FAIL",
+          n = length(null_ops$PY),
+          message = sprintf("%s: %s; %s (%s); %s", qc_where, null_method, if (isTRUE(fit_info$converged)) "converged" else if (is.na(fit_info$converged)) "convergence not reported" else "NOT converged",
+                            fit_info$how, if (length(null_warnings)) paste("warnings:", paste(null_warnings, collapse = " | ")) else "no warnings"))
+run_counts$null_converged   <- fit_info$converged
+run_counts$null_warnings    <- if (length(null_warnings)) paste(null_warnings, collapse = " | ") else "none"
+run_counts$frailty_variance <- fit_info$frailty_variance %||% NA_real_
+
 # "## key=value" lines above every results table (CP-19, docs/SUMSTATS_SCHEMA.md): the same on every
 # chromosome of a stratum x trait, so the combine step keeps them once
 sumstats_header <- c(stratum = opt$stratum %||% "none", trait = opt$trait, model = opt$model, n = n_samples,
+                     if (!is.na(event_key)) setNames(as.character(n_events_model), event_key),
                      method = paste("Tractor-GENESIS conditional score test (dose terms given local ancestry)",
                                     "+ total-dose 1-df score test; null:", null_method),
                      if (opt$model == "survival") c(time_origin = if (opt$time_origin == "eoi")
                          paste0("end_of_induction (", opt$time_col, " - ", opt$eoi_col, "; left out: ", landmark_note, ")") else "diagnosis"),
+                     if (length(null_warnings)) c(null_warnings = paste(null_warnings, collapse = " | ")),
                      if (!is.null(opt$sample_subset)) c(sample_subset = opt$sample_subset),
                      if (!is.null(variant_keep)) c(variant_include = paste0(basename(opt$variant_include), " (", length(variant_keep), " listed)")),
                      sumstats_header,
@@ -738,6 +872,7 @@ if (opt$read_mode == "full") {
         for (b in seq_len(max(1L, opt$threads))) {
             ch <- tractor_stream_next(streams, opt$chunk_size)
             if (is.null(ch)) break
+            check_hapcounts(ch)
             if (is.null(first_variant) && nrow(ch$variant_info) > 0) first_variant <- slice_chunk(ch, 1L)
             batch[[length(batch) + 1]] <- ch
         }
@@ -749,6 +884,9 @@ if (opt$read_mode == "full") {
     tractor_stream_close(streams)
     cat("  Chunks:", n_chunks, "| threads:", opt$threads, "\n")
 }
+qc_assert("adapter_hapcount_sum", verdict = if (hapcount_by_construction) "INFO" else "PASS", n = n_hap_checked,
+          message = if (hapcount_by_construction) sprintf("%s: one ancestry (%s), one-ancestry layout: every sample's hapcount is 2 by construction, nothing to check", qc_where, ancestries)
+                    else sprintf("%s: every sample's hapcounts over %s sum to 2 at all %d variants read", qc_where, paste(ancestries, collapse = ","), n_hap_checked))
 results <- rbindlist(lapply(out, `[[`, "dt"))       # STRATUM (with --stratum) is the first column (result_row)
 st <- unlist(lapply(out, `[[`, "status"), use.names = FALSE)
 if (!is.null(variant_keep)) {

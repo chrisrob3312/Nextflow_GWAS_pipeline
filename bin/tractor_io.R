@@ -239,6 +239,12 @@ tractor_stream_close <- function(s) for (f in s$files) close(f$con)
 # n_pass_mac      variants where at least one ancestry passed the MAC gate
 # n_tested        variants with a joint-test P value
 # n_failed        variants whose test raised an error (P left NA)
+# n_events        survival: events among the analysed samples (n_cases for a binary trait); 30 Nov 2026
+# null_converged  TRUE / FALSE / NA (not reported by the fitter): the null fit's convergence
+# null_warnings   the null fit's warnings, " | "-separated, or none
+# frailty_variance  the coxme frailty variance, per unit of the GRM; NA without coxme
+# variant_include_listed / _found  with --variant_include
+# status may also be refused_zero_events (a survival trait with no event: the task stops, exit 1)
 write_run_counts <- function(output_prefix, counts) {
     f <- paste0(output_prefix, ".run_counts.tsv")
     vals <- vapply(counts, function(x) if (is.null(x) || length(x) == 0 || is.na(x[1])) "NA" else as.character(x[1]), "")

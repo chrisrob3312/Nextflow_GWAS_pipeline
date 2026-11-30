@@ -67,7 +67,8 @@ option_list <- list(
     make_option(c("--weights"), type = "character", default = NULL,
                 help = "Ancestry-specific weights: Tractor-GENESIS sumstats (BETA_<anc>, ALT) or a table with ID, A1, BETA_<anc>"),
     make_option(c("--la_p_threshold"), type = "numeric", default = 1e-5,
-                help = "When --weights is a Tractor-GENESIS file: keep variants with P_JOINT below this [default: 1e-5]"),
+                help = paste("When --weights is a Tractor-GENESIS file: keep variants with P_JOINT below this; P_TOTAL on the pooled",
+                             "file, whose P_JOINT is Fisher's combination (its '## P_JOINT=' line) [default: 1e-5]")),
 
     # Ancestry specification
     make_option(c("--ancestries"), type = "character", default = "EUR,AFR",
@@ -151,6 +152,16 @@ option_list <- list(
 source(file.path(.prs_dir, "tractor_io.R"))
 source(file.path(.prs_dir, "landmark.R"))      # landmark_eoi (--time_origin eoi), parse_sample_subset, as in the GWAS
 source(file.path(.prs_dir, "qc_assert.R"))     # qc_account (sample accounting)
+source(file.path(.prs_dir, "sumstats_io.R"))   # sumstats_meta, sumstats_p_joint_is_fisher (the --weights table's '##' lines)
+
+# run_checked(cmd, what, ...): run a shell command and stop when it exits non-zero (30 Nov 2026: the
+# exit status of system() was not checked, so a failed external tool let the script go on, reading
+# whatever files were or were not there)
+run_checked <- function(cmd, what, ...) {
+    rc <- system(cmd, ...)
+    if (!identical(as.integer(rc), 0L)) stop(what, " failed (exit ", rc, "): ", cmd, call. = FALSE)
+    invisible(0L)
+}
 
 opt <- parse_args(OptionParser(
     option_list = option_list,
@@ -288,7 +299,7 @@ run_prs_csx <- function(sumstats_dir, ld_ref, geno, ancestries, output_prefix, o
 
         # Run PRS-CSx for this chromosome
         if (opt$verbose) cat("    ", cmd, "\n")
-        system(cmd, ignore.stdout = !opt$verbose)
+        run_checked(cmd, "PRS-CSx", ignore.stdout = !opt$verbose)
     }
 
     # Combine across chromosomes and ancestries
@@ -370,7 +381,7 @@ run_gaudi <- function(sumstats, local_ancestry, geno, ancestries, output_prefix,
             "--out", output_prefix
         )
 
-        system(cmd, ignore.stdout = !opt$verbose)
+        run_checked(cmd, "GAUDI", ignore.stdout = !opt$verbose)
     }
 
     return(list(method = "gaudi"))
@@ -463,7 +474,7 @@ run_sdpr_admix <- function(sumstats, ld_ref, geno, ancestries, output_prefix, op
         )
 
         if (opt$verbose) cat("    ", cmd, "\n")
-        system(cmd, ignore.stdout = !opt$verbose)
+        run_checked(cmd, "SDPR_admix", ignore.stdout = !opt$verbose)
     }
 
     return(list(method = "sdpr_admix"))
@@ -549,7 +560,8 @@ run_la_partial <- function(weights_file, tractor_prefix, ancestries, output_pref
     #       files (<...>.<anc>.weights.tsv.gz; columns CHR SNP BP A1 A2 BETA)
     #       -> PREFERRED: shrunk posterior effects, one per ancestry
     #   (b) a Tractor-GENESIS sumstats file (BETA_<anc>, ALT, P_JOINT)
-    #       -> raw betas, thresholded on P_JOINT (no shrinkage)
+    #       -> raw betas, thresholded on P_JOINT (no shrinkage); on the pooled file (POOLED.ivw_descriptive,
+    #          the SLURM fallback) P_JOINT is Fisher's combination, descriptive: thresholded on P_TOTAL (30 Nov 2026)
     #   (c) any table with ID, A1, BETA_<anc>
     load_weights <- function(spec, ancestries) {
         files <- if (dir.exists(spec)) list.files(spec, pattern = "weights\\.tsv(\\.gz)?$", full.names = TRUE, recursive = TRUE)
@@ -573,7 +585,7 @@ run_la_partial <- function(weights_file, tractor_prefix, ancestries, output_pref
             w <- Reduce(function(x, y) merge(x, y, by = c("ID", "A1"), all = TRUE), tabs)
             return(list(w = w, source = "prscsx"))
         }
-        if (length(files) == 1 && file.exists(files)) return(list(w = fread(files), source = "table"))
+        if (length(files) == 1 && file.exists(files)) return(list(w = fread(files), source = "table", meta = sumstats_meta(files)))
         stop("Cannot interpret --weights: ", spec)
     }
     lw <- load_weights(weights_file, ancestries)
@@ -585,8 +597,15 @@ run_la_partial <- function(weights_file, tractor_prefix, ancestries, output_pref
     is_tractor <- "P_JOINT" %in% names(w)
     if (lw$source == "prscsx") cat("  Using shrunk per-ancestry posterior weights (", nrow(w), " variants)\n", sep = "")
     if (is_tractor) {
-        n0 <- nrow(w); w <- w[!is.na(P_JOINT) & P_JOINT < opt$la_p_threshold]
-        cat("  Tractor-GENESIS weights: kept", nrow(w), "of", n0, "variants at P_JOINT <", opt$la_p_threshold, "\n")
+        sel_col <- "P_JOINT"
+        if (sumstats_p_joint_is_fisher(lw$meta %||% character())) {
+            if (!"P_TOTAL" %in% names(w)) stop("--weights ", weights_file, ": its P_JOINT is Fisher's combination of the strata's ",
+                                                "(descriptive, its '## P_JOINT=' line) and it has no P_TOTAL to select variants on")
+            sel_col <- "P_TOTAL"
+            cat("  The weights file's P_JOINT is Fisher's combination of the strata's (descriptive): variants selected on P_TOTAL\n")
+        }
+        n0 <- nrow(w); w <- w[!is.na(get(sel_col)) & get(sel_col) < opt$la_p_threshold]
+        cat("  Tractor-GENESIS weights: kept", nrow(w), "of", n0, "variants at", sel_col, "<", opt$la_p_threshold, "\n")
         cat("  NOTE: raw betas without shrinkage; prefer per-ancestry PRS-CSx posterior weights when available\n")
     }
     if (nrow(w) == 0) stop("No variants left in weights")
@@ -689,7 +708,7 @@ calculate_scores <- function(weights_list, geno_prefix, output_prefix) {
             "--out", paste0(output_prefix, ".", anc, ".scores")
         )
 
-        system(cmd, ignore.stdout = TRUE)
+        run_checked(cmd, paste("plink2 --score", anc), ignore.stdout = TRUE)
 
         # Read scores
         score_out <- paste0(output_prefix, ".", anc, ".scores.sscore")

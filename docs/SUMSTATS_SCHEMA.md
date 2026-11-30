@@ -36,7 +36,10 @@ Per variant, over the strata that have it: `N` (summed), `N_STRATA`, `STRATA`; `
 `P_HET_NAIVE`, `I2_NAIVE`, a Cochran's Q across the pooled background estimates that ignores their
 covariance (named apart from the adapter's covariance-aware `Q_HET` / `P_HET` / `I2`). A variant
 (or a background) in fewer than two strata is not pooled: its estimates are `NA`. `##` lines:
-`strata`, `strata_skipped`, `backgrounds`, `method`, `sorted_on`, `P_JOINT`, `covariates`.
+`strata`, `strata_skipped`, `backgrounds`, `method`, `sorted_on`, `P_JOINT`, `covariates`. A reader
+that picks a P column by default (the QQ / Manhattan plots, `bin/filter_gwas_results.py`, the
+local-ancestry PRS fallback, GxG hit selection, the Nextflow region, MAGMA and lambda steps) reads the
+`## P_JOINT=` line: on this file it takes `P_TOTAL` and refuses an explicit `P_JOINT` (30 Nov 2026).
 
 ## The MR-MEGA input (`bin/sumstats_to_mrmega.py`)
 
@@ -56,7 +59,9 @@ bundle's `.bim` (`--variants`), every row found there (by chromosome, position a
 must have `NEA` = its ref and `EA` = its alt, or the conversion stops. MR-MEGA is given copies
 without the `##` lines. `slurm/submit_mrmega.sh` writes `<trait>.mrmega.result.tsv` (K >= 3 strata;
 `##` lines: method, pc_axes, K, strata, beta_source) or, for K = 2, `<trait>.fixed_effect.tsv`
-("pc_axes=0: fixed-effect meta-analysis, not MR-MEGA").
+("pc_axes=0: fixed-effect meta-analysis, not MR-MEGA"; columns `MARKERNAME CHROMOSOME POSITION EA NEA N
+BETA SE P N_STRATA`; a variant in one stratum only, `N_STRATA` 1, is not pooled: `BETA`, `SE`, `P` are `NA`,
+as in the pooled file). `bin/mrmega_lead_snps.sh` reads either layout by column name.
 
 ## Genotype dose: hard calls in every stratum, including k = 1
 
@@ -93,7 +98,9 @@ A table may start with lines `## key=value` (no tab in them) before its column h
 | key | written by | value |
 |---|---|---|
 | `stratum`, `trait`, `model`, `n` | the adapter, every table | the stratum, the trait, the model (binary, quantitative, survival) and the samples in the null model |
-| `method` | the adapter, every table | the tests (conditional Tractor score test + total-dose 1-df test) and the null model actually fitted (GENESIS logistic / linear, with or without the GRM; Cox with coxme frailty on the GRM, or Cox without it) |
+| `n_events` / `n_cases` | the adapter, every table of a survival / binary trait | the events (`<event column>` = 1) / cases among those samples (30 Nov 2026) |
+| `method` | the adapter, every table | the tests (conditional Tractor score test + total-dose 1-df test) and the null model actually fitted (GENESIS logistic / linear, with or without the GRM; Cox with coxme frailty on the GRM as given, Breslow ties, or Cox without it) |
+| `null_warnings` | the adapter, only when the null fit warned | the fit's warnings, ` \| `-separated (e.g. coxph's "coefficient may be infinite", with the covariate named) |
 | `covariates` | the adapter, every table; kept once by the combine step; `meta_analyze_strata.R` | the covariate list the null model used, global-ancestry columns included (`none` when there are none); `covariates_<stratum>` per stratum in the pooled file when the strata differ |
 | `strata` | `meta_analyze_strata.R` (pooled file) | the strata pooled |
 | `method`, `sorted_on`, `P_JOINT` | `meta_analyze_strata.R` (pooled file) | how it pooled (IVW fixed effect, or metafor REML random effects), the column it is sorted on, and what its `P_JOINT` is (Fisher's combination) |

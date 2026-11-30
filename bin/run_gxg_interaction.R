@@ -44,7 +44,8 @@ option_list <- list(
     make_option("--p_threshold", type = "numeric", default = 1e-5,
                 help = "P-value threshold for selecting hits [default: 1e-5 (suggestive)]"),
     make_option("--p_col", type = "character", default = NULL,
-                help = "P-value column (auto: P_JOINT, P, PVAL, LOG10P)"),
+                help = paste("P-value column (auto: P_JOINT, P, PVAL, LOG10P; on a file whose '## P_JOINT=' line says Fisher's",
+                             "combination, the pooled file: P_TOTAL, and P_JOINT is refused)")),
     make_option("--max_hits", type = "integer", default = 200,
                 help = "Maximum number of hit SNPs to carry into pairwise testing [default: 200]"),
     make_option("--known_loci", type = "character", default = NULL,
@@ -232,7 +233,14 @@ select_hits <- function() {
             id_col  <- find_col(ss, c("ID", "SNP", "variant_id", "rsid", "MarkerName"))
             chr_col <- find_col(ss, c("CHR", "CHROM", "chr", "chromosome"))
             pos_col <- find_col(ss, c("POS", "GENPOS", "BP", "pos", "position"))
-            p_col   <- opt$p_col %||% find_col(ss, c("P_JOINT", "P", "PVAL", "pvalue", "p.value", "P_META"))
+            # The pooled file's P_JOINT is Fisher's combination of the strata's (descriptive; its "## P_JOINT="
+            # line): hits are taken on P_TOTAL there, and an explicit --p_col P_JOINT is refused (30 Nov 2026)
+            fisher <- local({ con <- gzfile(f, "r"); on.exit(close(con)); h <- readLines(con, n = 100)
+                              any(grepl("^## *P_JOINT=Fisher", h[cumprod(startsWith(h, "##")) == 1])) })
+            if (fisher && identical(toupper(opt$p_col %||% ""), "P_JOINT"))
+                stop("--p_col P_JOINT: in ", f, " P_JOINT is Fisher's combination of the strata's P_JOINT (descriptive), not a test; use P_TOTAL")
+            p_col   <- opt$p_col %||% find_col(ss, c(if (fisher) "P_TOTAL" else "P_JOINT", "P", "PVAL", "pvalue", "p.value", "P_META"))
+            if (fisher) cat("  ", basename(f), ": P_JOINT is Fisher's combination (descriptive): hits on", p_col, "\n")
             log10p  <- find_col(ss, c("LOG10P"))
 
             if (is.na(id_col)) { cat("  WARNING: no ID column in", f, "\n"); next }

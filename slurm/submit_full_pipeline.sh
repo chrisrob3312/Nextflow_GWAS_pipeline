@@ -237,6 +237,18 @@ if [[ ${#MISSING_ANC[@]} -gt 0 ]]; then
         exit 2
     fi
 fi
+# GxG (step 6) reads the bundle's PLINK set, HANDOFF_DIR/genotypes/cohort.hardcall.maf01 (30 Nov 2026): it
+# must be there before the GxG arrays are queued. A dry run warns; a launch refuses.
+if [[ "${RUN_GXG}" == true ]]; then
+    MISSING_GENO=()
+    for ext in bed bim fam; do
+        [[ -s "${HANDOFF_DIR}/genotypes/cohort.hardcall.maf01.${ext}" ]] || MISSING_GENO+=("${HANDOFF_DIR}/genotypes/cohort.hardcall.maf01.${ext}")
+    done
+    if [[ ${#MISSING_GENO[@]} -gt 0 ]]; then
+        if [[ $DRY_RUN == 1 ]]; then printf 'WARNING: missing %s (RUN_GXG=true; a launch would refuse)\n' "${MISSING_GENO[@]}"
+        else printf 'REFUSED: missing %s (RUN_GXG=true: GxG reads these genotypes)\n' "${MISSING_GENO[@]}" >&2; exit 2; fi
+    fi
+fi
 
 # Every trait's columns must be in the phenotype file: a binary or quantitative trait its own
 # column, a survival trait <trait>_time and <trait>_event (or its TIME_COL_<trait> /
@@ -641,6 +653,31 @@ for stratum in ${ANALYSED[@]+"${ANALYSED[@]}"}; do
         gzip > "${GWAS_DIR}/${stratum}.sumstats.gz"
 done
 
+# 3b. QQ plot and genomic-control lambda of each analysed stratum's genome-wide table (30 Nov 2026; on
+#     this path they existed only as Nextflow modules): P_JOINT (Tractor's joint test) and P_TOTAL (the
+#     total-dose test), plots under qq/, every lambda in lambda_gc.tsv here and in the run record
+#     (lambda_gc.d/<trait>.tsv; the finalise job merges them into lambda_gc.tsv and summary.md). The PC
+#     count (N_PCS_MODEL) is chosen from these (docs/WORKFLOW.md). A failed plot stops the job.
+QQ_DIR="${GWAS_DIR}/qq"; LAMBDA_TSV="${GWAS_DIR}/lambda_gc.tsv"
+mkdir -p "${QQ_DIR}"
+printf 'trait\tstratum\tp_col\tlambda_gc\tn_p\tplot\n' > "${LAMBDA_TSV}"
+for stratum in ${ANALYSED[@]+"${ANALYSED[@]}"}; do
+    SS="${GWAS_DIR}/${stratum}.sumstats.gz"; cols="$(hdr "${SS}" | tr '\t' '\n')"
+    for pc in P_JOINT P_TOTAL; do
+        if ! grep -qxF "${pc}" <<< "${cols}"; then
+            echo "QQ ${GWAS_TRAIT} / ${stratum}: no ${pc} column in ${SS} (a table from before CP-19): not plotted"; continue
+        fi
+        pre="${QQ_DIR}/${stratum}.${pc}"
+        Rscript "${SCRIPT_DIR}/bin/create_qq_plot.R" --sumstats "${SS}" --p-col "${pc}" --output-prefix "${pre}" --title "${GWAS_TRAIT} / ${stratum}"
+        [[ -s "${pre}.lambda.tsv" ]] || { echo "ERROR: bin/create_qq_plot.R wrote no ${pre}.lambda.tsv" >&2; exit 1; }
+        awk -F'\t' -v OFS='\t' -v t="${GWAS_TRAIT}" -v s="${stratum}" -v p="${pre}.qq.png" 'NR == 2 {print t, s, $1, $2, $3, p}' "${pre}.lambda.tsv" >> "${LAMBDA_TSV}"
+    done
+done
+echo "Lambda GC (${LAMBDA_TSV}):"; column -t -s $'\t' "${LAMBDA_TSV}" 2>/dev/null || cat "${LAMBDA_TSV}"
+if [[ -n "${GWAS_RUN_DIR:-}" ]]; then
+    mkdir -p "${GWAS_RUN_DIR}/lambda_gc.d"; tail -n +2 "${LAMBDA_TSV}" > "${GWAS_RUN_DIR}/lambda_gc.d/${GWAS_TRAIT}.tsv"
+fi
+
 # 4. Pool the analysed strata (the same ancestry background across strata). Descriptive: an IVW /
 #    random-effects summary of per-stratum estimates, named so (POOLED.ivw_descriptive), with the
 #    strata pooled, the strata skipped and the backgrounds in its "##" lines.
@@ -757,8 +794,11 @@ rr_args "${GWAS_TRAIT} ${QTL_TYPE}" "${GWAS_FILE}"
 
 echo "Running colocalization for ${GWAS_TRAIT} / ${QTL_TYPE}..."
 
-# Run all methods in parallel (coloc.susie, HyPrColoc, OPERA; OPERA falls back to an R
-# multi-QTL SMR when the opera binary is not on PATH)
+# This task's QTL type only: run_colocalization.R honours --qtl_types since 30 Nov 2026 (before, every
+# task tested all six). coloc.susie runs on it; HyPrColoc compares two or more QTL types and needs
+# --tier2_threshold, which is not decided, so it does not run here and the log says so; OPERA (an R
+# multi-QTL SMR when the opera binary is not on PATH) runs on this one type. Whether STEP 4 should be one
+# all-type run per trait instead (as the Nextflow COLOC_RUN is) is an open design question.
 Rscript "${SCRIPT_DIR}/bin/run_colocalization.R" \
     --gwas "${GWAS_FILE}" \
     --qtl_dir "${SCRIPT_DIR}/data/qtl" \
@@ -808,17 +848,24 @@ source "${SCRIPT_DIR}/bin/activate_env.sh" gwas-r
 
 echo "Comparing PRS methods across strata..."
 
-# Combine all validation results
+# Combine all validation results: one header, then every method's rows. A trait with no table, or an
+# empty one, stops the job naming it (30 Nov 2026: an unmatched glob reached cat as a literal and,
+# without pipefail, the job still exited 0 with an empty combined file)
 IFS=',' read -ra TRAITS <<< "${TRAITS_LIST}"
+shopt -s nullglob
 for trait in "${TRAITS[@]}"; do
-    cat "${GWAS_RESULTS}/prs/${trait}"/*.validation.tsv |
-        awk 'NR==1 || !/^method/' > \
-        "${GWAS_RESULTS}/prs/${trait}_all_validation.tsv"
+    VAL=("${GWAS_RESULTS}/prs/${trait}"/*.validation.tsv)
+    [[ ${#VAL[@]} -gt 0 ]] || { echo "ERROR: no ${GWAS_RESULTS}/prs/${trait}/*.validation.tsv (the PRS jobs write them)" >&2; exit 1; }
+    for f in "${VAL[@]}"; do [[ -s "$f" ]] || { echo "ERROR: ${f} is empty" >&2; exit 1; }; done
+    OUT="${GWAS_RESULTS}/prs/${trait}_all_validation.tsv"
+    awk 'FNR == 1 && NR != 1 {next} {print}' "${VAL[@]}" > "${OUT}"
+    echo "PRS validation ${trait}: ${#VAL[@]} table(s) -> ${OUT} ($(( $(wc -l < "${OUT}") - 1 )) rows)"
 done
+shopt -u nullglob
 
-# Generate summary report
-echo "Generating summary report..."
-# ... report generation code
+# The summary report across methods and strata is not implemented: nothing more is written here
+echo "NOTE: the PRS summary report is not implemented: no report is written; the combined tables are" \
+     "${GWAS_RESULTS}/prs/<trait>_all_validation.tsv"
 EOF
 else
     echo "STEP 5: validation deferred (RUN_VALIDATION=false)"

@@ -46,7 +46,7 @@ mkdir -p "${W}/envs/"{gwas-r,gwas-py,lai,mrmega}/bin "${W}/scratch"
 cat > "${W}/envs/gwas-r/bin/Rscript" <<EOF
 #!/usr/bin/env bash
 # Scripts that need only base R + data.table run in the real R (when there is one)
-case "\${1:-}" in */ingest_structure.R|*/qc_assert.R|*/meta_analyze_strata.R) [[ -n "${REAL_RSCRIPT}" ]] && exec "${REAL_RSCRIPT}" "\$@" ;; esac
+case "\${1:-}" in */ingest_structure.R|*/qc_assert.R|*/meta_analyze_strata.R|*/create_qq_plot.R) [[ -n "${REAL_RSCRIPT}" ]] && exec "${REAL_RSCRIPT}" "\$@" ;; esac
 EOF
 cat >> "${W}/envs/gwas-r/bin/Rscript" <<'EOF'
 if [[ "${1:-}" == */check_r_libs.R ]]; then
@@ -58,6 +58,11 @@ if [[ "${1:-}" == */check_r_libs.R ]]; then
     exit "$bad"
 fi
 echo "stub Rscript: $*"
+# As bin/create_qq_plot.R when there is no real R (with one, the real script runs, above)
+if [[ "${1:-}" == */create_qq_plot.R ]]; then
+    prev=""; for a in "$@"; do [[ "$prev" == --output-prefix ]] && qo="$a"; [[ "$prev" == --p-col ]] && qp="$a"; prev="$a"; done
+    printf 'p_col\tlambda_gc\tn_p\n%s\t1\t1\n' "${qp:-P}" > "${qo}.lambda.tsv"
+fi
 # As the adapter: write <output_prefix>.run_counts.tsv (status from FAKE_ADAPTER_STATUS)
 if [[ "${1:-}" == */tractor_genesis_adapter.R ]]; then
     prev=""; for a in "$@"; do [[ "$prev" == --output_prefix ]] && out="$a"; prev="$a"; done
@@ -79,7 +84,7 @@ if [[ "${1:-}" == */tractor_genesis_adapter.R ]]; then
     # and its QC verdicts (bin/qc_assert.R): PASS, INFO for the model when skipped, FAIL for the id
     # named in FAKE_ADAPTER_QC_FAIL
     mkdir -p "${GWAS_QC_DIR}/assertions.d"
-    for id in adapter_stratum_check adapter_sample_join adapter_grm_cover adapter_model_n; do
+    for id in adapter_stratum_check adapter_sample_join adapter_grm_cover adapter_model_n adapter_null_converged adapter_hapcount_sum; do
         v=PASS; [[ "$id" == adapter_model_n && "$st" != ok ]] && v=INFO; [[ "$id" == "${FAKE_ADAPTER_QC_FAIL:-}" ]] && v=FAIL
         printf '%s\t%s\t%s\tstub adapter %s\n' "$id" "$v" "${FAKE_N_NULL:-120}" "$out" > "${GWAS_QC_DIR}/assertions.d/${id}.stub.$$.tsv"
     done
@@ -398,6 +403,25 @@ out="$("${C}/bin/mrmega_lead_snps.sh" --output "${W}/lead.txt" "${W}/m.result" 2
     && ok "mrmega_lead_snps.sh: below LEAD_SNP_P (1e-5, the settings file), one lead per 500 kb (1:100 sits within 500 kb of the stronger 1:200000)" || bad "lead snps: rc=$rc $out $(cat "${W}/lead.txt")"
 "${C}/bin/mrmega_lead_snps.sh" --p 1e-12 --output "${W}/lead0.txt" "${W}/m.result" >/dev/null 2>&1; rc=$?
 [[ $rc -eq 1 && ! -e "${W}/lead0.txt" ]] && ok "mrmega_lead_snps.sh: nothing below P: exit 1, no file (no arm on an empty list)" || bad "lead none: rc=$rc"
+# 30 Nov 2026: the K = 2 path. The fixed-effect table pools only variants in both strata (CP-23: one
+# stratum's estimate is never shown as pooled), and the lead-SNP script reads it, and an MR-MEGA
+# .result.tsv with its '##' lines, by column name
+if python3 -c 'import pandas' >/dev/null 2>&1; then
+    { printf '## beta_source=BETA_TOTAL\nMARKERNAME\tCHROMOSOME\tPOSITION\tEA\tNEA\tEAF\tN\tBETA\tSE\n'
+      printf '1:100:A:G\t1\t100\tG\tA\t0.2\t100\t0.5\t0.05\n2:200:A:G\t2\t200\tG\tA\t0.2\t100\t0.01\t0.05\n3:300:A:G\t3\t300\tG\tA\t0.2\t100\t0.9\t0.05\n'; } > "${W}/fe_a.tsv"
+    { printf '## beta_source=BETA_TOTAL\nMARKERNAME\tCHROMOSOME\tPOSITION\tEA\tNEA\tEAF\tN\tBETA\tSE\n'
+      printf '1:100:A:G\t1\t100\tG\tA\t0.2\t80\t0.4\t0.05\n2:200:A:G\t2\t200\tG\tA\t0.2\t80\t-0.01\t0.05\n'; } > "${W}/fe_b.tsv"
+    out="$(python3 -I "${C}/bin/sumstats_to_mrmega.py" --fixed_effect --inputs "${W}/fe_a.tsv,${W}/fe_b.tsv" --strata A,B --output "${W}/os.fixed_effect.tsv" 2>&1)"; rc=$?
+    solo="$(awk -F'\t' '!/^##/ && $1 == "3:300:A:G" {print $7 "|" $8 "|" $9 "|" $10}' "${W}/os.fixed_effect.tsv")"
+    [[ $rc -eq 0 && "$solo" == "NA|NA|NA|1" ]] && has "$out" "1 in one stratum only, not pooled (NA)" && grep -q '^## method=.*a variant in one stratum only is not pooled (NA)$' "${W}/os.fixed_effect.tsv" \
+        && ok "K = 2 fixed effect: a variant in one stratum only (BETA 0.9, P ~ 0 there) gets NA BETA / SE / P, N_STRATA 1; the header says so" || bad "fixed effect CP-23: rc=$rc solo=$solo $out"
+    out="$("${C}/bin/mrmega_lead_snps.sh" --p 1e-5 --output "${W}/lead_fe.txt" "${W}/os.fixed_effect.tsv" 2>&1)"; rc=$?
+    [[ $rc -eq 0 && "$(grep -v '^#' "${W}/lead_fe.txt" | paste -sd, -)" == "1:100:A:G" ]] && has "$out" "1 variant(s) below P = 1e-5" \
+        && ok "mrmega_lead_snps.sh reads <trait>.fixed_effect.tsv ('##' lines, MARKERNAME / CHROMOSOME / POSITION / P): the pooled lead only, not the single-stratum variant" || bad "lead fixed effect: rc=$rc $out"
+    { printf '## method=MR-MEGA\n## pc_axes=1\n'; cat "${W}/m.result"; } > "${W}/m.result.tsv"
+    out="$("${C}/bin/mrmega_lead_snps.sh" --output "${W}/lead_tsv.txt" "${W}/m.result.tsv" 2>&1)"; rc=$?
+    [[ $rc -eq 0 && "$(grep -v '^#' "${W}/lead_tsv.txt" | paste -sd, -)" == "1:200000:A:G,1:900000:A:G" ]] && ok "... and an MR-MEGA .result.tsv with its '##' lines, as the plain .result" || bad "lead result.tsv: rc=$rc $out"
+fi
 
 # ============================================================================
 section "Study-cohort sensitivity: each lead SNP of the unadjusted refit beside the study-adjusted one (bin/lead_snp_comparison.sh)"
@@ -501,6 +525,29 @@ mv "${W}/anc.away" "${C}/data/tractor/AMR/ancestries.txt"
 rm -rf "${C:?}/results" "${C:?}/logs"
 out="$(cd /tmp && DRY_RUN=1 MAC_MIN=30 MIN_STRATUM_N=50 bash "$G" EUR os survival 2>&1)"
 grep -q -- '--min_stratum_n 50 .*--mac_min 30 ' <<< "$(grep '^\[DRY-RUN\]' <<< "$out")" && ok "MAC_MIN and MIN_STRATUM_N reach the adapter" || bad "switches: $out"
+# 30 Nov 2026: a one-ancestry stratum without REF_ANCESTRY takes its own label as the reference; two or
+# more without it are refused, the message naming the undecided choice
+mkdir -p "${C}/data/tractor/TK1" "${C}/data/tractor/TK2"; printf 'AFR\n' > "${C}/data/tractor/TK1/ancestries.txt"; printf 'AFR\nAMR\n' > "${C}/data/tractor/TK2/ancestries.txt"
+out="$(cd /tmp && DRY_RUN=1 bash "$G" TK1 os survival 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] && grep -q -- '--ancestries AFR --ref_ancestry AFR ' <<< "$(grep '^\[DRY-RUN\]' <<< "$out")" \
+    && has "$out" "Reference ancestry: AFR (the stratum's one ancestry; REF_ANCESTRY=EUR is not in ${C}/data/tractor/TK1/ancestries.txt)" \
+    && ok "k = 1 stratum (AFR) without REF_ANCESTRY=EUR: runs with --ref_ancestry AFR, saying so" || bad "k=1 ref: rc=$rc $(tail -2 <<< "$out")"
+out="$(cd /tmp && DRY_RUN=1 bash "$G" TK2 os survival 2>&1)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "lists AFR,AMR, without the reference ancestry EUR: the reference ancestry for strata without EUR is not decided" \
+    && ok "k = 2 stratum (AFR,AMR) without EUR: still refused, the message naming the open decision" || bad "k=2 ref: rc=$rc $out"
+rm -rf "${C:?}/data/tractor/TK1" "${C:?}/data/tractor/TK2"
+# 30 Nov 2026: an explicit KINSHIP that is missing stops the task (a dry run warns); the task runs
+# single-threaded BLAS in each forked worker
+out="$(cd /tmp && DRY_RUN=1 KINSHIP=/nonexistent/grm.rds bash "$G" EUR os survival 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] && has "$out" "WARNING: KINSHIP=/nonexistent/grm.rds is missing or unreadable (a task would stop)" && ok "dry run, KINSHIP missing: warns" || bad "kinship dry: rc=$rc $out"
+printf 'sample_id\n' > "${W}/ph_kin.tsv"
+out="$(cd "$C" && SLURM_ARRAY_TASK_ID=3 SLURM_CPUS_PER_TASK=16 PHENO="${W}/ph_kin.tsv" KINSHIP="${W}/no_grm.rds" bash "$G" EUR os survival 2>&1)"; rc=$?
+[[ $rc -eq 1 ]] && has "$out" "ERROR: KINSHIP=${W}/no_grm.rds is missing or unreadable" && ! has "$out" "stub Rscript" \
+    && ok "a task with KINSHIP set to a missing file: exit 1 before the adapter runs (no silent fit without the GRM)" || bad "kinship task: rc=$rc $(tail -3 <<< "$out")"
+has "$out" "BLAS / OpenMP: 1 thread per process (16 forked worker(s) share the 16 CPUs)" \
+    && [[ "$(bash -c 'source "$1/bin/slurm_utils.sh" >/dev/null; SLURM_CPUS_PER_TASK=16 set_thread_env >/dev/null; single_threaded_math_libs 16 >/dev/null; echo "$OMP_NUM_THREADS $OPENBLAS_NUM_THREADS $MKL_NUM_THREADS $MC_CORES"' _ "$C")" == "1 1 1 16" ]] \
+    && ok "GWAS task: BLAS / OpenMP threads 1 per forked worker (OMP, OpenBLAS, MKL = 1; MC_CORES 16)" || bad "blas threads: $(grep -i blas <<< "$out")"
+rm -rf "${C:?}/results"
 check "shell/README.md says 'debug-only, not the execution path'" grep -q "debug-only, not the execution path" "$REPO/shell/README.md"
 for f in "$REPO"/shell/*.sh; do check "$(basename "$f"): one-line DEBUG-ONLY header" bash -c "sed -n 2p '$f' | grep -q '^# DEBUG-ONLY, not the execution path'"; done
 
@@ -652,7 +699,9 @@ if command -v Rscript >/dev/null 2>&1 && Rscript -e 'quit(status = !requireNames
     done <<< "$out"
     [[ $rc -eq 0 ]] || bad "tests/test_tractor_io.R exited $rc: $(tail -3 <<< "$out")"
     out="$(Rscript -e 'for (f in commandArgs(TRUE)) invisible(parse(f)); cat("parsed\n")' \
-           "$REPO"/bin/tractor_genesis_adapter.R "$REPO"/bin/calculate_prs_admixed.R "$REPO"/bin/run_gxg_interaction.R "$REPO"/bin/tractor_io.R 2>&1)"
+           "$REPO"/bin/tractor_genesis_adapter.R "$REPO"/bin/calculate_prs_admixed.R "$REPO"/bin/run_gxg_interaction.R "$REPO"/bin/tractor_io.R \
+           "$REPO"/bin/tractor_model.R "$REPO"/bin/sumstats_io.R "$REPO"/bin/qc_assert.R "$REPO"/bin/run_colocalization.R "$REPO"/bin/estimate_heritability.R \
+           "$REPO"/bin/harmonize_qtl.R "$REPO"/bin/create_qq_plot.R "$REPO"/bin/create_manhattan_plot.R 2>&1)"
     has "$out" parsed && ok "the changed R scripts parse" || bad "R parse: $out"
 else
     echo "  (R with data.table not available here: tractor_io.R checks skipped)"
@@ -787,14 +836,14 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !requireNam
     [[ "$out" == "TRUE TRUE TRUE 14 " ]] && [[ "$(wc -l < "${W}/toy.bim")" -eq 40 && "$(tail -1 "${W}/toy.fam" | cut -d' ' -f2)" == T_DUP ]] \
         && ok "tests/toy/make_toy_plink.R: a valid SNP-major .bed, T_DUP copies T001, 3 phenotype rows not genotyped" || bad "toy plink: $out"
     # End to end through the fake Slurm: step 0 (real ingest) files pcair_pc_merge, the GWAS tasks
-    # pass their gate, the stub adapter files its four ids, combine passes its gate
+    # pass their gate, the stub adapter files its six ids, combine passes its gate
     rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"
     out="$(cd /tmp && env "${SITE[@]}" STRATA_LIST=EUR TRAITS_LIST=os FAKE_SBATCH_RUN=1 RR_SACCT_WAIT=0 "$L" 2>&1)"
     RD="$(ls -d "${C}"/results/run_record/*/ | head -1)"; RD="${RD%/}"
     ex="$(awk -F'\t' 'NR > 1 {print $1, $14}' "${RD}/trace.tsv" | sort | uniq -c | tr -s ' ' | paste -sd'|' -)"
     [[ "$ex" == " 1 combine 0| 22 gwas 0| 1 pcair 0" ]] && grep -q "QC GATE: passed (pcair_pc_merge,duplicates_removed)" "${C}"/logs/gwas_os_EUR_*_1.out \
-        && grep -q "QC GATE: passed (adapter_stratum_check,adapter_sample_join,adapter_grm_cover,adapter_model_n)" "${C}"/logs/combine_os_*.out \
-        && ok "launch: GWAS tasks gate on pcair_pc_merge and duplicates_removed, combine on the adapter's four ids; all pass" || bad "e2e gates: $ex"
+        && grep -q "QC GATE: passed (adapter_stratum_check,adapter_sample_join,adapter_grm_cover,adapter_model_n,adapter_null_converged,adapter_hapcount_sum)" "${C}"/logs/combine_os_*.out \
+        && ok "launch: GWAS tasks gate on pcair_pc_merge and duplicates_removed, combine on the adapter's six ids; all pass" || bad "e2e gates: $ex"
     QA="${RD}/qc/qc_assertions.tsv"; SA="${RD}/qc/sample_accounting.tsv"
     [[ "$(awk -F'\t' '$1 == "pcair_pc_merge" && $2 == "PASS"' "$QA" | wc -l)" -eq 5 ]] && grep -q $'^structure_ingest\tPASS\t8\t' "$QA" && grep -q $'^duplicates_removed\tPASS\t0\t' "$QA" \
         && ok "run record qc/qc_assertions.tsv: pcair_pc_merge PASS for cohort + 4 strata, duplicates_removed and structure_ingest PASS" || bad "assertions: $(cut -f1,2 "$QA" | sort | uniq -c)"
@@ -841,7 +890,7 @@ has "$out" "[DRY-RUN] QC gate: bin/qc_gate.sh --require pcair_pc_merge" && ok "D
 section "CP-08: covariates exist and are numeric; the list used is written above every results table"
 A="${C}/bin/tractor_genesis_adapter.R"
 l_chk="$(grep -n 'check_covariates(pheno, covariates_requested' "$A" | cut -d: -f1)"; l_rd="$(grep -n 'tractor_read_full(tractor_files' "$A" | head -1 | cut -d: -f1)"
-l_fit="$(grep -n 'nullmod <- fitNullModel(' "$A" | cut -d: -f1)"; l_cox="$(grep -n 'cox_null <- coxph(' "$A" | cut -d: -f1)"
+l_fit="$(grep -n 'ff <- fit_recorded(fitNullModel(' "$A" | cut -d: -f1)"; l_cox="$(grep -n 'ff <- fit_recorded(coxph(' "$A" | cut -d: -f1)"   # the fits, warnings kept (30 Nov 2026)
 [[ -n "$l_chk" && "$l_chk" -lt "$l_rd" && "$l_chk" -lt "$l_fit" && "$l_chk" -lt "$l_cox" ]] && grep -q 'if (length(covariates) > 0) check_covariates(pheno, covariates, opt\$phenotype)' "$A" \
     && ok "adapter: covariates checked right after the phenotype is read, before Tractor files or any fit (again with global-ancestry columns)" || bad "adapter check order: $l_chk $l_rd $l_fit $l_cox"
 [[ "$(grep -c 'fwrite_sumstats(' "$A")" -eq 6 && "$(grep -c '^[^#]*[^_]fwrite(' "$A")" -eq 0 ]] && ok "adapter: all six results tables written through fwrite_sumstats (## covariates=)" || bad "adapter writers: $(grep -n 'fwrite' "$A")"
@@ -1005,6 +1054,64 @@ if python3 -c 'import pandas' >/dev/null 2>&1 && [[ -n "${REAL_RSCRIPT}" ]]; the
         && ok "filter_gwas_results.py on 100 rows (CHROM POS ID P_JOINT P_EUR): P_JOINT by default, --p-col P_EUR, an unknown --p-col refused" || bad "filter: $a / $b / $c"
 fi
 
+section "Fisher P_JOINT on the pooled file: readers that pick a P column take P_TOTAL there and refuse P_JOINT (30 Nov 2026)"
+if python3 -c 'import pandas' >/dev/null 2>&1 && [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !requireNamespace("data.table", quietly = TRUE))' >/dev/null 2>&1; then
+    TD="${W}/fisher"; rm -rf "${TD:?}"; mkdir -p "$TD"
+    # a toy pooled table: P_JOINT tiny where P_TOTAL is not, and the other way round; and the same rows as a stratum's table
+    "${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages(library(data.table)); source(file.path(commandArgs(TRUE)[1], "sumstats_io.R")); n <- 30
+        d <- data.table(STRATUM = "POOLED", CHR = 22L, POS = 100000L + 1000L * seq_len(n), ID = sprintf("22:%d:A:G", 100000L + 1000L * seq_len(n)), REF = "A", ALT = "G",
+                        N = 100L, BETA_TOTAL = 0.1, SE_TOTAL = 0.05, P_TOTAL = c(rep(1e-9, 3), runif(n - 3, 0.1, 1)), P_JOINT = c(rep(0.5, 3), rep(1e-9, n - 3)),
+                        BETA_AFR = 0.1, SE_AFR = 0.1, BETA_EUR = 0.2, SE_EUR = 0.1)
+        fwrite_sumstats(d, file.path(commandArgs(TRUE)[2], "pooled.sumstats.gz"), c(strata = "A,B", P_JOINT = "Fisher'"'"'s combination of the strata'"'"'s P_JOINT (descriptive)"))
+        fwrite_sumstats(d, file.path(commandArgs(TRUE)[2], "stratum.sumstats.gz"), c(stratum = "A"))' "${C}/bin" "$TD"
+    F="${C}/bin/filter_gwas_results.py"
+    a="$(python3 -I "$F" --input "${TD}/pooled.sumstats.gz" --output "${TD}/a.tsv.gz" --significant "${TD}/a.sig.tsv" 2>&1)"
+    b="$(python3 -I "$F" --input "${TD}/pooled.sumstats.gz" --output "${TD}/b.tsv.gz" --significant "${TD}/b.sig.tsv" --p-col P_JOINT 2>&1)"; rcb=$?
+    c="$(python3 -I "$F" --input "${TD}/stratum.sumstats.gz" --output "${TD}/c.tsv.gz" --significant "${TD}/c.sig.tsv" 2>&1)"
+    has "$a" "P column: P_TOTAL (P_JOINT in this file is Fisher's combination, descriptive: not used)" && [[ "$(tail -n +2 "${TD}/a.sig.tsv" | wc -l)" -eq 3 ]] \
+        && [[ $rcb -ne 0 ]] && has "$b" "--p-col P_JOINT: in this file P_JOINT is Fisher's combination of the strata's P_JOINT" && has "$c" "P column: P_JOINT" \
+        && ok "filter_gwas_results.py: on the pooled file P_TOTAL (3 hits, not the 27 Fisher ones), --p-col P_JOINT refused; a stratum's file keeps P_JOINT" || bad "filter fisher: $a | $b | $c"
+    if "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("qqman", "ggplot2", "argparse"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
+        q1="$("${REAL_RSCRIPT}" "${C}/bin/create_qq_plot.R" --sumstats "${TD}/pooled.sumstats.gz" --output-prefix "${TD}/q1" 2>&1)"
+        q2="$("${REAL_RSCRIPT}" "${C}/bin/create_qq_plot.R" --sumstats "${TD}/pooled.sumstats.gz" --p-col P_JOINT --output-prefix "${TD}/q2" 2>&1)"; rq=$?
+        m1="$("${REAL_RSCRIPT}" "${C}/bin/create_manhattan_plot.R" --sumstats "${TD}/pooled.sumstats.gz" --p-col P_JOINT --output-prefix "${TD}/m1" 2>&1)"; rmh=$?
+        has "$q1" "P column: P_TOTAL" && [[ "$(cut -f1 "${TD}/q1.lambda.tsv" | tail -1)" == P_TOTAL ]] && [[ $rq -ne 0 && $rmh -ne 0 ]] && has "$q2" "in this file P_JOINT is Fisher's combination" && has "$m1" "in this file P_JOINT is Fisher's combination" \
+            && ok "QQ / Manhattan scripts: P_TOTAL by default on the pooled file (lambda.tsv says so), --p-col P_JOINT refused" || bad "plots fisher: $q1 | $q2 | $m1"
+    else
+        echo "  SKIP the QQ / Manhattan run on the pooled file: qqman, ggplot2 or argparse not installed"
+    fi
+    out="$("${REAL_RSCRIPT}" -e 'for (f in commandArgs(TRUE)) { for (x in parse(f)) if (is.call(x) && identical(x[[1]], as.name("<-")) && identical(x[[2]], as.name("resolve_p_col"))) eval(x)
+            r <- function(...) tryCatch(resolve_p_col(...), error = function(e) "ERR"); nm <- c("P_JOINT", "P_TOTAL", "P_EUR")
+            cat(basename(f), r(nm, NULL, TRUE), r(nm, "P_JOINT", TRUE), r(nm, "P_EUR", TRUE), r(nm), r(c("P_JOINT", "X"), NULL, TRUE), "\n") }' "${C}/bin/create_qq_plot.R" "${C}/bin/create_manhattan_plot.R" 2>&1)"
+    has "$out" "create_qq_plot.R P_TOTAL ERR P_EUR P_JOINT ERR" && has "$out" "create_manhattan_plot.R P_TOTAL ERR P_EUR P_JOINT ERR" \
+        && ok "resolve_p_col(fisher = TRUE): P_TOTAL by default, P_JOINT refused, another column allowed, no P_TOTAL refused; fisher = FALSE unchanged" || bad "resolver fisher: $out"
+    if "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("optparse", "survival"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
+        "${REAL_RSCRIPT}" "${C}/tests/toy/make_toy_tractor.R" "${TD}/all_chr" 60 30 AFR,EUR >/dev/null; mkdir -p "${TD}/prs"
+        out="$(cd "$TD" && GWAS_QC_DIR="${TD}/qc" "${REAL_RSCRIPT}" "${C}/bin/calculate_prs_admixed.R" --method la_partial --weights pooled.sumstats.gz --tractor_prefix all_chr \
+               --ancestries AFR,EUR --phenotype all_chr.phenotypes.tsv --trait os --output_prefix prs/os 2>&1)"; rc=$?
+        [[ $rc -eq 0 ]] && has "$out" "variants selected on P_TOTAL" && has "$out" "kept 3 of 30 variants at P_TOTAL < 1e-05" \
+            && ok "LA-PRS fallback on the pooled file: variants selected on P_TOTAL (3), not the Fisher P_JOINT (27)" || bad "la prs fisher: rc=$rc $(grep -i 'kept\|error' <<< "$out")"
+    fi
+    GX="${TD}/gxg"; mkdir -p "${GX}/out"
+    if "${REAL_RSCRIPT}" "${C}/tests/toy/make_toy_plink.R" "${GX}/toy" 60 40 >/dev/null 2>&1 && cp "${GX}/toy.phenotypes.tsv" "${GX}/ph.tsv"; then
+        { printf '## P_JOINT=Fisher'"'"'s combination of the strata'"'"'s P_JOINT (descriptive)\nCHR\tPOS\tID\tP_JOINT\tP_TOTAL\n'
+          awk 'NR <= 6 {printf "%s\t%s\t%s\t%s\t%s\n", $1, $4, $2, (NR <= 2 ? "1e-6" : "0.5"), (NR <= 2 ? "0.5" : "1e-6")}' "${GX}/toy.bim"; } > "${GX}/ss_fisher.tsv"
+        gx() { (cd "$GX" && GWAS_QC_DIR="${GX}/qc" "${REAL_RSCRIPT}" "${C}/bin/run_gxg_interaction.R" --sumstats ss_fisher.tsv --no_default_loci --geno toy --phenotype ph.tsv \
+               --trait os --model survival --time_col os_time --event_col os_event --covariates sex,age_at_diagnosis --min_stratum_n 5 --output_prefix out/fisher --threads 1 "$@" 2>&1); }
+        o1="$(gx)"; o2="$(gx --p_col P_JOINT)"; rc2=$?
+        has "$o1" "ss_fisher.tsv : P_JOINT is Fisher's combination (descriptive): hits on P_TOTAL" && has "$o1" "ss_fisher.tsv : 4 hits at P <" \
+            && [[ $rc2 -ne 0 ]] && has "$o2" "P_JOINT is Fisher's combination of the strata's P_JOINT (descriptive), not a test; use P_TOTAL" \
+            && ok "GxG hit selection on the pooled file: P_TOTAL (4 hits, not the 2 Fisher ones); --p_col P_JOINT refused" || bad "gxg fisher: $(grep -i 'hits\|fisher\|error' <<< "$o1$o2" | head -5)"
+    else
+        bad "tests/toy/make_toy_plink.R failed: GxG Fisher check not run"
+    fi
+    n=0; for m in fine_mapping_utils magma_annotate lambda_gc gxg_interaction; do
+        grep -q 'grepl("^## \*P_JOINT=Fisher"' "${C}/modules/local/${m}/main.nf" && grep -q 'if (fisher) "P_TOTAL" else "P_JOINT"' "${C}/modules/local/${m}/main.nf" && n=$((n + 1)); done
+    [[ $n -eq 4 ]] && ok "Nextflow EXTRACT_REGIONS, MAGMA_ANNOTATE, LAMBDA_GC, GXG: P_TOTAL when the input's '## P_JOINT=' line says Fisher" || bad "nextflow fisher: $n of 4"
+else
+    echo "  (pandas or real R with data.table not available: Fisher P_JOINT checks skipped)"
+fi
+
 section "M-05: distance-based loci (500 kb, not LD-based) in filter_gwas_results.py"
 if python3 -c 'import pandas' >/dev/null 2>&1; then
     TD="${W}/m05"; rm -rf "${TD:?}"; mkdir -p "$TD"
@@ -1038,9 +1145,18 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
     [[ "$CX" == 0 ]] && has "$CL" "Strata disjoint: AFR,AMR,EUR,MIX (8 samples)" && [[ -s "$P" && ! -e "${C}/results/gwas/os/POOLED.sumstats.gz" ]] \
         && [[ "$(zcat "$P" | grep '^## \(strata\|strata_skipped\|backgrounds\|covariates\)=' | paste -sd'|' -)" == "## strata=AFR,AMR,EUR,MIX|## strata_skipped=none|## backgrounds=EUR|## covariates=sex,age_at_diagnosis,wbc_dx_log10,cyto_risk,PC1,PC2,PC3,PC4,PC5,mrd_level" ]] \
         && ok "four strata: disjoint, all 22 chromosomes each, pooled into POOLED.ivw_descriptive.sumstats.gz with ## strata= / strata_skipped= / backgrounds= / covariates=" || bad "pooled: CX=$CX $(zcat "$P" 2>&1 | head -5) $CL"
-    e2e STRATA_LIST=EUR,AFR,AMR FAKE_SKIP_STRATUM=AFR
+    # 30 Nov 2026: STEP 2 plots each analysed stratum's QQ and files its lambda GC (results and run record)
+    LG="${C}/results/gwas/os/lambda_gc.tsv"
+    [[ "$(awk -F'\t' 'NR > 1 {print $2 ":" $3 ":" $4 ":" $5}' "$LG" 2>/dev/null | paste -sd, -)" == "AFR:P_JOINT:1:22,AMR:P_JOINT:1:22,EUR:P_JOINT:1:22,MIX:P_JOINT:1:22" ]] \
+        && [[ -s "${C}/results/gwas/os/qq/EUR.P_JOINT.qq.png" && -s "${C}/results/gwas/os/qq/EUR.P_JOINT.lambda.txt" ]] && has "$CL" "QQ os / EUR: no P_TOTAL column in" \
+        && grep -q $'^os\tEUR\tP_JOINT\t1\t22\t' "${RD}/lambda_gc.tsv" && grep -qx '## Genomic inflation (lambda GC)' "${RD}/summary.md" && grep -qF '| os | EUR | P_JOINT | 1 | 22 |' "${RD}/summary.md" \
+        && ok "STEP 2: a QQ plot per analysed stratum (qq/<S>.P_JOINT.qq.png), lambda GC in results/gwas/os/lambda_gc.tsv, the run record's lambda_gc.tsv and summary.md; no P_TOTAL: said so" \
+        || bad "qq/lambda: $(cat "$LG" 2>&1) $(grep -i 'qq\|lambda' <<< "$CL" | head -5)"
+    e2e STRATA_LIST=EUR,AFR,AMR FAKE_SKIP_STRATUM=AFR FAKE_TOTAL=1
     [[ "$CX" == 0 ]] && has "$CL" "Stratum AFR: skipped on every chromosome (below MIN_STRATUM_N); not pooled" && grep -qx '## strata=EUR,AMR' <<< "$(zcat "$P")" && grep -qx '## strata_skipped=AFR' <<< "$(zcat "$P")" \
         && ok "a stratum skipped below MIN_STRATUM_N: left out, and named in ## strata_skipped=" || bad "skipped stratum: CX=$CX $(zcat "$P" 2>&1 | head -3)"
+    [[ "$(awk -F'\t' 'NR > 1 {print $2 ":" $3}' "$LG" | paste -sd, -)" == "EUR:P_JOINT,EUR:P_TOTAL,AMR:P_JOINT,AMR:P_TOTAL" && -s "${C}/results/gwas/os/qq/AMR.P_TOTAL.qq.png" ]] \
+        && ok "... with P_TOTAL in the tables: P_JOINT and P_TOTAL plotted and their lambdas filed, for the analysed strata only (not the skipped AFR)" || bad "qq P_TOTAL: $(cat "$LG")"
     e2e STRATA_LIST=EUR,AFR,AMR FAKE_NO_OUTPUT=AMR
     [[ "$CX" == 1 ]] && has "$CL" "ERROR: stratum AMR: no results for 22 chromosome(s): chr1 chr2" \
         && ok "one stratum's chromosome files gone: STEP 2 exits non-zero naming the stratum (no silent continue)" || bad "missing stratum: CX=$CX $CL"
@@ -1260,6 +1376,79 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
         && ok "EUR-only toy stratum: STRATUM=EUR first, one BETA_EUR/SE_EUR/P_EUR set, P_JOINT identical to P_EUR (1 df), no hapcount file needed" || bad "k=1: rc=$rc chk=$chk $(tail -3 <<< "$out")"
 fi
 
+section "Adapter audit fixes (30 Nov 2026): null cache on values, hapcounts sum to 2, events and convergence recorded, KINSHIP, k = 1 reference"
+if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse", "survival", "Matrix"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
+    TD="${W}/afix"; rm -rf "${TD:?}"; mkdir -p "$TD"
+    "${REAL_RSCRIPT}" "${C}/tests/toy/make_toy_tractor.R" "${TD}/toy" 120 40 AFR,EUR >/dev/null
+    "${REAL_RSCRIPT}" "${C}/tests/toy/make_toy_tractor.R" "${TD}/t3" 120 40 AFR,AMR,EUR seed=4 >/dev/null
+    ad() { (cd "$TD" && GWAS_QC_DIR="${TD}/qc" "${REAL_RSCRIPT}" "${C}/bin/tractor_genesis_adapter.R" --tractor_prefix toy --phenotype toy.phenotypes.tsv \
+            --trait os --model survival --time_col os_time --event_col os_event --ancestries AFR,EUR --ref_ancestry EUR \
+            --covariates sex,age_at_diagnosis --stratum TOY --min_stratum_n 50 --chromosome 22 "$@" 2>&1); }
+    # 1. the null cache: same values -> loaded (with its convergence verdict); changed event times -> refitted
+    awk -F'\t' 'BEGIN {OFS = "\t"} NR >= 10 && NR <= 40 {$7 = $7 + 1.5} {print}' "${TD}/toy.phenotypes.tsv" > "${TD}/ev.phenotypes.tsv"
+    o1="$(ad --null_model_rds cache/n.rds --output_prefix c/chr22)"; o2="$(ad --null_model_rds cache/n.rds --output_prefix c/chr21)"
+    o3="$(ad --null_model_rds cache/n.rds --phenotype ev.phenotypes.tsv --output_prefix c/chr20)"
+    has "$o1" "null saved to cache/n.rds" && has "$o2" "null loaded from cache/n.rds" && has "$o2" "QC PASS adapter_null_converged" \
+        && has "$o3" "was fitted on other samples or settings: refitting (differs in: values_md5 )" && has "$o3" "null saved to cache/n.rds" \
+        && ok "null cache: the same data loads it (convergence verdict filed again); 31 event times changed, same samples: refitted (differs in values_md5)" || bad "cache values: $(grep -h null <<< "$o2$o3")"
+    "${REAL_RSCRIPT}" -e 'x <- readRDS(commandArgs(TRUE)[1]); x$key$cache_format <- NULL; x$fit_info <- NULL; saveRDS(x, commandArgs(TRUE)[1])' "${TD}/cache/n.rds"
+    o4="$(ad --null_model_rds cache/n.rds --phenotype ev.phenotypes.tsv --output_prefix c/chr19)"
+    has "$o4" "refitting (differs in: cache_format )" && ok "... a cache written by the adapter before the format version (no cache_format): refitted" || bad "cache format: $(grep null <<< "$o4")"
+    grep -q 'null_key <- list(cache_format = NULL_CACHE_FORMAT, values_md5 = null_values_md5' "${C}/bin/tractor_genesis_adapter.R" && ok "the cache key carries the format version and the md5 of the values" || bad "cache key"
+    # 2. hapcounts over the modelled ancestries sum to 2
+    out="$(ad --tractor_prefix t3 --phenotype t3.phenotypes.tsv --ancestries AFR,EUR --output_prefix h3/chr22)"; rc=$?
+    [[ $rc -ne 0 ]] && has "$out" "Tractor hapcounts over the modelled ancestries (AFR,EUR) do not sum to 2 at 40 variant(s) of this chunk: 22:101000:A:G" \
+        && has "$out" "--ancestries probably misses an ancestry the Tractor files carry" && has "$out" "QC FAIL adapter_hapcount_sum" && [[ ! -e "${TD}/h3/chr22.tractor_genesis.tsv.gz" ]] \
+        && ok "AFR,AMR,EUR files run as --ancestries AFR,EUR: stops (exit $rc), naming the variants and the missing-ancestry hint; FAIL filed, no results" || bad "hapcount 3-way: rc=$rc $(tail -3 <<< "$out")"
+    out="$(ad --tractor_prefix t3 --phenotype t3.phenotypes.tsv --ancestries AFR,AMR,EUR --output_prefix h3ok/chr22)"; rc=$?
+    [[ $rc -eq 0 ]] && has "$out" "QC PASS adapter_hapcount_sum (n=40) os / TOY / chr22: every sample's hapcounts over AFR,AMR,EUR sum to 2 at all 40 variants read" \
+        && ok "... and with all three ancestries: PASS, every variant checked" || bad "hapcount ok: rc=$rc $(grep hapcount <<< "$out")"
+    out="$(ad --ancestries AFR --ref_ancestry AFR --read_mode full --output_prefix h1/chr22)"; rc=$?
+    [[ $rc -ne 0 ]] && has "$out" "toy.hapcount.AFR.txt.gz (one ancestry: read to check it is 2 for every sample)" && has "$out" "do not sum to 2" \
+        && ok "one label of a two-way layout run as k = 1 (--ancestries AFR, its hapcount file there): stops, --read_mode full too" || bad "k=1 subset: rc=$rc $(tail -2 <<< "$out")"
+    # 3. events in the header and the counts; 0 events refused; the null's warnings and convergence recorded
+    O="${TD}/c/chr22"; NE="$(awk -F'\t' 'NR > 1 && $8 == 1' "${TD}/toy.phenotypes.tsv" | wc -l)"
+    grep -qx "## n_events=${NE}" <<< "$(zcat "${O}.tractor_genesis.genomic_order.tsv.gz" | grep '^##')" && grep -qx "n_events"$'\t'"${NE}" "${O}.run_counts.tsv" \
+        && grep -qx $'null_converged\tTRUE' "${O}.run_counts.tsv" && grep -qx $'null_warnings\tnone' "${O}.run_counts.tsv" && grep -qx $'frailty_variance\tNA' "${O}.run_counts.tsv" \
+        && has "$o1" "Events (os_event == 1) among the analysed samples: ${NE} of 120" \
+        && ok "'## n_events=${NE}' above the table; n_events, null_converged, null_warnings, frailty_variance in the run counts" || bad "events: $(grep '^##' <<< "$(zcat "${O}.tractor_genesis.genomic_order.tsv.gz")") $(cat "${O}.run_counts.tsv")"
+    awk -F'\t' 'BEGIN {OFS = "\t"} NR > 1 {$8 = 0} {print}' "${TD}/toy.phenotypes.tsv" > "${TD}/e0.phenotypes.tsv"
+    out="$(ad --phenotype e0.phenotypes.tsv --output_prefix e0/chr22)"; rc=$?
+    [[ $rc -ne 0 ]] && has "$out" "0 events (os_event == 1) among the 120 analysed samples: a Cox null cannot be fitted" && grep -qx $'status\trefused_zero_events' "${TD}/e0/chr22.run_counts.tsv" \
+        && grep -qx $'n_events\t0' "${TD}/e0/chr22.run_counts.tsv" && ! has "$out" "Fitting null model" \
+        && ok "no event among the analysed samples: refused before any fit (exit $rc), named; status refused_zero_events, n_events 0" || bad "zero events: rc=$rc $(tail -2 <<< "$out")"
+    awk -F'\t' 'BEGIN {OFS = "\t"} NR > 1 && $10 == 1 {$8 = 0} {print}' "${TD}/toy.phenotypes.tsv" > "${TD}/inf.phenotypes.tsv"
+    out="$(ad --phenotype inf.phenotypes.tsv --output_prefix inf/chr22)"; rc=$?
+    W1='Loglik converged before variable 1 ; coefficient may be infinite. [variable 1 = sex]'
+    [[ $rc -eq 0 ]] && has "$out" "WARNING (null fit): ${W1}" && grep -qxF "## null_warnings=${W1}" <<< "$(zcat "${TD}/inf/chr22.tractor_genesis.genomic_order.tsv.gz" | grep '^##')" \
+        && grep -qxF "null_warnings"$'\t'"${W1}" "${TD}/inf/chr22.run_counts.tsv" && has "$out" "QC PASS adapter_null_converged (n=120) os / TOY / chr22: Cox proportional hazards (Breslow ties), no GRM; converged (coxph: " \
+        && has "$(cat "${TD}"/qc/assertions.d/adapter_null_converged.*)" "iteration(s) of at most 20); warnings: ${W1}" \
+        && ok "no event in sex = 1: coxph's 'coefficient may be infinite' kept, naming the covariate (sex), in the log, '## null_warnings=', the counts and the verdict" || bad "inf coef: rc=$rc $(grep -i warn <<< "$out")"
+    out="$("${REAL_RSCRIPT}" -e 'source(commandArgs(TRUE)[1]); cat(is.null(hapcount_sum_problem(list(variant_info = data.frame(ID = "v"), hapcount = list(A = matrix(c(1.0000001, NA), 1), B = matrix(c(1, 1), 1))), c("A", "B"))), "\n")' "${C}/bin/tractor_model.R" 2>&1)"
+    [[ "$out" == "TRUE " ]] && ok "hapcount_sum_problem: a float hapcount within 1e-6 of 2 passes; a missing call (NA) is passed over" || bad "hapcount tolerance: $out"
+    # 5. --kinship given but missing: stops (it used to fit without the GRM)
+    out="$(ad --kinship nope.rds --output_prefix k0/chr22)"; rc=$?
+    [[ $rc -ne 0 ]] && has "$out" "--kinship nope.rds does not exist" && ! has "$out" "Fitting null model" && ok "--kinship naming a missing file: stops before any fit" || bad "kinship missing: rc=$rc $(tail -2 <<< "$out")"
+    # 6. k = 1 without the reference: its own label; k = 2 without it: refused, naming the decision
+    "${REAL_RSCRIPT}" "${C}/tests/toy/make_toy_tractor.R" "${TD}/afr" 120 20 AFR >/dev/null; rm -f "${TD}/afr.hapcount.AFR.txt.gz"
+    out="$(ad --tractor_prefix afr --phenotype afr.phenotypes.tsv --ancestries AFR --ref_ancestry EUR --output_prefix k1/chr22)"; rc=$?
+    [[ $rc -eq 0 ]] && has "$out" "Note: --ref_ancestry EUR is not this stratum's ancestry; with one ancestry (AFR) there is no local-ancestry term, so AFR is the reference" \
+        && has "$out" "QC INFO adapter_hapcount_sum" && ok "k = 1 (AFR) with --ref_ancestry EUR: runs, AFR the reference, said so" || bad "k=1 ref adapter: rc=$rc $(tail -2 <<< "$out")"
+    out="$(ad --ref_ancestry AMR --output_prefix k2/chr22)"; rc=$?
+    [[ $rc -ne 0 ]] && has "$out" "the reference ancestry for strata without AMR is not decided" && ok "k = 2 (AFR,EUR) with --ref_ancestry AMR: refused, naming the open decision" || bad "k=2 ref adapter: rc=$rc"
+    # 9. the coxme null: the GRM as given (it is 2 x kinship already), Breslow ties, the frailty variance recorded
+    A="${C}/bin/tractor_genesis_adapter.R"
+    ! grep -q 'as.matrix(kinship) \* 2' "$A" && grep -q 'coxme::coxme(f_me, data = surv_df, ties = "breslow",' "$A" \
+        && grep -q 'null_method <- "Cox mixed model (coxme, frailty on the GRM as given (2 x kinship), Breslow ties)"' "$A" && grep -q 'frailty_variance = tau' "$A" \
+        && grep -q 'grm     <- kin_mat \* 2' "${C}/bin/genesis_pcair_pcrelate.R" \
+        && ok "coxme null: the GRM (already 2 x kinship) is no longer doubled; ties = breslow passed, as the label says; tau into the run counts" || bad "coxme label / ties"
+    if ! "${REAL_RSCRIPT}" -e 'quit(status = !requireNamespace("coxme", quietly = TRUE))' >/dev/null 2>&1; then
+        echo "  SKIP coxme is not installed here: the coxme null (no doubling, Breslow ties, frailty variance) is checked by reading the code only"
+    fi
+else
+    echo "  (real R with data.table, optparse, survival and Matrix not available: adapter audit-fix checks skipped)"
+fi
+
 section "M-02: the Tractor matrices streamed chunk by chunk (default), the full read kept for comparison"
 if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse", "survival", "Matrix"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
     TD="${W}/m02"; rm -rf "${TD:?}"; mkdir -p "$TD"
@@ -1297,8 +1486,8 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
             "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" "${TD}/EUR/chr22.tractor_genesis.genomic_order.tsv.gz" 2>&1)"
     [[ "$chk" == "TRUE 100 TRUE " ]] && ok "toy sumstats carry EAF, BETA_TOTAL / SE_TOTAL / P_TOTAL and EAF_<anc>; EUR-only stratum: BETA_TOTAL identical to BETA_EUR" || bad "total columns: $chk"
     hd="$(zcat "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" | grep '^##' | cut -d= -f1 | paste -sd' ' -)"
-    [[ "$hd" == "## stratum ## trait ## model ## n ## method ## time_origin ## covariates" ]] && grep -q '^## method=.*null: Cox proportional hazards (Breslow ties), no GRM$' <<< "$(zcat "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" | head -8)" \
-        && ok "'##' lines: stratum, trait, model, n, method (with the null actually fitted), time_origin, covariates" || bad "header lines: $hd"
+    [[ "$hd" == "## stratum ## trait ## model ## n ## n_events ## method ## time_origin ## covariates" ]] && grep -q '^## method=.*null: Cox proportional hazards (Breslow ties), no GRM$' <<< "$(zcat "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" | head -8)" \
+        && ok "'##' lines: stratum, trait, model, n, n_events, method (with the null actually fitted), time_origin, covariates" || bad "header lines: $hd"
     zcat "${TD}/a.dosage.AFR.txt.gz" | awk -F'\t' 'NR > 1 {print $1 "\t" $3 "\t0\t" $2 "\t" $5 "\t" $4}' > "${TD}/a.bim"
     out="$(python3 -I "${C}/bin/sumstats_to_mrmega.py" --input "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" --output "${TD}/AAA.mrmega_in.tsv" --variants "${TD}/a.bim" 2>&1)"; rc=$?
     [[ $rc -eq 0 ]] && has "$out" "orientation: 100 of 100 rows checked against" && grep -qx '## beta_source=BETA_TOTAL' "${TD}/AAA.mrmega_in.tsv" \
@@ -1431,6 +1620,19 @@ has "$(cat "$lg" 2>/dev/null)" "left out of hit selection: AFR AMR MIX" && grep 
 grep -q -- "--tractor_prefix ${C}/data/tractor/all_chr --ancestries AFR,AMR,EUR" "$lg" && ok "pooled task: --ancestries from data/tractor/ancestries.txt" || bad "gxg ancestries: $(grep stub "$lg")"
 grep -q -- "--time_col os_time --event_col os_event " "$lg" && ok "GxG survival columns: os_time / os_event" || bad "gxg columns: $(grep stub "$lg")"
 [[ "$(grep -l 'Completed GxG' "${C}"/logs/gxg_"${jid}"_*.out | wc -l)" -eq 5 ]] && ok "all 5 GxG tasks completed (pipefail no longer kills them)" || bad "gxg tasks completed: $(grep -L 'Completed GxG' "${C}"/logs/gxg_"${jid}"_*.out)"
+grep -q -- "--geno ${C}/data/handoff/genotypes/cohort.hardcall.maf01 " "$lg" && ! grep -q -- '--geno "${DATA_DIR}/genotypes/cohort"' "${C}/slurm/submit_gxg_array.sh" \
+    && ok "GxG genotypes: the bundle's HANDOFF_DIR/genotypes/cohort.hardcall.maf01 (not data/genotypes/cohort, which nothing writes)" || bad "gxg geno: $(grep stub "$lg")"
+GB="${C}/data/handoff/genotypes/cohort.hardcall.maf01.bed"; mv "$GB" "${W}/gxg_bed.away"
+out="$(cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" LOG_DIR="${C}/logs" FAKE_SBATCH_RUN=1 sbatch --parsable --array=0 \
+        --output="${C}/logs/gxgnogeno_%A_%a.out" slurm/submit_gxg_array.sh os survival 2>&1)"
+jid="$(head -1 <<< "$out")"
+grep -q "ERROR: GxG genotypes missing: ${GB}" "${C}/logs/gxgnogeno_${jid}_0.out" && ! grep -q 'stub Rscript' "${C}/logs/gxgnogeno_${jid}_0.out" \
+    && ok "GxG task without the bundle's .bed: fails before R, naming the file" || bad "gxg no geno: $(tail -3 "${C}/logs/gxgnogeno_${jid}_0.out")"
+out="$(cd /tmp && env "${SITE[@]}" RUN_GXG=true "$L" --dry-run 2>&1)"; rc=$?
+o2="$(cd /tmp && env "${SITE[@]}" RUN_GXG=true "$L" 2>&1)"; rc2=$?
+[[ $rc -eq 0 && $rc2 -eq 2 ]] && has "$out" "WARNING: missing ${GB} (RUN_GXG=true; a launch would refuse)" && has "$o2" "REFUSED: missing ${GB} (RUN_GXG=true" \
+    && ok "RUN_GXG=true without the bundle's genotypes: the dry run warns, a launch refuses before queuing" || bad "launcher gxg geno: rc=$rc/$rc2 $(grep -h 'missing' <<< "$out$o2")"
+mv "${W}/gxg_bed.away" "$GB"
 rm -f "${C}"/results/gwas/os/*.sumstats.gz
 out="$(cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" LOG_DIR="${C}/logs" FAKE_SBATCH_RUN=1 sbatch --parsable \
         --output="${C}/logs/gxgnone_%A_%a.out" slurm/submit_gxg_array.sh os survival 2>&1)"
@@ -1465,6 +1667,112 @@ RD="$(ls -d "${C}"/results/run_record/*/ | head -1)"
 grep -q "REFUSED: colocalization needs the R packages coloc, susieR and hyprcoloc" "${C}"/logs/coloc_os_*_1.out && grep -q "MISSING hyprcoloc" "${C}"/logs/coloc_os_*_1.out \
     && [[ "$(awk -F'\t' 'NR > 1 && $1 == "coloc" && $14 == 3' "${RD%/}/trace.tsv" | wc -l)" -eq 6 ]] \
     && ok "hyprcoloc missing: all 6 coloc tasks refuse (exit 3), naming it" || bad "coloc refusal: $(tail -3 "${C}"/logs/coloc_os_*_1.out)"
+
+section "Colocalization script: --qtl_types honoured, OPERA switchable, unused options refused, every coloc error recorded (30 Nov 2026)"
+CO="${C}/bin/run_colocalization.R"
+if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse", "susieR"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
+    TD="${W}/coloc"; rm -rf "${TD:?}"; mkdir -p "${TD}/qtl" "${TD}/lib" "${TD}/pkg/R"
+    # toy GWAS (SNP BETA SE P) and eQTL table: gene G1 on v1..v12, gene G2 on bad1..bad12; a Tractor-style
+    # table without BETA / SE
+    { printf 'SNP\tBETA\tSE\tP\n'; for i in $(seq 1 12); do printf 'v%d\t0.1\t0.05\t0.04\nbad%d\t0.1\t0.05\t0.04\n' "$i" "$i"; done; } > "${TD}/gwas.tsv"
+    { printf 'ID\tBETA_TOTAL\tSE_TOTAL\tP_TOTAL\tBETA_EUR\tSE_EUR\n'; for i in $(seq 1 12); do printf 'v%d\t0.1\t0.05\t0.04\t0.1\t0.05\n' "$i"; done; } > "${TD}/tractor.tsv"
+    { printf 'variant_id\tgene\tbeta\tse\tpvalue\n'; for i in $(seq 1 12); do printf 'v%d\tG1\t0.2\t0.05\t1e-4\nbad%d\tG2\t0.2\t0.05\t1e-4\n' "$i" "$i"; done; } | gzip > "${TD}/qtl/eqtl.harmonized.tsv.gz"
+    co() { (cd "$TD" && R_LIBS="${TD}/lib" "${REAL_RSCRIPT}" "$CO" --gwas gwas.tsv --qtl_dir qtl --output_prefix out "$@" 2>&1); }
+    out="$(co --qtl_types eqtl --region 1:1-2 --max_causal 5)"; rc=$?
+    [[ $rc -ne 0 ]] && has "$out" "not implemented: --region, --max_causal (parsed but never used by this script" \
+        && ok "--region / --max_causal (parsed, never used): the run stops naming them, not ignored" || bad "unused opts: rc=$rc $(tail -2 <<< "$out")"
+    out="$(co --qtl_types eqtl --methods opera)"; rc=$?
+    [[ $rc -eq 0 ]] && has "$out" "Testing 2 genes across 1 QTL types" && has "$out" "coloc.susie not run (--methods does not name coloc_susie)" \
+        && [[ "$(cut -f2 "${TD}/out.opera.tsv" | tail -n +2 | sort -u | paste -sd, -)" == eqtl ]] \
+        && ok "--qtl_types eqtl honoured (one type, not all six); --methods opera runs OPERA's R fallback only" || bad "qtl_types: rc=$rc $(tail -4 <<< "$out")"
+    out="$(co --qtl_types eqtl --methods opera --no_opera)"; rc=$?
+    [[ $rc -eq 0 ]] && has "$out" "OPERA not run (--no_opera)" && ! has "$out" "Testing 2 genes" && ok "--no_opera switches OPERA off" || bad "no_opera: rc=$rc $(tail -3 <<< "$out")"
+    out="$(co --include_all_qtl_types --methods opera)"; rc=$?
+    [[ $rc -ne 0 ]] && has "$out" "QTL file(s) missing for --qtl_types eqtl,sqtl,pqtl,mqtl,caqtl,hqtl: qtl/sqtl.harmonized.tsv.gz" \
+        && ok "--include_all_qtl_types asks for all six, and a missing QTL file stops the run, named (it used to be skipped, exit 0)" || bad "all types: rc=$rc $(tail -2 <<< "$out")"
+    if ! "${REAL_RSCRIPT}" -e 'quit(status = !requireNamespace("coloc", quietly = TRUE))' >/dev/null 2>&1; then
+        out="$(co --qtl_types eqtl --methods coloc_susie)"; rc=$?
+        [[ $rc -ne 0 ]] && has "$out" "coloc_susie needs the R packages coloc and susieR (missing: coloc)" && ok "coloc missing with coloc_susie asked for: stops, naming it (no per-gene lines ending in exit 0)" || bad "coloc missing: rc=$rc"
+        # A toy stand-in for coloc (tests only): coloc.abf errors whenever a variant is called bad*, so G2 always fails
+        printf 'Package: coloc\nVersion: 0.0.1\nTitle: toy\nDescription: toy stand-in for the chassis tests.\nLicense: MIT\nAuthor: test\nMaintainer: test <t@example.org>\n' > "${TD}/pkg/DESCRIPTION"
+        printf 'export(coloc.abf, coloc.susie)\n' > "${TD}/pkg/NAMESPACE"
+        printf 'coloc.abf <- function(dataset1, dataset2, p1, p2, p12) { if (any(grepl("^bad", dataset1$snp))) stop("toy coloc: dataset 1 rejected")\n  list(summary = c(nsnps = length(dataset1$snp), PP.H0.abf = .1, PP.H1.abf = .1, PP.H2.abf = .1, PP.H3.abf = .1, PP.H4.abf = .6)) }\ncoloc.susie <- function(...) coloc.abf(...)\n' > "${TD}/pkg/R/coloc.R"
+        if "${REAL_RSCRIPT%script}" CMD INSTALL -l "${TD}/lib" "${TD}/pkg" >/dev/null 2>&1 || R CMD INSTALL -l "${TD}/lib" "${TD}/pkg" >/dev/null 2>&1; then
+            out="$(co --qtl_types eqtl --methods coloc_susie)"; rc=$?
+            [[ $rc -eq 0 ]] && [[ "$(tail -n +2 "${TD}/out.coloc_errors.tsv" | cut -f1-3 | paste -sd, -)" == $'coloc_susie\teqtl\tG2' ]] && has "$out" "coloc errors: 1 of 2 test(s) failed" \
+                && [[ "$(tail -n +2 "${TD}/out.coloc_susie.tsv" | cut -f2)" == G1 ]] \
+                && ok "one of two genes' coloc fails: its error recorded in out.coloc_errors.tsv, the other's result kept, exit 0" || bad "coloc partial: rc=$rc $(tail -4 <<< "$out")"
+            { printf 'variant_id\tgene\tbeta\tse\tpvalue\n'; for i in $(seq 1 12); do printf 'bad%d\tG2\t0.2\t0.05\t1e-4\nbad%d\tG3\t0.2\t0.05\t1e-4\n' "$i" "$i"; done; } | gzip > "${TD}/qtl/sqtl.harmonized.tsv.gz"
+            out="$(co --qtl_types sqtl --methods coloc_susie)"; rc=$?
+            [[ $rc -ne 0 ]] && has "$out" "every coloc test failed (2 of 2), e.g. G2: toy coloc: dataset 1 rejected; all in out.coloc_errors.tsv" && ! has "$out" "No Tier 1 results" \
+                && ok "every coloc test fails: exit $rc, naming the first error and the errors file (was 'No Tier 1 results', exit 0)" || bad "coloc all fail: rc=$rc $(tail -3 <<< "$out")"
+            out="$(co --gwas tractor.tsv --qtl_types eqtl --methods coloc_susie)"; rc=$?
+            [[ $rc -ne 0 ]] && has "$out" "tractor.tsv has no beta / se column" && has "$out" "it has: BETA_TOTAL, SE_TOTAL, P_TOTAL, BETA_EUR, SE_EUR" \
+                && ok "a Tractor table (BETA_TOTAL, BETA_<anc>, no BETA): stops up front, naming what it has (which effect coloc takes is not decided here)" || bad "coloc tractor: rc=$rc $(tail -2 <<< "$out")"
+            out="$(co --qtl_types eqtl --methods coloc_susie,hyprcoloc)"; rc=$?
+            has "$out" "HyPrColoc not run: --tier2_threshold (the PP4 at which a gene goes on to it) is not set" && ok "HyPrColoc without --tier2_threshold (never defined before, so it never ran): not run, and the log says so" || bad "tier2: $(tail -4 <<< "$out")"
+        else
+            bad "R CMD INSTALL of the toy coloc stand-in failed: coloc error-recording checks not run"
+        fi
+    else
+        echo "  SKIP coloc is installed here: the missing-coloc check and the toy-coloc error checks are not run"
+    fi
+    LS="$(sed -n '/^Rscript "${SCRIPT_DIR}\/bin\/run_colocalization.R"/,/--verbose/p' "${C}/slurm/submit_full_pipeline.sh")"
+    has "$LS" '--qtl_types "${QTL_TYPE}"' && ! has "$LS" "--include_all_qtl_types" && ok "STEP 4: each array task passes its own QTL type, which the script now honours" || bad "step 4 qtl type: $LS"
+else
+    echo "  (real R with data.table, optparse and susieR not available: colocalization script checks skipped)"
+fi
+
+section "PRS, heritability, coloc: a non-zero system() exit stops the script; STEP 5 says the report is not implemented (30 Nov 2026)"
+for f in calculate_prs_admixed.R estimate_heritability.R run_colocalization.R; do
+    k="$(grep -c '^[^#]*run_checked(cmd\|^[^#]*run_checked([a-z0-9_]*_cmd\|^ *rc <- system(cmd, ignore' "${C}/bin/${f}")"
+    [[ "$k" -gt 0 && "$(grep -v 'run_checked <- function\|rc <- system(' "${C}/bin/${f}" | grep -c '^[^#]*[^_a-z]system(')" -eq 0 ]] \
+        && ok "${f}: every system() call's exit status is checked (${k} call site(s))" || bad "${f}: unchecked system(): $(grep -n 'system(' "${C}/bin/${f}" | grep -v 'run_checked\|rc <- system')"
+done
+if [[ -n "${REAL_RSCRIPT}" ]]; then
+    out="$("${REAL_RSCRIPT}" -e 'for (x in parse(commandArgs(TRUE)[1])) if (is.call(x) && identical(x[[1]], as.name("<-")) && identical(x[[2]], as.name("run_checked"))) eval(x)
+            r <- tryCatch(run_checked("exit 3", "toy step"), error = function(e) conditionMessage(e)); cat(r, "|", run_checked("true", "ok step"), "\n")' "${C}/bin/estimate_heritability.R" 2>&1)"
+    has "$out" "toy step failed (exit 3): exit 3 | 0" && ok "run_checked: a command exiting 3 stops with its exit status and command line; exit 0 returns 0" || bad "run_checked: $out"
+fi
+rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"
+out="$(cd /tmp && env "${SITE[@]}" STRATA_LIST=EUR TRAITS_LIST=os RUN_PRS=true RUN_VALIDATION=true "$L" 2>&1)"
+VJ="$(grep -l 'rr_begin validation' "${FAKE_SLURM_DIR}"/jobs/*.sh | head -1)"
+if [[ -n "$VJ" ]]; then
+    mkdir -p "${W}/val/prs/os"
+    out="$(GWAS_REPO="$C" GWAS_RESULTS="${W}/val" TRAITS_LIST=os SLURM_JOB_ID=77 GWAS_RUN_DIR="${W}/val/rr" bash "$VJ" 2>&1)"; rc=$?
+    [[ $rc -ne 0 ]] && has "$out" "ERROR: no ${W}/val/prs/os/*.validation.tsv (the PRS jobs write them)" && [[ ! -e "${W}/val/prs/os_all_validation.tsv" ]] \
+        && ok "STEP 5 with no validation table for a trait: exits $rc, naming the pattern (the glob reached cat unmatched before)" || bad "step5 empty: rc=$rc $(tail -3 <<< "$out")"
+    printf 'method\tstratum\tvalue\nprs_csx\tOVERALL\t0.6\n' > "${W}/val/prs/os/prs_csx.validation.tsv"; printf 'method\tstratum\tvalue\ngaudi\tOVERALL\t0.5\n' > "${W}/val/prs/os/gaudi.validation.tsv"
+    out="$(GWAS_REPO="$C" GWAS_RESULTS="${W}/val" TRAITS_LIST=os SLURM_JOB_ID=78 GWAS_RUN_DIR="${W}/val/rr" bash "$VJ" 2>&1)"; rc=$?
+    [[ $rc -eq 0 && "$(wc -l < "${W}/val/prs/os_all_validation.tsv")" -eq 3 ]] && has "$out" "NOTE: the PRS summary report is not implemented: no report is written" && ! grep -q 'report generation code' "$VJ" \
+        && ok "STEP 5: the tables combined (one header, 2 rows); the log says plainly the report is not implemented (no stub, no fake report)" || bad "step5 combine: rc=$rc $(tail -3 <<< "$out")"
+    printf '' > "${W}/val/prs/os/gaudi.validation.tsv"; rm -f "${W}/val/prs/os/prs_csx.validation.tsv"
+    out="$(GWAS_REPO="$C" GWAS_RESULTS="${W}/val" TRAITS_LIST=os SLURM_JOB_ID=79 GWAS_RUN_DIR="${W}/val/rr" bash "$VJ" 2>&1)"; rc=$?
+    [[ $rc -ne 0 ]] && has "$out" "ERROR: ${W}/val/prs/os/gaudi.validation.tsv is empty" && ok "STEP 5 with an empty validation table: exits $rc, naming it" || bad "step5 empty file: rc=$rc $(tail -2 <<< "$out")"
+else
+    bad "the STEP 5 validation job script was not found among the fake sbatch's jobs"
+fi
+rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"
+
+section "Fine-mapping and QTL helpers: SuSiE on BETA_TOTAL, PolyFun credible sets, %||% on R < 4.4 (30 Nov 2026)"
+FM="${C}/modules/local/fine_mapping_utils/main.nf"
+grep -q 'bc <- intersect(c("BETA_TOTAL","BETA","beta"), names(ss))\[1\]; sec <- intersect(c("SE_TOTAL","SE","se"), names(ss))\[1\]' "$FM" && ! grep -q '"BETA_EUR"' "$FM" \
+    && ok "Nextflow SUSIE_RSS: BETA_TOTAL / SE_TOTAL first; no BETA_EUR fallback (on a LAT table that was the EUR-background effect)" || bad "susie beta: $(grep -n 'bc <-' "$FM")"
+if python3 -c 'import pandas' >/dev/null 2>&1; then
+    TD="${W}/cs"; rm -rf "${TD:?}"; mkdir -p "$TD"
+    printf 'CHR\tBP\tSNP\tA1\tA2\tPIP\tBETA_MEAN\tCREDIBLE_SET\n1\t100\trs1\tA\tG\t0.90\t0.1\t1\n1\t200\trs2\tA\tG\t0.05\t0.0\t0\n1\t300\trs3\tA\tG\t0.50\t0.1\t2\n1\t400\trs4\tA\tG\t0.01\t0.0\t0\n' > "${TD}/r.susie.tsv"
+    out="$(python3 -I "${C}/bin/extract_credible_sets.py" --input "${TD}/r.susie.tsv" --output "${TD}/r.cs.tsv" 2>&1)"; rc=$?
+    [[ $rc -eq 0 && "$(head -1 "${TD}/r.cs.tsv")" == $'SNP\tCHR\tBP\tPIP\tin_credible_set\tCREDIBLE_SET' && "$(tail -n +2 "${TD}/r.cs.tsv" | cut -f1 | paste -sd, -)" == "rs1,rs3" ]] \
+        && has "$out" "Credible set size: 2" && ok "extract_credible_sets.py on PolyFun output: CREDIBLE_SET 0 (no set) left out, BP kept as the position" || bad "credible sets: rc=$rc $out $(cat "${TD}/r.cs.tsv")"
+fi
+if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
+    TD="${W}/hq"; rm -rf "${TD:?}"; mkdir -p "$TD"
+    printf 'variant\tchr\tpos\tref\talt\tgene\tbeta\tse\tp\nchr1:100:A:G\t1\t100\tA\tG\tG1\t0.1\t0.05\t0.01\nchr1:200:C:T\t1\t200\tC\tT\tG1\t0.2\t0.05\t0.001\n' > "${TD}/q.tsv"
+    out="$(cd "$TD" && "${REAL_RSCRIPT}" "${C}/bin/harmonize_qtl.R" --input q.tsv --format custom --col_variant variant --col_chr chr --col_pos pos --col_ref ref --col_alt alt \
+           --col_gene gene --col_beta beta --col_se se --col_pvalue p --output out 2>&1)"; rc=$?
+    [[ $rc -eq 0 && -s "${TD}/out.harmonized.tsv.gz" ]] && ! has "$out" 'could not find function "%||%"' \
+        && ok "harmonize_qtl.R runs on R $("${REAL_RSCRIPT}" -e 'cat(as.character(getRversion()))' 2>/dev/null) (defines %||% itself when base R has none, as before 4.4)" || bad "harmonize_qtl: rc=$rc $(tail -3 <<< "$out")"
+fi
 
 # ============================================================================
 echo ""

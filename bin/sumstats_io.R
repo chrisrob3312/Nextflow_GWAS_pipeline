@@ -1,7 +1,7 @@
 # ============================================================================
 # sumstats_io.R: "## key=value" lines at the top of a summary-statistics table (CP-08)
 # ============================================================================
-# Sourced by tractor_genesis_adapter.R and meta_analyze_strata.R (from the same directory).
+# Sourced by tractor_genesis_adapter.R, meta_analyze_strata.R and calculate_prs_admixed.R (from the same directory).
 # A sumstats table may start with lines "## key=value" (no tab in them) before its column header,
 # e.g. "## covariates=sex,age_at_diagnosis,PC1,PC2". data.table::fread skips them on its own;
 # the combine step keeps them once; sumstats_meta() reads them back.
@@ -26,6 +26,11 @@ sumstats_meta_value <- function(meta, key) {
     hit <- grep(paste0("^##\\s*", key, "="), meta, value = TRUE)
     if (length(hit) == 0) NA_character_ else sub(paste0("^##\\s*", key, "="), "", hit[1])
 }
+
+# sumstats_p_joint_is_fisher(meta): TRUE when the table's "## P_JOINT=" line says its P_JOINT is Fisher's
+# combination of the strata's P_JOINT (the pooled file, bin/meta_analyze_strata.R): descriptive, not a
+# test, so a reader that picks a P column takes P_TOTAL there instead (30 Nov 2026)
+sumstats_p_joint_is_fisher <- function(meta) isTRUE(grepl("^Fisher", sumstats_meta_value(meta, "P_JOINT")))
 
 # fwrite_sumstats(x, file, meta): the "## key=value" lines named in meta (a named character
 # vector, c(covariates = "sex,PC1")), then the table; gzip when file ends in .gz

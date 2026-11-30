@@ -28,9 +28,13 @@ process MAGMA_ANNOTATE {
     Rscript - <<'EOF'
     library(data.table)
     ss <- fread("${sumstats}")
+    # the pooled file's P_JOINT is Fisher's combination of the strata's (its '## P_JOINT=' line): descriptive,
+    # not a test, so P_TOTAL is used there (30 Nov 2026); a per-stratum file keeps P_JOINT, Tractor's joint test
+    hcon <- gzfile("${sumstats}", "r"); h <- readLines(hcon, n = 100); close(hcon)
+    fisher <- any(grepl("^## *P_JOINT=Fisher", h[cumprod(startsWith(h, "##")) == 1]))
     fc <- function(c) { h <- intersect(c, names(ss)); if (length(h)) h[1] else NA }
     idc <- fc(c("ID","SNP","variant_id","rsid")); chr <- fc(c("CHR","CHROM","#CHROM"))
-    pos <- fc(c("POS","GENPOS","BP")); pc <- fc(c("P_JOINT","P","PVAL","pvalue","P_META")); lp <- fc(c("LOG10P"))
+    pos <- fc(c("POS","GENPOS","BP")); pc <- fc(c(if (fisher) "P_TOTAL" else "P_JOINT","P","PVAL","pvalue","P_META")); lp <- fc(c("LOG10P"))
     if (any(is.na(c(idc, chr, pos)))) stop("Need ID, CHR, POS columns")
     p <- if (!is.na(pc)) ss[[pc]] else if (!is.na(lp)) 10^(-ss[[lp]]) else stop("No P column")
     ok <- !is.na(p)

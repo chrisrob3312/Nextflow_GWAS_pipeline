@@ -21,7 +21,9 @@ run (the round-trip orientation check).
     sumstats_to_mrmega.py --fixed_effect --inputs A.mrmega_in.tsv,B.mrmega_in.tsv --output pooled.tsv
 
 K = 2 strata: an inverse-variance fixed-effect meta-analysis of the two (MR-MEGA needs K >= 3 for
-one axis); the header says "pc_axes=0: fixed-effect meta-analysis, not MR-MEGA".
+one axis); the header says "pc_axes=0: fixed-effect meta-analysis, not MR-MEGA". A variant in one
+stratum only (N_STRATA 1) is not pooled: its BETA, SE and P are NA (the CP-23 rule of
+meta_analyze_strata.R; 30 Nov 2026: it used to carry that one stratum's estimate as if pooled).
 """
 
 import argparse
@@ -115,12 +117,11 @@ def fixed_effect(args):
     flip = both & ((m["EA_1"] != m["EA_2"]) | (m["NEA_1"] != m["NEA_2"]))
     if flip.any():
         sys.exit(f"ERROR: {int(flip.sum())} variant(s) with other EA / NEA in the two strata, e.g. {m.loc[flip, 'MARKERNAME'].iloc[0]}")
-    w1 = 1 / m["SE_1"] ** 2
-    w2 = 1 / m["SE_2"] ** 2
-    w1 = w1.fillna(0)
-    w2 = w2.fillna(0)
+    # pooled only where both strata have an estimate (CP-23); one stratum's estimate is never shown as pooled
+    w1 = (1 / m["SE_1"] ** 2).where(both)
+    w2 = (1 / m["SE_2"] ** 2).where(both)
     sw = w1 + w2
-    beta = (m["BETA_1"].fillna(0) * w1 + m["BETA_2"].fillna(0) * w2) / sw
+    beta = (m["BETA_1"] * w1 + m["BETA_2"] * w2) / sw
     se = 1 / sw ** 0.5
     z = beta / se
     p = z.abs().map(lambda x: math.erfc(x / math.sqrt(2)) if pd.notna(x) else float("nan"))
@@ -130,10 +131,11 @@ def fixed_effect(args):
                         "BETA": beta, "SE": se, "P": p, "N_STRATA": both.astype(int) + 1})
     out = out.sort_values("P", na_position="last")
     meta = ["## pc_axes=0: fixed-effect meta-analysis, not MR-MEGA",
-            "## method=inverse-variance fixed effect of BETA_TOTAL across K=2 strata",
+            "## method=inverse-variance fixed effect of BETA_TOTAL across K=2 strata; a variant in one stratum only is not pooled (NA)",
             f"## strata={args.strata or ','.join(files)}", "## beta_source=BETA_TOTAL"]
     write_with_meta(out, args.output, meta)
-    print(f"{args.output}: {len(out)} variants, {int(both.sum())} in both strata (fixed effect, K=2)")
+    print(f"{args.output}: {len(out)} variants, {int(both.sum())} in both strata (fixed effect, K=2); "
+          f"{int((~both).sum())} in one stratum only, not pooled (NA)")
 
 
 def main():

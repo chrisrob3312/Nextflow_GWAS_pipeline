@@ -16,23 +16,41 @@ parser$add_argument("--output-prefix", required = TRUE, help = "Output prefix")
 parser$add_argument("--title", default = "Manhattan Plot", help = "Plot title")
 parser$add_argument("--genome-wide", type = "double", default = 5e-8, help = "Genome-wide significance threshold")
 parser$add_argument("--suggestive", type = "double", default = 1e-5, help = "Suggestive threshold")
-parser$add_argument("--p-col", required = FALSE, default = NULL, help = "P column to plot [default: P_JOINT, else P / PVALUE / P_VALUE / p.value]")
+parser$add_argument("--p-col", required = FALSE, default = NULL, help = "P column to plot [default: P_JOINT, else P / PVALUE / P_VALUE / p.value; P_TOTAL first, and P_JOINT refused, when the file's '## P_JOINT=' line says it is Fisher's combination]")
 args <- parser$parse_args()
 
-# resolve_p_col(nm, requested): the P column to use. --p-col names it (exactly, else ignoring case);
-# without it P_JOINT (the Tractor joint test) comes first, then the usual single-P names (CP-14)
-resolve_p_col <- function(nm, requested = NULL) {
+# resolve_p_col(nm, requested, fisher): the P column to use. --p-col names it (exactly, else ignoring
+# case); without it P_JOINT (the Tractor joint test) comes first, then the usual single-P names (CP-14).
+# fisher = TRUE (30 Nov 2026): the file's "## P_JOINT=" line says its P_JOINT is Fisher's combination of
+# the strata's P_JOINT (the pooled table, bin/meta_analyze_strata.R: descriptive, not a test); then
+# P_TOTAL (the pooled total-dose test) is the default, and an explicit P_JOINT is refused.
+resolve_p_col <- function(nm, requested = NULL, fisher = FALSE) {
   if (!is.null(requested) && nzchar(requested)) {
     hit <- c(nm[nm == requested], nm[toupper(nm) == toupper(requested)])
     if (length(hit) == 0) stop("--p-col ", requested, " is not a column (P columns: ",
                                paste(grep("^P(_|$)|PVAL", nm, value = TRUE, ignore.case = TRUE), collapse = ", "), ")")
+    if (fisher && toupper(hit[1]) == "P_JOINT")
+      stop("--p-col P_JOINT: in this file P_JOINT is Fisher's combination of the strata's P_JOINT (descriptive, ",
+           "its '## P_JOINT=' line), not a test; use P_TOTAL, the pooled total-dose test")
     return(hit[1])
   }
-  for (pat in c("^P_JOINT$", "^(P|PVALUE|P_VALUE|p.value)$")) {
+  for (pat in c(if (fisher) "^P_TOTAL$" else "^P_JOINT$", "^(P|PVALUE|P_VALUE|p.value)$")) {
     hit <- grep(pat, nm, ignore.case = TRUE, value = TRUE)
     if (length(hit) > 0) return(hit[1])
   }
+  if (fisher) stop("No P column to use: P_JOINT here is Fisher's combination (descriptive) and there is no P_TOTAL, P, PVALUE, P_VALUE or p.value")
   stop("Could not detect the P-value column (looked for P_JOINT, P, PVALUE, P_VALUE, p.value; or pass --p-col)")
+}
+
+# the file's leading "## key=value" lines (plain or .gz): whether its P_JOINT is Fisher's combination
+fisher_p_joint <- function(path) {
+  con <- if (grepl("\\.gz$", path)) gzfile(path, "r") else file(path, "r")
+  on.exit(close(con))
+  repeat {
+    l <- readLines(con, n = 1)
+    if (length(l) == 0 || !startsWith(l, "##")) return(FALSE)
+    if (grepl("^##\\s*P_JOINT=Fisher", l)) return(TRUE)
+  }
 }
 
 # Read data (leading "## key=value" lines are skipped by fread)
@@ -47,7 +65,7 @@ if (grepl("\\.gz$", args$sumstats)) {
 chr_col <- names(df)[grep("^(CHR|CHROM|#CHROM|chromosome)$", names(df), ignore.case = TRUE)[1]]
 pos_col <- names(df)[grep("^(POS|BP|GENPOS|position)$", names(df), ignore.case = TRUE)[1]]
 snp_col <- names(df)[grep("^(SNP|ID|RSID|variant_id|MarkerName)$", names(df), ignore.case = TRUE)[1]]
-p_col <- resolve_p_col(names(df), args$p_col)
+p_col <- resolve_p_col(names(df), args$p_col, fisher = fisher_p_joint(args$sumstats))
 cat("P column:", p_col, "\n")
 
 if (is.na(chr_col) || is.na(pos_col)) {

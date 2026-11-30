@@ -82,7 +82,7 @@ RR_SWITCHES=(
     "ARM_ALL||the arms ARM=all runs after the whole cohort, in this order; empty = every arm.<label> of the settings file|names0"
     "COVARIATES|@job|model covariates (GWAS, GxG), numeric phenotype columns or FACTOR_COVARIATES; default: the bundle's phenotypes/covariates.txt then PC1..PC<N_PCS_MODEL> (set_by bundle)|names"
     "N_PCS_MODEL|5|PCs in the default covariates (PC1..PC<N>); pick from the scree plot and the genomic-control lambda (docs/WORKFLOW.md)|int1"
-    "REF_ANCESTRY|EUR|the reference ancestry of the Tractor local-ancestry terms; every stratum's ancestries.txt must list it|names"
+    "REF_ANCESTRY|EUR|the reference ancestry of the Tractor local-ancestry terms; every stratum's ancestries.txt with two or more ancestries must list it (a one-ancestry stratum uses its own label)|names"
     "STUDY_GROUP_COL|study_group|phenotype column naming each sample's study (the MR-MEGA study; the key of EOI_PROTOCOL_DAY)|names"
     "EOI_PROTOCOL_DAY||group:day,... the landmark day every sample of a study group must have in EOI_COL (checked by bin/check_handoff_bundle.sh); groups not listed keep each sample's own day|props"
     "COLUMN_LEVELS||column:value/value/...,... the only values (besides NA) a phenotype column may hold (checked by bin/check_handoff_bundle.sh)|levels"
@@ -499,6 +499,10 @@ rr_finalize() {
     # QC verdicts and sample accounting (CP-11): merge the per-row files into qc/qc_assertions.tsv
     # and qc/sample_accounting.tsv
     [[ -d "${dir}/qc" ]] && "${_RR_BIN}/qc_gate.sh" --collect --dir "${dir}/qc"
+    # Genomic-control lambdas (30 Nov 2026): one file per combine job under lambda_gc.d/, merged here
+    if [[ -d "${dir}/lambda_gc.d" ]]; then
+        { printf 'trait\tstratum\tp_col\tlambda_gc\tn_p\tplot\n'; find "${dir}/lambda_gc.d" -name '*.tsv' -type f -exec cat {} + | sort; } > "${dir}/lambda_gc.tsv"
+    fi
     _rr_summary "$dir" > "${dir}/summary.md.tmp" && mv -f "${dir}/summary.md.tmp" "${dir}/summary.md"
     echo "rr_finalize: ${dir}/trace.tsv ($(( $(wc -l < "${dir}/trace.tsv") - 1 )) rows), ${dir}/summary.md"
 }
@@ -564,6 +568,17 @@ _rr_summary() {
                     printf "- %s %s: %s\n", $2, $1, $4 }' "${dir}/qc/qc_assertions.tsv"
     else
         echo "No qc/ directory: no step filed a QC verdict in this run."
+    fi
+    echo ""
+    echo "## Genomic inflation (lambda GC)"
+    echo ""
+    if [[ -s "${dir}/lambda_gc.tsv" && "$(wc -l < "${dir}/lambda_gc.tsv")" -gt 1 ]]; then
+        echo "From lambda_gc.tsv (STEP 2, per trait and stratum; the QQ plots are next to each trait's results, under qq/)."
+        echo ""
+        awk -F'\t' 'NR == 1 { print "| trait | stratum | P column | lambda GC | P values |"; print "|---|---|---|---|---|"; next }
+                    { printf "| %s | %s | %s | %s | %s |\n", $1, $2, $3, $4, $5 }' "${dir}/lambda_gc.tsv"
+    else
+        echo "No lambda: no combine job wrote one (STEP 2 did not run, or analysed no stratum)."
     fi
     echo ""
     echo "A job submitted later by a running job (the GxG heterogeneity job) is not waited for; run"

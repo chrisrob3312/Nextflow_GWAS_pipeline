@@ -9,6 +9,7 @@
 #   mac_minor(alt, n_hap)            minor allele count
 #   test_variant_tractor(...)        the conditional score test of one variant
 #   result_row(...)                  one output row
+#   hapcount_sum_problem(ch, anc)    NULL when every sample's hapcounts sum to 2 over the ancestries, else why not
 #   slice_chunk / test_chunk         a block of variants: its matrices (from a full read; the streamed
 #                                    reader in bin/tractor_io.R returns the same shape), its rows + status
 # ============================================================================
@@ -277,6 +278,28 @@ result_row <- function(var_info, res, ancestries, stratum = NULL) {
     row$P_HET <- as.numeric(res$het$p)
     row$I2 <- as.numeric(res$het$I2)
     row
+}
+
+# hapcount_sum_problem(ch, ancestries, tol): NULL when, at every variant of the chunk, each sample's
+# hapcounts over the modelled ancestries sum to 2 (a missing call, NA, is passed over; tol absorbs
+# float hapcounts); else a message naming the variants. 30 Nov 2026: an --ancestries list missing a
+# label the Tractor files carry used to run to exit 0, with BETA_TOTAL and EAF over the listed
+# backgrounds only. With one ancestry and no hapcount file the hapcount is 2 by construction
+# (bin/tractor_io.R), so the check passes; with one ancestry and a hapcount file, that file must be 2.
+hapcount_sum_problem <- function(ch, ancestries, tol = 1e-6) {
+    if (nrow(ch$variant_info) == 0) return(NULL)
+    S <- Reduce(`+`, ch$hapcount[ancestries])
+    bad <- !is.na(S) & abs(S - 2) > tol
+    if (!any(bad)) return(NULL)
+    vi <- ch$variant_info
+    ids <- if (!is.null(vi$ID)) as.character(vi$ID) else paste0(vi$CHR, ":", vi$POS)
+    rows <- which(rowSums(bad) > 0)
+    j <- which(bad[rows[1], ])[1]
+    sprintf(paste0("Tractor hapcounts over the modelled ancestries (%s) do not sum to 2 at %d variant(s) of this chunk: %s%s ",
+                   "(at %s, %d sample(s), e.g. %s with %s haplotypes): --ancestries probably misses an ancestry the Tractor ",
+                   "files carry (the stratum's ancestries.txt), or the hapcount files are not from one extraction"),
+            paste(ancestries, collapse = ","), length(rows), paste(head(ids[rows], 5), collapse = ", "), if (length(rows) > 5) ", ..." else "",
+            ids[rows[1]], sum(bad[rows[1], ]), colnames(S)[j] %||% paste0("column ", j), format(S[rows[1], j]))
 }
 
 # slice_chunk(td, idx): the rows idx of the Tractor matrices (a chunk the worker tests)

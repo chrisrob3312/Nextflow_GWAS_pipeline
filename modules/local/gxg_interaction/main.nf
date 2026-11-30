@@ -42,8 +42,11 @@ process GXG_SELECT_HITS {
     find_col <- function(dt, c) { h <- intersect(c, names(dt)); if (length(h)) h[1] else NA }
     hits <- rbindlist(lapply(files, function(f) {
         ss <- fread(f)
+        # the pooled file's P_JOINT is Fisher's combination (its '## P_JOINT=' line): hits on P_TOTAL there (30 Nov 2026)
+        hcon <- gzfile(f, "r"); h <- readLines(hcon, n = 100); close(hcon)
+        fisher <- any(grepl("^## *P_JOINT=Fisher", h[cumprod(startsWith(h, "##")) == 1]))
         idc <- find_col(ss, c("ID","SNP","variant_id","rsid"))
-        pc  <- find_col(ss, c("P_JOINT","P","PVAL","pvalue","P_META"))
+        pc  <- find_col(ss, c(if (fisher) "P_TOTAL" else "P_JOINT","P","PVAL","pvalue","P_META"))
         lp  <- find_col(ss, c("LOG10P"))
         if (is.na(idc)) return(NULL)
         p <- if (!is.na(pc)) ss[[pc]] else if (!is.na(lp)) 10^(-ss[[lp]]) else NA

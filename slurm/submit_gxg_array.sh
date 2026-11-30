@@ -87,6 +87,17 @@ FACTOR_COVARIATES="${FACTOR_COVARIATES-$(rr_default FACTOR_COVARIATES)}"
 [[ -n "${SAMPLE_SUBSET}" ]] && SURV_ARGS+=" --sample_subset ${SAMPLE_SUBSET}"
 [[ -n "${FACTOR_COVARIATES}" ]] && SURV_ARGS+=" --factor_covariates ${FACTOR_COVARIATES}"
 
+# Genotypes: the handoff bundle's GWAS input, HANDOFF_DIR/genotypes/cohort.hardcall.maf01.{bed,bim,fam}, as
+# the rest of the pipeline resolves it (30 Nov 2026; this read data/genotypes/cohort before, which nothing
+# writes). Missing: the task stops here, naming the files, instead of failing inside the R script.
+GXG_GENO="${HANDOFF_DIR:-${SCRIPT_DIR}/data/handoff}/genotypes/cohort.hardcall.maf01"
+GENO_MISSING=(); for ext in bed bim fam; do [[ -s "${GXG_GENO}.${ext}" ]] || GENO_MISSING+=("${GXG_GENO}.${ext}"); done
+if [[ ${#GENO_MISSING[@]} -gt 0 ]]; then
+    echo "ERROR: GxG genotypes missing: ${GENO_MISSING[*]} (the handoff bundle's PLINK set, docs/HANDOFF_CONTRACT.md)" >&2
+    exit 1
+fi
+echo "Genotypes: ${GXG_GENO}.{bed,bim,fam}"
+
 # Optional: Tractor dosages for local-ancestry-aware epistasis (pooled task only). The ancestry list
 # sits next to the Tractor files it describes: data/tractor/ancestries.txt for data/tractor/all_chr.*
 TRACTOR_ARGS=""
@@ -109,7 +120,7 @@ PRUNE_MODE="${GXG_PRUNE_MODE:-$(rr_default GXG_PRUNE_MODE)}" # conditional = tes
 COND_P="${GXG_COND_P:-$(rr_default GXG_COND_P)}"                # conditional P below which an LD-correlated hit is an independent signal
 # ---------------------------------------------------------------------------
 
-rr_args "${TRAIT} ${MODEL} ${STRATUM}" "${PHENO}" "${SUMSTATS_FILES[@]}"
+rr_args "${TRAIT} ${MODEL} ${STRATUM}" "${PHENO}" "${GXG_GENO}.fam" "${SUMSTATS_FILES[@]}"
 Rscript "${SCRIPT_DIR}/bin/run_gxg_interaction.R" \
     --sumstats "${SUMSTATS}" \
     --p_threshold "${GXG_P_THRESHOLD:-$(rr_default GXG_P_THRESHOLD)}" \
@@ -117,7 +128,7 @@ Rscript "${SCRIPT_DIR}/bin/run_gxg_interaction.R" \
     ${LOCI_ARGS} \
     --prune_mode "${PRUNE_MODE}" \
     --cond_p_threshold "${COND_P}" \
-    --geno "${DATA_DIR}/genotypes/cohort" \
+    --geno "${GXG_GENO}" \
     --phenotype "${PHENO}" \
     --trait "${TRAIT}" \
     --model "${MODEL}" \
@@ -156,7 +167,7 @@ set_thread_env
 Rscript "${SCRIPT_DIR}/bin/run_gxg_interaction.R" \\
     --sumstats '${SUMSTATS}' --p_threshold ${GXG_P_THRESHOLD:-$(rr_default GXG_P_THRESHOLD)} --max_hits ${GXG_MAX_HITS:-$(rr_default GXG_MAX_HITS)} \\
     ${LOCI_ARGS} --prune_mode ${PRUNE_MODE} --cond_p_threshold ${COND_P} \\
-    --geno "${DATA_DIR}/genotypes/cohort" \\
+    --geno "${GXG_GENO}" \\
     --phenotype "${PHENO}" \\
     --trait ${TRAIT} --model ${MODEL} ${SURV_ARGS} \\
     --covariates ${COVARIATES} --ancestry_col ${ANCESTRY_COL} \\

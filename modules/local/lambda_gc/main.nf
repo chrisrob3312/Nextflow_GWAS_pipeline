@@ -24,7 +24,11 @@ process LAMBDA_GC {
     #!/usr/bin/env Rscript
     library(data.table)
     ss <- fread("${sumstats}")
-    pc <- intersect(c("P_JOINT","P","PVAL","pvalue","p.value","P_META"), names(ss))[1]
+    # the pooled file's P_JOINT is Fisher's combination of the strata's (its '## P_JOINT=' line): descriptive,
+    # not a test, so P_TOTAL is used there (30 Nov 2026); a per-stratum file keeps P_JOINT, Tractor's joint test
+    hcon <- gzfile("${sumstats}", "r"); h <- readLines(hcon, n = 100); close(hcon)
+    fisher <- any(grepl("^## *P_JOINT=Fisher", h[cumprod(startsWith(h, "##")) == 1]))
+    pc <- intersect(c(if (fisher) "P_TOTAL" else "P_JOINT","P","PVAL","pvalue","p.value","P_META"), names(ss))[1]
     lp <- intersect(c("LOG10P"), names(ss))[1]
     p <- if (!is.na(pc)) ss[[pc]] else if (!is.na(lp)) 10^(-ss[[lp]]) else stop("No P column")
     p <- p[!is.na(p) & p > 0 & p <= 1]

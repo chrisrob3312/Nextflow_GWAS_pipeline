@@ -121,7 +121,8 @@ check_covariates <- function(d, covs, source = "the phenotype file", factors = c
 }
 
 # parse_factor_covariates("cyto_risk:favorable,study_group:@largest") -> c(cyto_risk = "favorable",
-# study_group = "REDIAL"): the declared categorical covariates and each one's reference level.
+# study_group = "@largest"): the declared categorical covariates and each one's reference level
+# (@largest is resolved to a level by expand_factor_covariates, from the analysed samples).
 parse_factor_covariates <- function(spec) {
     if (is.null(spec) || !nzchar(trimws(spec))) return(setNames(character(), character()))
     parts <- trimws(strsplit(spec, ",")[[1]])

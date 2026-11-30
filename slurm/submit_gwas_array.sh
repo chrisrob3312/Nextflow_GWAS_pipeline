@@ -69,6 +69,9 @@ if [[ "${DRY_RUN}" != 1 ]]; then
     source "${SCRIPT_DIR}/bin/activate_env.sh" gwas-r     # conda env gwas-r, TMPDIR on disk (docs/HPC_SITE.md)
     print_slurm_info
     set_thread_env
+    # The adapter forks --threads (SLURM_CPUS_PER_TASK) workers: each runs single-threaded BLAS /
+    # OpenMP, or the workers' BLAS threads oversubscribe the cores (30 Nov 2026)
+    single_threaded_math_libs "${SLURM_CPUS_PER_TASK:-1}"
 fi
 
 STRATUM="${1:?stratum required (EUR, AAC, LAT1, LAT2, EAS, SAS, OTHER, POOLED)}"
@@ -126,6 +129,11 @@ if [[ -z "${KINSHIP:-}" ]]; then
         echo "ERROR: no GRM at ${KINSHIP} (run step 0, slurm/submit_pcair.sh, first)" >&2
         exit 1
     fi
+elif [[ ! -f "${KINSHIP}" || ! -r "${KINSHIP}" ]]; then
+    # A KINSHIP set explicitly that is missing or unreadable stops the task (30 Nov 2026): the
+    # adapter used to fit the null without the GRM, filed only as INFO. A dry run says so and goes on.
+    if [[ "${DRY_RUN}" == 1 ]]; then echo "WARNING: KINSHIP=${KINSHIP} is missing or unreadable (a task would stop)"
+    else echo "ERROR: KINSHIP=${KINSHIP} is missing or unreadable (the GRM, e.g. ${PCAIR_DIR}/cohort.pcrelate.grm.rds)" >&2; exit 1; fi
 fi
 echo "Phenotype: ${PHENO}"; echo "GRM: ${KINSHIP}"
 TRACTOR_PREFIX="${DATA_DIR}/tractor/${STRATUM}/chr${CHR}"
@@ -139,10 +147,18 @@ fi
 # its Tractor files by the extraction step (docs/HANDOFF_CONTRACT.md). No default: a stratum
 # without the file stops here, naming the path.
 STRATUM_ANCESTRIES="$(read_stratum_ancestries "${ANC_FILE}")" || exit 1
-REF_ANCESTRY="${REF_ANCESTRY:-$(rr_default REF_ANCESTRY)}"      # the adapter's reference for the LA terms; it must be in the list
+REF_ANCESTRY="${REF_ANCESTRY:-$(rr_default REF_ANCESTRY)}"      # the adapter's reference for the LA terms
 if [[ ",${STRATUM_ANCESTRIES}," != *",${REF_ANCESTRY},"* ]]; then
-    echo "ERROR: ${ANC_FILE} lists ${STRATUM_ANCESTRIES}, without the reference ancestry ${REF_ANCESTRY}" >&2
-    exit 1
+    if [[ "${STRATUM_ANCESTRIES}" != *,* ]]; then
+        # One ancestry (k = 1): no local-ancestry term, so the reference is moot; the stratum's own
+        # label is used instead of refusing the trait (30 Nov 2026)
+        echo "Reference ancestry: ${STRATUM_ANCESTRIES} (the stratum's one ancestry; REF_ANCESTRY=${REF_ANCESTRY} is not in ${ANC_FILE})"
+        REF_ANCESTRY="${STRATUM_ANCESTRIES}"
+    else
+        echo "ERROR: ${ANC_FILE} lists ${STRATUM_ANCESTRIES}, without the reference ancestry ${REF_ANCESTRY}: the reference" \
+             "ancestry for strata without ${REF_ANCESTRY} is not decided (set REF_ANCESTRY for this stratum's launch)" >&2
+        exit 1
+    fi
 fi
 
 # Covariates: COVARIATES, else the study's list (HANDOFF_DIR/phenotypes/covariates.txt) + PC1..PC<N_PCS_MODEL>

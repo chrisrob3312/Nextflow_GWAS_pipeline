@@ -24,7 +24,9 @@ export GWAS_QC_DIR="${GWAS_QC_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && p
 # QC_GATE_OVERRIDE=<id> is the only way past a gate, one named id at a time, and it is recorded.
 # A new check is added to its list in the same commit that files it.
 QC_REQUIRE_STRUCTURE="pcair_pc_merge,duplicates_removed"
-QC_REQUIRE_GWAS="adapter_stratum_check,adapter_sample_join,adapter_grm_cover,adapter_model_n"
+# adapter_null_converged and adapter_hapcount_sum added 30 Nov 2026 (the null fit's convergence; every
+# sample's hapcounts summing to 2 over the modelled ancestries)
+QC_REQUIRE_GWAS="adapter_stratum_check,adapter_sample_join,adapter_grm_cover,adapter_model_n,adapter_null_converged,adapter_hapcount_sum"
 # qc_gate_or_exit REQUIRED_IDS LABEL: stop this job (exit 3) unless every id is there and passed
 qc_gate_or_exit() {
     "$(dirname "${BASH_SOURCE[0]}")/qc_gate.sh" --require "$1" --dir "${GWAS_QC_DIR}" && return 0
@@ -105,6 +107,20 @@ set_thread_env() {
     export PLINK_THREADS=$threads
 
     echo "Set thread count to $threads for parallel operations"
+}
+
+# single_threaded_math_libs WORKERS: one BLAS / OpenMP thread per process, for a job whose program
+# forks WORKERS workers itself (the Tractor-GENESIS adapter forks --threads = SLURM_CPUS_PER_TASK
+# of them). set_thread_env gives BLAS SLURM_CPUS_PER_TASK threads; in each of 16 forked workers that is
+# 16 x 16 threads on 16 cores (30 Nov 2026). MC_CORES stays the worker count. Must run before the
+# program starts: OpenBLAS / MKL read these when the library loads.
+single_threaded_math_libs() {
+    local workers="${1:-1}" v
+    for v in OMP_NUM_THREADS OPENMP_NUM_THREADS MKL_NUM_THREADS OPENBLAS_NUM_THREADS GOTO_NUM_THREADS \
+             BLIS_NUM_THREADS VECLIB_MAXIMUM_THREADS NUMEXPR_NUM_THREADS; do
+        export "$v=1"
+    done
+    echo "BLAS / OpenMP: 1 thread per process (${workers} forked worker(s) share the ${SLURM_CPUS_PER_TASK:-?} CPUs)"
 }
 
 # Memory-aware chunk processing

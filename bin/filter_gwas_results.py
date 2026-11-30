@@ -15,23 +15,35 @@ import pandas as pd
 from pathlib import Path
 
 
-def count_meta_lines(path: str) -> int:
+def meta_lines(path: str) -> list:
     """Leading "## key=value" lines of a sumstats table (e.g. "## covariates=..."), skipped on read."""
     opener = gzip.open if path.endswith(".gz") else open
-    n = 0
+    out = []
     with opener(path, "rt") as fh:
         for line in fh:
             if not line.startswith("##"):
                 break
-            n += 1
-    return n
+            out.append(line.rstrip("\n"))
+    return out
 
 
-def detect_columns(df: pd.DataFrame, p_col: str = None) -> dict:
+def count_meta_lines(path: str) -> int:
+    return len(meta_lines(path))
+
+
+def p_joint_is_fisher(meta: list) -> bool:
+    """The table's "## P_JOINT=" line says its P_JOINT is Fisher's combination of the strata's P_JOINT
+    (the pooled file, bin/meta_analyze_strata.R): descriptive, not a test (30 Nov 2026)."""
+    return any(m[2:].lstrip().startswith("P_JOINT=Fisher") for m in meta)
+
+
+def detect_columns(df: pd.DataFrame, p_col: str = None, fisher: bool = False) -> dict:
     """Detect column names for different GWAS tools.
 
     The P column: --p-col when given (exactly, else ignoring case; an error when absent); without
     it P_JOINT (the Tractor joint test) comes first, then the usual single-P names (CP-14).
+    fisher (the file's P_JOINT is Fisher's combination, p_joint_is_fisher): P_TOTAL, the pooled
+    total-dose test, comes first instead, P_JOINT is never chosen, and an explicit P_JOINT is refused.
     """
     column_mapping = {
         "chr": None,
@@ -95,8 +107,12 @@ def detect_columns(df: pd.DataFrame, p_col: str = None) -> dict:
         else:
             p_like = [c for c in df.columns if c.upper().startswith("P_") or c.upper() in ("P", "PVALUE")]
             raise ValueError(f"--p-col {p_col} is not a column (P columns: {', '.join(p_like)})")
+        if fisher and column_mapping["p"].upper() == "P_JOINT":
+            raise ValueError("--p-col P_JOINT: in this file P_JOINT is Fisher's combination of the strata's P_JOINT "
+                             "(descriptive, its '## P_JOINT=' line), not a test; use P_TOTAL, the pooled total-dose test")
     else:
-        column_mapping["p"] = next((upper[x.upper()] for x in p_patterns if x.upper() in upper), None)
+        order = (["P_TOTAL"] + [x for x in p_patterns if x != "P_JOINT"]) if fisher else p_patterns
+        column_mapping["p"] = next((upper[x.upper()] for x in order if x.upper() in upper), None)
 
     return column_mapping
 
@@ -147,18 +163,22 @@ def filter_gwas(
     """Filter GWAS results."""
 
     # Read input (handle gzipped files)
-    skip = count_meta_lines(input_path)
+    meta = meta_lines(input_path)
+    skip = len(meta)
+    fisher = p_joint_is_fisher(meta)
     if input_path.endswith(".gz"):
         df = pd.read_csv(input_path, sep="\t", compression="gzip", skiprows=skip)
     else:
         df = pd.read_csv(input_path, sep="\t", skiprows=skip)
 
     # Detect columns
-    cols = detect_columns(df, p_col_requested)
+    cols = detect_columns(df, p_col_requested, fisher)
 
     if cols["p"] is None:
-        raise ValueError("Could not detect P-value column (looked for P_JOINT, P, PVALUE, ...; or pass --p-col)")
-    print(f"P column: {cols['p']}")
+        raise ValueError("Could not detect P-value column (looked for "
+                         + ("P_TOTAL, P, PVALUE, ...: P_JOINT here is Fisher's combination, not a test" if fisher else "P_JOINT, P, PVALUE, ...")
+                         + "; or pass --p-col)")
+    print(f"P column: {cols['p']}" + (" (P_JOINT in this file is Fisher's combination, descriptive: not used)" if fisher else ""))
 
     # Convert P-values if needed (handle LOG10P)
     p_col = cols["p"]
@@ -236,7 +256,8 @@ def main():
     parser.add_argument(
         "--p-col",
         default=None,
-        help="P column to filter on [default: P_JOINT, else P / PVALUE / P_VALUE / LOG10P]",
+        help="P column to filter on [default: P_JOINT, else P / PVALUE / P_VALUE / LOG10P; on a file whose "
+             "'## P_JOINT=' line says Fisher's combination (the pooled file): P_TOTAL, and P_JOINT is refused]",
     )
     args = parser.parse_args()
 
