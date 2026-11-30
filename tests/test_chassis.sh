@@ -1039,7 +1039,7 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
         && [[ "$(zcat "$P" | grep '^## \(strata\|strata_skipped\|backgrounds\|covariates\)=' | paste -sd'|' -)" == "## strata=AFR,AMR,EUR,MIX|## strata_skipped=none|## backgrounds=EUR|## covariates=sex,age_at_diagnosis,wbc_dx_log10,cyto_risk,PC1,PC2,PC3,PC4,PC5,mrd_level" ]] \
         && ok "four strata: disjoint, all 22 chromosomes each, pooled into POOLED.ivw_descriptive.sumstats.gz with ## strata= / strata_skipped= / backgrounds= / covariates=" || bad "pooled: CX=$CX $(zcat "$P" 2>&1 | head -5) $CL"
     e2e STRATA_LIST=EUR,AFR,AMR FAKE_SKIP_STRATUM=AFR
-    [[ "$CX" == 0 ]] && has "$CL" "Stratum AFR: skipped on every chromosome (below MIN_STRATUM_N); not pooled" && zcat "$P" | grep -qx '## strata=EUR,AMR' && zcat "$P" | grep -qx '## strata_skipped=AFR' \
+    [[ "$CX" == 0 ]] && has "$CL" "Stratum AFR: skipped on every chromosome (below MIN_STRATUM_N); not pooled" && grep -qx '## strata=EUR,AMR' <<< "$(zcat "$P")" && grep -qx '## strata_skipped=AFR' <<< "$(zcat "$P")" \
         && ok "a stratum skipped below MIN_STRATUM_N: left out, and named in ## strata_skipped=" || bad "skipped stratum: CX=$CX $(zcat "$P" 2>&1 | head -3)"
     e2e STRATA_LIST=EUR,AFR,AMR FAKE_NO_OUTPUT=AMR
     [[ "$CX" == 1 ]] && has "$CL" "ERROR: stratum AMR: no results for 22 chromosome(s): chr1 chr2" \
@@ -1192,7 +1192,7 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
     V="${TD}/outvi/chr22.tractor_genesis.genomic_order.tsv.gz"
     [[ $rc -eq 0 && "$(zcat "$V" | grep -v '^##' | tail -n +2 | cut -f4 | paste -sd, -)" == "$(head -2 "${TD}/inc.txt" | paste -sd, -)" ]] && has "$out" "2 of the 3 listed variant(s) are on this chromosome" \
         && grep -qx $'variant_include_found\t2' "${TD}/outvi/chr22.run_counts.tsv" \
-        && zcat "$V" | grep -qx '## variant_include=inc.txt (3 listed)' && ok "--variant_include: only the 2 listed variants on this chromosome tested; '## variant_include='" || bad "variant include: rc=$rc $(zcat "$V" 2>&1 | head -12)"
+        && grep -qx '## variant_include=inc.txt (3 listed)' <<< "$(zcat "$V")" && ok "--variant_include: only the 2 listed variants on this chromosome tested; '## variant_include='" || bad "variant include: rc=$rc $(zcat "$V" 2>&1 | head -12)"
     echo "1:5:A:G" > "${TD}/inc0.txt"
     out="$(ad --variant_include inc0.txt --output_prefix outvi0/chr22)"; rc=$?
     V="${TD}/outvi0/chr22.tractor_genesis.genomic_order.tsv.gz"
@@ -1345,7 +1345,7 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
         solo <- p[ID == "solo"]; cat(solo$N_STRATA, is.na(solo$BETA_TOTAL) && is.na(solo$P_TOTAL) && is.na(solo$BETA_AFR) && is.na(solo$BETA_EUR), "|",
         p[ID == "v1"]$MAC_AFR, p[ID == "v2"]$MAC_AFR, p[ID == "v3"]$MAC_AFR, "|", p$ID[1], p$P_TOTAL[1] == min(p$P_TOTAL, na.rm = TRUE), "|",
         unique(p[N_STRATA == 2]$METHOD), "|", all(c("Q_HET_NAIVE", "P_HET_NAIVE", "I2_NAIVE") %in% names(p)), any(c("Q_HET", "P_HET", "I2") %in% names(p)), "\n")' "${TD}/P.gz" 2>&1)"
-    [[ "$out" == "1 TRUE | 60 NA 40 | v3 TRUE | IVW | TRUE FALSE " ]] && zcat "${TD}/P.gz" | head -6 | grep -qx '## sorted_on=P_TOTAL (pooled total-dose effect)' \
+    [[ "$out" == "1 TRUE | 60 NA 40 | v3 TRUE | IVW | TRUE FALSE " ]] && grep -qx '## sorted_on=P_TOTAL (pooled total-dose effect)' <<< "$(zcat "${TD}/P.gz" | sed -n 1,6p)" \
         && ok "a variant in one stratum: N_STRATA 1, every pooled value NA; MAC over contributing strata (60, NA, 40); METHOD set; top row the smallest P_TOTAL; heterogeneity *_NAIVE" || bad "meta CP-23: $out"
     out="$("${REAL_RSCRIPT}" "${C}/bin/meta_analyze_strata.R" --input_dir "$TD" --strata S1,S3 --method fixed --output "${TD}/Q.gz" --threads 1 2>&1)"; rc=$?
     [[ $rc -ne 0 ]] && has "$out" "is pooled as stratum S3 but its STRATUM column says S9" && ok "the input's STRATUM column is kept and checked, not re-derived" || bad "STRATUM check: rc=$rc"
