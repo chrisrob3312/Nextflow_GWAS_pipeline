@@ -187,6 +187,9 @@ pipeline"); the run record is described in [docs/WORKFLOW.md](docs/WORKFLOW.md),
    The number-changing switches (all recorded in the run record) include `MIN_STRATUM_N`, the
    smallest stratum analysed (default 50, decided 10 Nov 2026), and `MAC_MIN`, the minor allele
    count an ancestry's dose term needs (default 10; the handoff contract says 20, still open).
+   `ASSOC_MODEL` picks the association model (`tractor`, the default, or `standard`: total dose and
+   covariates only); `SPA_METHOD`, `JOINT_REFIT_P`, `FIRTH_EVENTS_MIN` and `VALID_*` set the small-sample
+   corrections and the validity flags ([docs/methods/SPA_CORRECTION.md](docs/methods/SPA_CORRECTION.md)).
 4. **Ancestries per stratum.** Each stratum needs `data/tractor/<stratum>/ancestries.txt`, the
    ancestry labels its Tractor files carry; GxG's pooled task and PRS read the cohort-wide
    `data/tractor/ancestries.txt` ([docs/HANDOFF_CONTRACT.md](docs/HANDOFF_CONTRACT.md)). Tractor

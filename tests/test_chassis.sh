@@ -711,7 +711,7 @@ grep -q 'anc_code' "$A" && bad "adapter still derives a file number from the pos
 grep -q 'source(file.path(.adapter_dir, "tractor_io.R"))' "$A" && ok "adapter sources bin/tractor_io.R" || bad "adapter does not source tractor_io.R"
 grep -q 'check_stratum_membership(opt$stratum, tractor_ids, opt$strata_file, pheno)' "$A" && ok "adapter: --stratum checked against the Tractor files' samples" || bad "adapter: no stratum check"
 grep -q 'if (n_null < opt$min_stratum_n)' "$A" && grep -q 'quit(save = "no", status = 0)' "$A" && ok "adapter: below --min_stratum_n, skip with exit 0" || bad "adapter: no min_stratum_n gate"
-grep -q 'r <- test_chunk(ch, null_ops, ancestries, ref_anc, opt$mac_min, opt$stratum)' "$A" && grep -q 'if (!is.null(stratum)) row$STRATUM <- stratum' "${A%/*}/tractor_model.R" \
+grep -q 'r <- test_chunk(ch, null_ops, ancestries, ref_anc, opt$mac_min, opt$stratum, assoc_opts)' "$A" && grep -q 'if (!is.null(stratum)) row$STRATUM <- stratum' "${A%/*}/tractor_model.R" \
     && ok "adapter: outputs labelled with a STRATUM column (the first; result_row in bin/tractor_model.R)" || bad "adapter: no STRATUM label"
 grep -q 'write_run_counts(opt$output_prefix, run_counts)' "$A" && ok "adapter: writes <output_prefix>.run_counts.tsv" || bad "adapter: no counts file"
 grep -q '".ancdose.", k' "$REPO/bin/calculate_prs_admixed.R" && bad "PRS still reads Tractor files by position" || ok "PRS LA partial: no file number from the position either"
@@ -1376,6 +1376,70 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
         && ok "EUR-only toy stratum: STRATUM=EUR first, one BETA_EUR/SE_EUR/P_EUR set, P_JOINT identical to P_EUR (1 df), no hapcount file needed" || bad "k=1: rc=$rc chk=$chk $(tail -3 <<< "$out")"
 fi
 
+section "SPA, joint refit, ACAT, validity floor, --assoc_model standard | tractor (30 Nov 2026; docs/methods/SPA_CORRECTION.md)"
+if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse", "survival", "Matrix"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
+    TD="${W}/spa"; rm -rf "${TD:?}"; mkdir -p "$TD"
+    "${REAL_RSCRIPT}" "${C}/tests/toy/make_toy_tractor.R" "${TD}/toy" 160 60 AFR,EUR >/dev/null
+    ad() { (cd "$TD" && GWAS_QC_DIR="${TD}/qc" "${REAL_RSCRIPT}" "${C}/bin/tractor_genesis_adapter.R" --tractor_prefix toy --phenotype toy.phenotypes.tsv \
+            --trait os --model survival --time_col os_time --event_col os_event --ancestries AFR,EUR --ref_ancestry EUR \
+            --covariates sex,age_at_diagnosis --stratum TOY --min_stratum_n 50 --chromosome 22 --mac_min 3 "$@" 2>&1); }
+    out="$(ad --output_prefix d/chr22)"; rc=$?
+    O="${TD}/d/chr22.tractor_genesis.genomic_order.tsv.gz"; H="$(zcat "$O" | grep '^##')"; HDR="$(zcat "$O" | grep -v '^##' | head -1)"
+    [[ $rc -eq 0 ]] && grep -qx '## assoc_model=tractor (local-ancestry terms + one dose per ancestry; and the total-dose test)' <<< "$H" \
+        && grep -q '^## spa=retrospective SPA (SPAmix-local: .*given each background.s allele count: double saddlepoint) for |z| >= 2, its normal approximation below; P_\*_NORMAL = the model-based normal p (diagnostic only)$' <<< "$H" \
+        && grep -q '^## p_joint=score test; below 1e-04 (two or more dose terms) replaced by the likelihood-ratio refit (coxph; Firth when .* < 10 events' <<< "$H" \
+        && grep -qx '## validity_floor=TESTABLE_\* = 1 when MAC >= 20 and >= 1 expected events among the minor-allele carriers (carriers x events / N; the observed count is EV_CARRIER_\*); flags only, no p-value is changed' <<< "$H" \
+        && [[ "$(tr '\t' ' ' <<< "$HDR" | sed 's/.* I2 //')" == "P_JOINT_SCORE P_JOINT_METHOD P_JOINT_ACAT P_TOTAL_NORMAL P_AFR_NORMAL P_EUR_NORMAL EV_CARRIER_TOTAL EV_CARRIER_AFR EV_CARRIER_EUR TESTABLE_TOTAL TESTABLE_AFR TESTABLE_EUR" ]] \
+        && grep -qx $'assoc_model\ttractor' "${TD}/d/chr22.run_counts.tsv" && grep -qx $'spa_method\tretrospective' "${TD}/d/chr22.run_counts.tsv" && grep -qP '^n_spa\t\d+$' "${TD}/d/chr22.run_counts.tsv" \
+        && ok "default (tractor, survival): '## assoc_model / spa / p_joint / validity_floor', the correction columns after I2, the counts in run_counts.tsv" || bad "spa default: rc=$rc $(tail -3 <<< "$out") | $H"
+    chk="$("${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages(library(data.table)); a <- fread(commandArgs(TRUE)[1])
+            sc <- a$P_JOINT_METHOD == "score"; one <- a$DF_JOINT == 1 & !is.na(a$DF_JOINT)
+            cat(all(a$P_JOINT[sc] == a$P_JOINT_SCORE[sc], na.rm = TRUE), all(a$P_JOINT_METHOD %in% c("score", "1df", "spa_1df", "lrt", "firth_lrt", NA)),
+                all(abs(a$P_TOTAL_NORMAL - 2 * pnorm(-abs(a$BETA_TOTAL / a$SE_TOTAL))) < 1e-12, na.rm = TRUE), all(a$TESTABLE_TOTAL %in% 0:1), "\n")' "$O" 2>&1)"
+    [[ "$chk" == "TRUE TRUE TRUE TRUE " ]] && ok "every row: P_JOINT is the score p where P_JOINT_METHOD says score; P_TOTAL_NORMAL = 2 Phi(-|BETA_TOTAL / SE_TOTAL|); TESTABLE 0/1" || bad "rows: $chk"
+    out="$(ad --spa_method none --joint_refit_p 0 --output_prefix n/chr22)"; rc=$?
+    chk="$("${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages(library(data.table)); a <- fread(commandArgs(TRUE)[1])
+            cat(identical(a$P_TOTAL, a$P_TOTAL_NORMAL), identical(a$P_AFR, a$P_AFR_NORMAL), identical(a$P_EUR, a$P_EUR_NORMAL), all(a$P_JOINT == a$P_JOINT_SCORE | a$DF_JOINT == 1, na.rm = TRUE), "\n")' \
+            "${TD}/n/chr22.tractor_genesis.genomic_order.tsv.gz" 2>&1)"
+    [[ $rc -eq 0 && "$chk" == "TRUE TRUE TRUE TRUE " ]] && grep -q '^## spa=none: normal approximation$' <<< "$(zcat "${TD}/n/chr22.tractor_genesis.genomic_order.tsv.gz")" \
+        && ok "--spa_method none --joint_refit_p 0: every P is its P_*_NORMAL and P_JOINT the score test (the corrections off, nothing else changes)" || bad "spa none: rc=$rc $chk"
+    out="$(ad --joint_refit_p 1 --output_prefix r/chr22)"; rc=$?
+    chk="$("${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages(library(data.table)); a <- fread(commandArgs(TRUE)[1]); k <- a$DF_JOINT >= 2 & !is.na(a$P_JOINT_SCORE)
+            cat(sum(k) > 0, all(a$P_JOINT_METHOD[k] %in% c("lrt", "firth_lrt", "firth_lrt (ML failed)")), any(a$P_JOINT[k] != a$P_JOINT_SCORE[k]), sum(k), "\n")' \
+            "${TD}/r/chr22.tractor_genesis.genomic_order.tsv.gz" 2>&1)"
+    NR="$(awk '{print $4}' <<< "$chk")"
+    [[ $rc -eq 0 && "$chk" == "TRUE TRUE TRUE ${NR} " ]] && grep -qx $'n_joint_refit\t'"${NR}" "${TD}/r/chr22.run_counts.tsv" \
+        && ok "--joint_refit_p 1: every 2-df P_JOINT (${NR}) is replaced by the refit (lrt / firth_lrt), the score p kept in P_JOINT_SCORE; n_joint_refit ${NR}" || bad "refit all: rc=$rc $chk $(tail -2 <<< "$out")"
+    out="$(ad --assoc_model standard --output_prefix s/chr22)"; rc=$?
+    S="${TD}/s/chr22.tractor_genesis.genomic_order.tsv.gz"
+    chk="$("${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages(library(data.table)); a <- fread(commandArgs(TRUE)[1]); b <- fread(commandArgs(TRUE)[2]); m <- fread(commandArgs(TRUE)[3])
+            cat(paste(names(a), collapse = " "), "|", identical(a$P_TOTAL, b$P_TOTAL[match(a$ID, b$ID)]), !is.unsorted(m$P_TOTAL, na.rm = TRUE), "\n")' \
+            "$S" "$O" "${TD}/s/chr22.tractor_genesis.tsv.gz" 2>&1)"
+    [[ $rc -eq 0 && "$chk" == "STRATUM CHR POS ID REF ALT N MAC_STRATUM EAF BETA_TOTAL SE_TOTAL P_TOTAL P_TOTAL_NORMAL EV_CARRIER_TOTAL TESTABLE_TOTAL | TRUE TRUE " ]] \
+        && grep -q '^## method=standard GWAS: total-dose 1-df score test, no local-ancestry term; null: Cox' <<< "$(zcat "$S")" && grep -qx $'assoc_model\tstandard' "${TD}/s/chr22.run_counts.tsv" \
+        && has "$out" "Main results (sorted by P_TOTAL)" \
+        && ok "--assoc_model standard: the total-dose columns only, P_TOTAL identical to the tractor run's, main file sorted on P_TOTAL, '## method=standard GWAS'" || bad "standard: rc=$rc $chk"
+    for f in s:STD1 s:STD2; do mkdir -p "${TD}/meta"; done
+    zcat "$S" | sed 's/^TOY\t/STD1\t/' | gzip > "${TD}/meta/STD1.sumstats.gz"; zcat "$S" | sed 's/^TOY\t/STD2\t/' | gzip > "${TD}/meta/STD2.sumstats.gz"
+    out="$(cd "$TD" && "${REAL_RSCRIPT}" "${C}/bin/meta_analyze_strata.R" --input_dir meta --strata STD1,STD2 --output meta/POOLED.gz 2>&1)"; rc=$?
+    [[ $rc -eq 0 && -s "${TD}/meta/POOLED.gz" ]] && ok "meta_analyze_strata.R pools --assoc_model standard tables (no P_JOINT column)" || bad "meta standard: rc=$rc $(tail -3 <<< "$out")"
+    out="$(ad --assoc_model bogus --output_prefix x/chr22)"; rc=$?; out2="$(ad --spa_method saddle --output_prefix x/chr22)"; rc2=$?
+    [[ $rc -ne 0 && $rc2 -ne 0 ]] && has "$out" "--assoc_model must be tractor or standard (got 'bogus')" && has "$out2" "--spa_method must be retrospective, empirical or none (got 'saddle')" \
+        && ok "an unknown --assoc_model or --spa_method: refused, named" || bad "bad options: $rc $rc2"
+    out="$(cd /tmp && DRY_RUN=1 bash "$G" EUR os survival 2>&1)"
+    has "$out" "--assoc_model tractor --spa_method retrospective --spa_cutoff 2 --joint_refit_p 1e-4 --firth_events_min 10 --valid_mac_min 20 --valid_events_min 1" \
+        && ok "submit_gwas_array.sh passes ASSOC_MODEL, SPA_METHOD, SPA_CUTOFF, JOINT_REFIT_P, FIRTH_EVENTS_MIN, VALID_MAC_MIN, VALID_EVENTS_MIN (settings file)" || bad "gwas args: $(grep -o -- '--assoc_model.*' <<< "$out")"
+    out="$(cd /tmp && DRY_RUN=1 JOINT_REFIT=false ASSOC_MODEL=standard bash "$G" EUR os survival 2>&1)"
+    has "$out" "--assoc_model standard" && has "$out" "--joint_refit_p 0 " && ok "ASSOC_MODEL=standard, JOINT_REFIT=false: --assoc_model standard --joint_refit_p 0" || bad "gwas args off: $(grep -o -- '--assoc_model.*' <<< "$out")"
+    out="$(cd /tmp && env "${SITE[@]}" ASSOC_MODEL=bogus SPA_METHOD=saddle "$L" --dry-run 2>&1)"; rc=$?
+    [[ $rc -eq 2 ]] && has "$out" "REFUSED: ASSOC_MODEL=bogus; use tractor or standard" && has "$out" "REFUSED: SPA_METHOD=saddle; use retrospective, empirical or none" \
+        && ok "launcher: ASSOC_MODEL / SPA_METHOD outside their domains refused before anything is queued" || bad "launcher domains: rc=$rc $(grep REFUSED <<< "$out")"
+    out="$("${REAL_RSCRIPT}" "${C}/tests/sim/check_vectorised.R" 2>&1)"
+    [[ "$out" == "vectorised == cox_ops " ]] && ok "tests/sim: the simulations' vectorised Cox score and information equal cox_ops (so the calibration tables are the pipeline's statistic)" || bad "sim vectorised: $out"
+else
+    echo "  (real R with data.table, optparse, survival and Matrix not available: SPA adapter checks skipped)"
+fi
+
 section "Adapter audit fixes (30 Nov 2026): null cache on values, hapcounts sum to 2, events and convergence recorded, KINSHIP, k = 1 reference"
 if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse", "survival", "Matrix"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
     TD="${W}/afix"; rm -rf "${TD:?}"; mkdir -p "$TD"
@@ -1486,8 +1550,8 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
             "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" "${TD}/EUR/chr22.tractor_genesis.genomic_order.tsv.gz" 2>&1)"
     [[ "$chk" == "TRUE 100 TRUE " ]] && ok "toy sumstats carry EAF, BETA_TOTAL / SE_TOTAL / P_TOTAL and EAF_<anc>; EUR-only stratum: BETA_TOTAL identical to BETA_EUR" || bad "total columns: $chk"
     hd="$(zcat "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" | grep '^##' | cut -d= -f1 | paste -sd' ' -)"
-    [[ "$hd" == "## stratum ## trait ## model ## n ## n_events ## method ## time_origin ## covariates" ]] && grep -q '^## method=.*null: Cox proportional hazards (Breslow ties), no GRM$' <<< "$(zcat "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" | head -8)" \
-        && ok "'##' lines: stratum, trait, model, n, n_events, method (with the null actually fitted), time_origin, covariates" || bad "header lines: $hd"
+    [[ "$hd" == "## stratum ## trait ## model ## n ## n_events ## method ## time_origin ## covariates ## assoc_model ## spa ## p_joint ## validity_floor" ]] && grep -q '^## method=.*null: Cox proportional hazards (Breslow ties), no GRM$' <<< "$(zcat "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" | head -8)" \
+        && ok "'##' lines: stratum, trait, model, n, n_events, method (with the null actually fitted), time_origin, covariates, then (30 Nov 2026) assoc_model, spa, p_joint, validity_floor" || bad "header lines: $hd"
     zcat "${TD}/a.dosage.AFR.txt.gz" | awk -F'\t' 'NR > 1 {print $1 "\t" $3 "\t0\t" $2 "\t" $5 "\t" $4}' > "${TD}/a.bim"
     out="$(python3 -I "${C}/bin/sumstats_to_mrmega.py" --input "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" --output "${TD}/AAA.mrmega_in.tsv" --variants "${TD}/a.bim" 2>&1)"; rc=$?
     [[ $rc -eq 0 ]] && has "$out" "orientation: 100 of 100 rows checked against" && grep -qx '## beta_source=BETA_TOTAL' "${TD}/AAA.mrmega_in.tsv" \

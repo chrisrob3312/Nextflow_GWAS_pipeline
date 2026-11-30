@@ -75,6 +75,8 @@ all <- rbindlist(dt_list, fill = TRUE)
 # Ancestry backgrounds from the BETA_<anc> columns (BETA_TOTAL is the total-dose effect, not one)
 bg <- setdiff(sub("^BETA_", "", grep("^BETA_", names(all), value = TRUE)), "TOTAL")
 has_total <- all(c("BETA_TOTAL", "SE_TOTAL") %in% names(all))
+has_joint <- "P_JOINT" %in% names(all)      # FALSE for --assoc_model standard tables (the total dose only)
+if (!has_joint) all[, P_JOINT := NA_real_]
 cat("\nAncestry backgrounds:", paste(bg, collapse = ", "), "\n")
 if (!has_total) cat("NOTE: no BETA_TOTAL / SE_TOTAL (tables from before CP-19): sorted on the Fisher P_JOINT instead\n")
 
@@ -110,7 +112,8 @@ pooled <- all[, {
         out$I2_STRATA_TOTAL <- m$i2; out$N_STRATA_TOTAL <- m$n
         out$METHOD <- m$method
     } else out$METHOD <- NA_character_
-    out$P_JOINT <- if (.N >= 2) fisher_p(P_JOINT) else NA_real_       # Fisher's combination: descriptive
+    # Fisher's combination: descriptive; none from --assoc_model standard tables (no P_JOINT column)
+    out$P_JOINT <- if (.N >= 2 && has_joint) fisher_p(P_JOINT) else NA_real_
     for (a in bg) {
         b <- get(paste0("BETA_", a)); s <- get(paste0("SE_", a))
         m <- pool(b, s)
@@ -130,8 +133,9 @@ pooled <- all[, {
 
 # Heterogeneity across ancestry BACKGROUNDS of the pooled estimates: a naive Cochran's Q that
 # ignores the covariance between backgrounds (the adapter's Q_HET / P_HET / I2 use it), hence the
-# _NAIVE names, so the two never share a column name (CP-23)
-pooled[, c("Q_HET_NAIVE", "DF_HET_NAIVE", "P_HET_NAIVE", "I2_NAIVE") := {
+# _NAIVE names, so the two never share a column name (CP-23). None from --assoc_model standard tables
+# (no background columns: paste0("BETA_", character()) would name a column "BETA_")
+if (length(bg) >= 1) pooled[, c("Q_HET_NAIVE", "DF_HET_NAIVE", "P_HET_NAIVE", "I2_NAIVE") := {
     b <- unlist(.SD[, paste0("BETA_", bg), with = FALSE]); s <- unlist(.SD[, paste0("SE_", bg), with = FALSE])
     ok <- !is.na(b) & !is.na(s) & s > 0
     if (sum(ok) >= 2) { w <- 1 / s[ok]^2; bm <- sum(w * b[ok]) / sum(w); Q <- sum(w * (b[ok] - bm)^2); df <- sum(ok) - 1

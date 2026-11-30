@@ -162,6 +162,27 @@ itself is in `bin/tractor_model.R`; `tests/test_tractor_model.R` checks it again
 (the Cox score statistic agrees to 1e-6, with and without covariates). The survival path needs no
 GENESIS, which is loaded only for the binary / quantitative null.
 
+**Association model and small-sample corrections (30 Nov 2026; `docs/methods/SPA_CORRECTION.md`).** Two
+models, for every trait type: `ASSOC_MODEL=tractor` (`--assoc_model tractor`, the default: local-ancestry terms
+plus one dose per ancestry, and the total-dose test) and `ASSOC_MODEL=standard` (the total dose plus covariates
+only: the ancestry-stratified GWAS, `P_TOTAL`; written as `## assoc_model=` and `assoc_model` in the run
+counts). The score test's normal approximation is anti-conservative in the risk direction for low-frequency
+variants when events are few (the audit: 58 times the nominal rate at P < 1e-5 for MAF 1%, 10% events,
+n = 1000), so every 1-df p of a survival or binary trait (`P_TOTAL`, `P_<anc>`) is the **saddlepoint hybrid**
+of one method (`SPA_METHOD`): `retrospective` for survival (SPAmix-local: the residuals fixed, each
+background's dose Binomial(hapcount, background frequency), taken given each background's allele count by a
+double saddlepoint; robust when the hazard depends on ancestry),
+`empirical` (SPACox) as the alternative, fastSPA (Bernoulli) for binary traits; quantitative traits keep the
+normal approximation. The normal p stays beside it as `P_*_NORMAL`, a diagnostic. The joint test `P_JOINT` (two
+or more dose terms) is the score test, **replaced** below `JOINT_REFIT_P` (1e-4) by a likelihood-ratio refit
+(coxph / glm; Firth-penalized, our own implementation, when a tested background has fewer than
+`FIRTH_EVENTS_MIN` events or cases among its minor-allele carriers or the ML fit fails); `P_JOINT_METHOD` names
+the method, `P_JOINT_SCORE` keeps the score p, `P_JOINT_ACAT` (Cauchy combination of the `P_<anc>`) is a
+cross-check that no step uses. `TESTABLE_*` flags each test against the validity floor (`VALID_MAC_MIN`,
+`VALID_EVENTS_MIN`, read off the null simulations in `tests/sim/`) and never changes a p-value. With a GRM in
+the null (coxme, or GENESIS with the GRM) there is no refit (`P_JOINT_METHOD` says so) and the saddlepoint's
+CGF ignores the relatedness (it enters through the null only): the coxme path is the sensitivity analysis.
+
 **Survival clock and MRD (decided 17 Nov 2026).** On the SLURM path EFS and OS start at the **end of
 induction** (`TIME_ORIGIN=eoi`, the default; `--time_origin eoi`): the adapter uses `<trait>_time − eoi_day`
 and leaves out, and counts (`sample_accounting.tsv` step `landmark_eoi`), every child whose event or
@@ -594,6 +615,16 @@ Recorded here so that what is missing is not mistaken for what is done. Each ite
   waits on what it compares (which rule, which verdict) and whether it is also an arm.
 - **`STRATA_LIST=POOLED` and the later steps**: POOLED must be listed alone; GxG and MR-MEGA are not meant
   to run on such a launch (GxG's task list would name POOLED twice) and are not refused yet.
+- **Small-sample corrections, what is not done (30 Nov 2026; `docs/methods/SPA_CORRECTION.md`).** (1) The
+  coxme (GRM) path gets the saddlepoint on its frailty-model residuals but not GATE's variance-ratio
+  adjustment, and no joint refit; the retrospective CGF assumes unrelated genotypes (SPAGRM would be the
+  related-sample version). It stays the sensitivity analysis. (2) The binary saddlepoint (fastSPA, with SAIGE's
+  rescaling under a GRM) needs GENESIS's fitted values and is covered by unit tests and the simulations of the
+  same code, not by an end-to-end GENESIS run (not installed here). (3) `P_HET` keeps its normal (chi-square)
+  approximation. (4) `BETA` / `SE` are the one-step score estimates: MR-MEGA and the pooled file meta-analyse
+  `BETA_TOTAL` / `SE_TOTAL`, which the saddlepoint does not touch; a p-consistent SE for rare variants is an
+  open decision. (5) The Nextflow path does not pass `--assoc_model` or the correction switches: it runs the
+  adapter's defaults (tractor, retrospective / fastSPA, refit at 1e-4), as the SLURM defaults.
 - **Untested here**: the quantitative (`mrd_level`) null needs GENESIS and the stratified Cox null
   with a GRM needs coxme; neither is installed in the test environment, so those two paths are covered
   by the unit tests of `cox_ops` and by the dry runs, not by an end-to-end adapter run.

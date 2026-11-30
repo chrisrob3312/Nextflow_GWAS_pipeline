@@ -108,6 +108,32 @@ option_list <- list(
                              "(min(ALT, 2n - ALT)) reaches it, and an ancestry's dose term only if that background's does",
                              "(min(ALT_a, haplotypes_a - ALT_a)) [default: 10]")),
 
+    # Association model and the small-sample corrections (30 Nov 2026; docs/methods/SPA_CORRECTION.md)
+    make_option(c("--assoc_model"), type = "character", default = "tractor",
+                help = paste("tractor: local-ancestry terms + one dose per ancestry (P_JOINT, P_<anc>, P_HET) and the total-dose test;",
+                             "standard: the total dose + covariates only, no local-ancestry term (the ancestry-stratified GWAS:",
+                             "BETA_TOTAL, SE_TOTAL, P_TOTAL). Any trait type [default: tractor]")),
+    make_option(c("--spa_method"), type = "character", default = "retrospective",
+                help = paste("Saddlepoint correction of the 1-df tests (P_TOTAL, P_<anc>) of a SURVIVAL trait: retrospective",
+                             "(SPAmix-local: genotypes Binomial given local ancestry, residuals fixed), empirical (SPACox:",
+                             "residuals i.i.d. from their empirical distribution), none. A binary trait uses fastSPA",
+                             "(Bernoulli) unless none; a quantitative trait none [default: retrospective]")),
+    make_option(c("--spa_cutoff"), type = "double", default = 2,
+                help = "|z| from which the saddlepoint replaces the normal approximation [default: 2, as SPACox / SPAmix]"),
+    make_option(c("--joint_refit_p"), type = "double", default = 1e-4,
+                help = paste("P_JOINT (two or more dose terms) below which the score test is replaced by a likelihood-ratio refit",
+                             "(coxph / glm, or Firth); 0 = no refit [default: 1e-4]")),
+    make_option(c("--firth_events_min"), type = "integer", default = 10,
+                help = paste("The refit is Firth-penalized when a tested background has fewer events (survival) or cases",
+                             "(binary) than this among its minor-allele carriers, or the ML fit fails [default: 10]")),
+    make_option(c("--valid_mac_min"), type = "integer", default = 20,
+                help = paste("Validity floor: TESTABLE_<test> = 1 only with a minor allele count of at least this (null simulations,",
+                             "tests/sim/: the survival saddlepoint holds to P 1e-5 from MAC 20, the binary one from MAC 10) [default: 20]")),
+    make_option(c("--valid_events_min"), type = "integer", default = 1,
+                help = paste("Validity floor (survival / binary): and at least this many EXPECTED events / cases among the",
+                             "minor-allele carriers (carriers x events / N; below about 0.5 both saddlepoints are anti-conservative). The flags",
+                             "never change a p-value [default: 1]")),
+
     # Runtime
     make_option(c("--read_mode"), type = "character", default = "stream",
                 help = paste("stream: read the Tractor files --chunk_size variants at a time, in lockstep (memory",
@@ -180,6 +206,11 @@ if (!opt$read_mode %in% c("stream", "full")) stop("--read_mode must be stream or
 if (!opt$model %in% c("binary", "quantitative", "survival")) stop("--model must be binary, quantitative or survival (got '", opt$model, "')")
 if (!opt$time_origin %in% c("diagnosis", "eoi")) stop("--time_origin must be diagnosis or eoi (got '", opt$time_origin, "')")
 if (!is.null(opt$cox_strata) && opt$model != "survival") stop("--cox_strata applies to --model survival only")
+if (!opt$assoc_model %in% c("tractor", "standard")) stop("--assoc_model must be tractor or standard (got '", opt$assoc_model, "')")
+if (!opt$spa_method %in% c("retrospective", "empirical", "none")) stop("--spa_method must be retrospective, empirical or none (got '", opt$spa_method, "')")
+if (!is.finite(opt$spa_cutoff) || opt$spa_cutoff < 0) stop("--spa_cutoff must be a number >= 0")
+if (!is.finite(opt$joint_refit_p) || opt$joint_refit_p < 0 || opt$joint_refit_p > 1) stop("--joint_refit_p must be in [0, 1]")
+for (o in c("firth_events_min", "valid_mac_min", "valid_events_min")) if (is.na(opt[[o]]) || opt[[o]] < 0) stop("--", o, " must be a whole number >= 0")
 if (!is.null(opt$msp) || !is.null(opt$gds)) {
     stop("--msp / --gds (RFMix input) is not implemented: pass the Tractor files with --tractor_prefix")
 }
@@ -781,6 +812,57 @@ if (!is.null(null_ops)) {
         "mixed model (GENESIS", if (is.null(kinship)) "- no kinship)" else "with kinship)", "\n")
     null_ops <- genesis_ops(nullmod, n_samples)
 }
+# --- the 1-df corrections, the joint refit and the validity floor (30 Nov 2026) --------------------
+# Built from the null (fitted or loaded) and the analysed samples' data; nothing here is cached.
+# docs/methods/SPA_CORRECTION.md: each reported p comes from exactly one method.
+outcome_events <- if (opt$model == "survival") as.integer(pheno[[opt$event_col]]) else
+    if (opt$model == "binary") as.integer(pheno[[opt$trait]]) else NULL
+strata_values <- if (opt$model == "survival" && !is.null(opt$cox_strata)) as.character(pheno[[opt$cox_strata]]) else NULL
+has_grm <- !is.null(kinship) && !(opt$model == "survival" && !requireNamespace("coxme", quietly = TRUE))
+spa_method <- if (opt$model == "survival") opt$spa_method else if (opt$model == "binary" && opt$spa_method != "none") "bernoulli" else "none"
+spa_obj <- NULL
+if (spa_method != "none") {
+    mu_null <- NULL
+    if (spa_method == "bernoulli") {
+        mu_null <- as.numeric(nullmod$fit$fitted.values %||% nullmod$fitted.values %||% numeric(0))
+        if (length(mu_null) != n_samples) stop("binary SPA: the GENESIS null model has no fitted values for the ", n_samples,
+                                               " samples (fit$fitted.values); rerun with --spa_method none, or update GENESIS")
+    }
+    spa_obj <- spa_prepare(spa_method, resid = null_ops$PY, X = cov_mat, strata = strata_values, mu = mu_null, cutoff = opt$spa_cutoff)
+}
+# The joint refit needs the null without a GRM (coxph / glm): with a GRM (coxme, or GENESIS with --kinship) there
+# is none, and P_JOINT stays the score test (P_JOINT_METHOD says so)
+refit_data <- NULL
+if (opt$joint_refit_p > 0 && opt$assoc_model == "tractor" && !has_grm && opt$model %in% c("survival", "binary")) {
+    refit_data <- if (opt$model == "survival") list(type = "cox", time = as.numeric(pheno[[opt$time_col]]), event = outcome_events,
+                                                    strata = strata_values, X = cov_mat)
+                  else list(type = "binary", y = outcome_events, X = cov_mat)
+}
+assoc_opts <- test_opts(spa = spa_obj, refit = refit_data, refit_p = opt$joint_refit_p, firth_events = opt$firth_events_min,
+                        events = outcome_events, floor_mac = opt$valid_mac_min, floor_events = opt$valid_events_min,
+                        assoc_model = opt$assoc_model)
+spa_note <- switch(spa_method,
+    retrospective = "retrospective SPA (SPAmix-local: residuals fixed, each background's dose Binomial(hapcount, background ALT frequency), given each background's allele count: double saddlepoint)",
+    empirical = "empirical SPA (SPACox: residuals i.i.d. from their empirical distribution per Cox stratum, genotype projected on the covariates)",
+    bernoulli = "fastSPA (Bernoulli null fitted probabilities, genotype projected on the covariates; z from the model variance)",
+    none = "none: normal approximation")
+correction_header <- c(
+    assoc_model = if (opt$assoc_model == "standard") "standard (total dose + covariates; no local-ancestry term)" else
+        "tractor (local-ancestry terms + one dose per ancestry; and the total-dose test)",
+    spa = if (spa_method == "none") spa_note else sprintf("%s for |z| >= %s, its normal approximation below; P_*_NORMAL = the model-based normal p (diagnostic only)%s",
+                                                          spa_note, format(opt$spa_cutoff), if (has_grm) "; the CGF ignores the GRM (relatedness enters only through the null)" else ""),
+    if (opt$assoc_model == "tractor") c(p_joint = if (!is.null(refit_data))
+        sprintf("score test; below %s (two or more dose terms) replaced by the likelihood-ratio refit (%s; Firth when a tested background has < %d %s among minor-allele carriers or the ML fit fails); one dose term: its 1-df p; P_JOINT_ACAT = Cauchy combination of the P_<anc>, a cross-check only",
+                format(opt$joint_refit_p), if (opt$model == "survival") "coxph" else "glm", opt$firth_events_min, if (opt$model == "survival") "events" else "cases")
+        else sprintf("score test (no likelihood-ratio refit: %s); one dose term: its 1-df p; P_JOINT_ACAT = Cauchy combination of the P_<anc>, a cross-check only",
+                     if (opt$joint_refit_p == 0) "--joint_refit_p 0" else if (has_grm) "the null has a GRM" else "quantitative trait")),
+    validity_floor = sprintf("TESTABLE_* = 1 when MAC >= %d%s; flags only, no p-value is changed", opt$valid_mac_min,
+                             if (!is.null(outcome_events)) sprintf(" and >= %d expected %s among the minor-allele carriers (carriers x %s / N; the observed count is EV_CARRIER_*)",
+                                                                    opt$valid_events_min, if (opt$model == "survival") "events" else "cases",
+                                                                    if (opt$model == "survival") "events" else "cases") else ""))
+cat("  Association model:", correction_header[["assoc_model"]], "\n  1-df tests:", correction_header[["spa"]], "\n")
+if (opt$assoc_model == "tractor") cat("  Joint test:", correction_header[["p_joint"]], "\n")
+
 if (null_source == "fitted" && !is.null(opt$null_model_rds)) {
     tmp <- paste0(opt$null_model_rds, ".tmp.", Sys.getpid())
     dir.create(dirname(opt$null_model_rds), recursive = TRUE, showWarnings = FALSE)
@@ -807,15 +889,17 @@ run_counts$frailty_variance <- fit_info$frailty_variance %||% NA_real_
 # chromosome of a stratum x trait, so the combine step keeps them once
 sumstats_header <- c(stratum = opt$stratum %||% "none", trait = opt$trait, model = opt$model, n = n_samples,
                      if (!is.na(event_key)) setNames(as.character(n_events_model), event_key),
-                     method = paste("Tractor-GENESIS conditional score test (dose terms given local ancestry)",
-                                    "+ total-dose 1-df score test; null:", null_method),
+                     method = if (opt$assoc_model == "standard") paste("standard GWAS: total-dose 1-df score test, no local-ancestry term; null:", null_method)
+                              else paste("Tractor-GENESIS conditional score test (dose terms given local ancestry)",
+                                         "+ total-dose 1-df score test; null:", null_method),
                      if (opt$model == "survival") c(time_origin = if (opt$time_origin == "eoi")
                          paste0("end_of_induction (", opt$time_col, " - ", opt$eoi_col, "; left out: ", landmark_note, ")") else "diagnosis"),
                      if (length(null_warnings)) c(null_warnings = paste(null_warnings, collapse = " | ")),
                      if (!is.null(opt$sample_subset)) c(sample_subset = opt$sample_subset),
                      if (!is.null(variant_keep)) c(variant_include = paste0(basename(opt$variant_include), " (", length(variant_keep), " listed)")),
                      sumstats_header,
-                     if (!is.null(factor_header)) c(factor_covariates = factor_header))
+                     if (!is.null(factor_header)) c(factor_covariates = factor_header),
+                     correction_header)     # last, so the lines above keep their places (30 Nov 2026)
 
 # Samples the null model was fitted on: must be the complete cases counted above, or the score
 # test would pair residuals with the wrong genotype rows
@@ -849,10 +933,10 @@ chunk_ids <- function(vi) if (!is.null(vi$ID)) as.character(vi$ID) else paste0(v
 run_chunk <- function(ch) {
     if (!is.null(variant_keep)) {     # --variant_include: test only the listed variants of this chunk
         keep <- which(chunk_ids(ch$variant_info) %in% variant_keep)
-        if (length(keep) == 0) return(list(dt = data.table(), status = character(), ids = character()))
+        if (length(keep) == 0) return(list(dt = data.table(), status = character(), ids = character(), counts = c(spa = 0, spa_failed = 0, refit = 0, firth = 0)))
         ch <- slice_chunk(ch, keep)
     }
-    r <- test_chunk(ch, null_ops, ancestries, ref_anc, opt$mac_min, opt$stratum)
+    r <- test_chunk(ch, null_ops, ancestries, ref_anc, opt$mac_min, opt$stratum, assoc_opts)
     r$ids <- chunk_ids(ch$variant_info)
     r
 }
@@ -896,9 +980,12 @@ if (!is.null(variant_keep)) {
     cat(sprintf("  Variant include: %d of the %d listed variant(s) are on this chromosome\n", n_found, length(variant_keep)))
     # none here: header-only tables, with the columns a tested variant would have
     if (nrow(results) == 0 && !is.null(first_variant))
-        results <- test_chunk(first_variant, null_ops, ancestries, ref_anc, opt$mac_min, opt$stratum)$dt[0]
+        results <- test_chunk(first_variant, null_ops, ancestries, ref_anc, opt$mac_min, opt$stratum, assoc_opts)$dt[0]
 }
 n_status <- c(ok = sum(st == "ok"), mac = sum(st == "mac"), error = sum(st == "error"))
+corr_counts <- Reduce(`+`, lapply(out, `[[`, "counts"), c(spa = 0, spa_failed = 0, refit = 0, firth = 0))
+cat(sprintf("  1-df tests with the saddlepoint: %d (%d fell back to the normal approximation); joint refits: %d (%d Firth)\n",
+            corr_counts[["spa"]], corr_counts[["spa_failed"]], corr_counts[["refit"]], corr_counts[["firth"]]))
 n_variants <- length(st)
 cat(sprintf("  Tested %d variants in %.1f s (%d ok, %d below the MAC gate, %d failed)\n", n_variants,
             as.numeric(difftime(Sys.time(), start_time, units = "secs")), n_status[["ok"]], n_status[["mac"]], n_status[["error"]]))
@@ -920,37 +1007,38 @@ setorder(results_genomic, CHR_NUM, POS)
 results_genomic[, CHR_NUM := NULL]
 
 results_pval <- copy(results)
-setorder(results_pval, P_JOINT, na.last = TRUE)
+p_main <- if (opt$assoc_model == "standard") "P_TOTAL" else "P_JOINT"     # the column the tables are sorted and filtered on
+setorderv(results_pval, p_main, na.last = TRUE)
 
 # Main results file (SORTED BY P_JOINT - most significant first)
 out_file <- paste0(opt$output_prefix, ".tractor_genesis.tsv.gz")
 fwrite_sumstats(results_pval, out_file, sumstats_header)
-cat("  Main results (sorted by P_JOINT):", out_file, "\n")
+cat("  Main results (sorted by ", p_main, "): ", out_file, "\n", sep = "")
 
 # Genomic order file (for downstream analysis)
 genomic_file <- paste0(opt$output_prefix, ".tractor_genesis.genomic_order.tsv.gz")
 fwrite_sumstats(results_genomic, genomic_file, sumstats_header)
 cat("  Genomic order (for LD/fine-mapping):", genomic_file, "\n")
 
-# Top hits file (top 1000 by P_JOINT)
+# Top hits file (top 1000 by P_JOINT; P_TOTAL with --assoc_model standard)
 n_top <- min(1000, nrow(results_pval))
 top_file <- paste0(opt$output_prefix, ".tractor_genesis.top_hits.tsv")
 fwrite_sumstats(results_pval[seq_len(n_top)], top_file, sumstats_header)
 cat("  Top", n_top, "hits:", top_file, "\n")
 
 # Significant hits (P_JOINT < 1e-5 OR any P_{anc} < 1e-5) - sorted by P_JOINT
-sig_cols <- c("P_JOINT", paste0("P_", ancestries))
+sig_cols <- if (opt$assoc_model == "standard") "P_TOTAL" else c("P_JOINT", paste0("P_", ancestries))
 is_sig <- if (nrow(results_pval) > 0) apply(results_pval[, ..sig_cols], 1, function(x) any(x < 1e-5, na.rm = TRUE)) else logical(0)
 if (sum(is_sig) > 0) {
     sig_results <- results_pval[is_sig]
-    setorder(sig_results, P_JOINT, na.last = TRUE)
+    setorderv(sig_results, p_main, na.last = TRUE)
     sig_file <- paste0(opt$output_prefix, ".tractor_genesis.significant.tsv")
     fwrite_sumstats(sig_results, sig_file, sumstats_header)
     cat("  Significant hits (P < 1e-5, sorted):", sig_file, "(", sum(is_sig), "variants)\n")
 }
 
 # Heterogeneous effects (P_HET < 0.05 AND P_JOINT < 1e-5) - sorted by P_HET
-is_het <- results_pval$P_HET < 0.05 & results_pval$P_JOINT < 1e-5
+is_het <- if (opt$assoc_model == "standard") rep(FALSE, nrow(results_pval)) else results_pval$P_HET < 0.05 & results_pval$P_JOINT < 1e-5
 is_het[is.na(is_het)] <- FALSE
 if (sum(is_het) > 0) {
     het_results <- results_pval[is_het]
@@ -962,7 +1050,7 @@ if (sum(is_het) > 0) {
 
 # Ancestry-divergent effects (significant in one ancestry but not others)
 cat("\n  Checking for ancestry-divergent effects...\n")
-for (anc in ancestries) {
+for (anc in if (opt$assoc_model == "standard") character() else ancestries) {
     p_col <- paste0("P_", anc)
     other_p_cols <- paste0("P_", setdiff(ancestries, anc))
 
@@ -994,16 +1082,16 @@ cat(sprintf("║ Samples analyzed: %-46d ║\n", n_samples))
 cat("║                                                                  ║\n")
 
 # Joint test summary
-n_joint_sig <- sum(results$P_JOINT < 5e-8, na.rm = TRUE)
-n_joint_sug <- sum(results$P_JOINT < 1e-5, na.rm = TRUE)
-cat(sprintf("║ Joint test (any ancestry effect):                                ║\n"))
+n_joint_sig <- sum(results[[p_main]] < 5e-8, na.rm = TRUE)
+n_joint_sug <- sum(results[[p_main]] < 1e-5, na.rm = TRUE)
+cat(sprintf("║ %-64s ║\n", if (p_main == "P_TOTAL") "Total-dose test (standard model):" else "Joint test (any ancestry effect):"))
 cat(sprintf("║   Genome-wide significant (P < 5e-8): %-26d ║\n", n_joint_sig))
 cat(sprintf("║   Suggestive (P < 1e-5): %-40d ║\n", n_joint_sug))
 cat("║                                                                  ║\n")
 
 # Per-ancestry summary
 cat("║ Ancestry-specific effects (P < 5e-8):                           ║\n")
-for (anc in ancestries) {
+for (anc in if (opt$assoc_model == "standard") character() else ancestries) {
     p_col <- paste0("P_", anc)
     n_sig <- sum(results[[p_col]] < 5e-8, na.rm = TRUE)
     cat(sprintf("║   %-5s: %-55d ║\n", anc, n_sig))
@@ -1011,7 +1099,7 @@ for (anc in ancestries) {
 cat("║                                                                  ║\n")
 
 # Heterogeneity summary
-n_het <- sum(results$P_HET < 0.05 & results$P_JOINT < 1e-5, na.rm = TRUE)
+n_het <- if (opt$assoc_model == "standard") 0L else sum(results$P_HET < 0.05 & results$P_JOINT < 1e-5, na.rm = TRUE)
 cat(sprintf("║ Heterogeneous effects (P_HET < 0.05, P_JOINT < 1e-5): %-10d ║\n", n_het))
 
 cat("╚══════════════════════════════════════════════════════════════════╝\n")
@@ -1039,7 +1127,14 @@ cat("─────────────────────────
 # Counts for the run record (bin/run_record.sh reads <output_prefix>.run_counts.tsv)
 run_counts$n_variants <- n_variants
 run_counts$n_pass_mac <- n_status[["ok"]] + n_status[["error"]]
-run_counts$n_tested   <- sum(!is.na(results$P_JOINT))
+run_counts$n_tested   <- sum(!is.na(results[[p_main]]))
+run_counts$assoc_model <- opt$assoc_model
+run_counts$spa_method  <- spa_method
+run_counts$n_spa       <- corr_counts[["spa"]]           # 1-df tests whose p came from the saddlepoint
+run_counts$n_spa_failed <- corr_counts[["spa_failed"]]   # ... that fell back to the normal approximation
+run_counts$n_joint_refit <- corr_counts[["refit"]]       # P_JOINT from the likelihood-ratio refit (of which Firth:)
+run_counts$n_joint_firth <- corr_counts[["firth"]]
+run_counts$n_testable_total <- sum(results$TESTABLE_TOTAL == 1, na.rm = TRUE)
 run_counts$n_failed   <- n_status[["error"]]
 cat("  Counts:", write_run_counts(opt$output_prefix, run_counts), "\n")
 
