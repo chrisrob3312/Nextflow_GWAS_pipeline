@@ -95,12 +95,20 @@ SUBSET_LINKED_COLUMNS = mrd,mrd_level
 # Study-cohort sensitivity (replaces env-MR-MEGA as the planned sensitivity, 17 Nov 2026): the MR-MEGA
 # lead SNPs refitted in the whole cohort (POOLED: cohort PCs) with study_group as a categorical
 # covariate (reference: the largest study group, @largest), a proxy for genotyping chip and treatment era; the other covariates
-# as in the main model. Write the SNP list first (docs/WORKFLOW.md, "Study-cohort sensitivity"):
+# as in the main model. Its reference, pooled_unadjusted, is the same whole-cohort refit without the
+# study_group covariate (cyto_risk stays, as in the main model). Write the SNP list first, then run the
+# reference and let it finish; the study_cohort launch's STEP 2 then writes, per trait,
+# results/study_cohort/gwas/<trait>/lead_snp_comparison.tsv: each lead SNP of the reference
+# (P_TOTAL < LEAD_SNP_P) beside its study-adjusted estimate; it holds when the direction is the same
+# and P_TOTAL < 0.05 (decided 18 Nov 2026; docs/WORKFLOW.md, "Study-cohort sensitivity"):
 #     bin/mrmega_lead_snps.sh --output results/mrmega/lead_snps.txt results/mrmega/efs/efs.mrmega.result results/mrmega/os/os.mrmega.result
-#     ARM=study_cohort slurm/submit_full_pipeline.sh
-arm.study_cohort = STRATA_LIST=POOLED VARIANT_INCLUDE=results/mrmega/lead_snps.txt FACTOR_COVARIATES=cyto_risk:favorable,study_group:@largest
+#     ARM=pooled_unadjusted slurm/submit_full_pipeline.sh     # results/pooled_unadjusted/gwas/<trait>/POOLED.sumstats.gz
+#     ARM=study_cohort slurm/submit_full_pipeline.sh          # refused until the reference's POOLED tables exist
+arm.pooled_unadjusted = STRATA_LIST=POOLED VARIANT_INCLUDE=results/mrmega/lead_snps.txt
+arm.study_cohort = STRATA_LIST=POOLED VARIANT_INCLUDE=results/mrmega/lead_snps.txt FACTOR_COVARIATES=cyto_risk:favorable,study_group:@largest LEAD_SNP_PRIMARY=pooled_unadjusted
 # LEAD_SNP_P: MR-MEGA association P below which bin/mrmega_lead_snps.sh lists a variant (one lead per
-#   500 kb). This study: the suggestive threshold 1e-5 rather than genome-wide 5e-8, so the study-cohort
+#   500 kb), and the P_TOTAL below which the comparison table takes a lead SNP from the reference.
+#   This study: the suggestive threshold 1e-5 rather than genome-wide 5e-8, so the study-cohort
 #   check also covers the nominally significant loci (18 Nov 2026).  [a number > 0]
 LEAD_SNP_P = 1e-5
 
@@ -131,8 +139,8 @@ PRS_ANCESTRY_PROPS = EUR:0.35,AFR:0.15,AMR:0.50
 
 ## Every other switch: its built-in default, commented out (uncomment a line to change it) -----
 # TRAITS_LIST, SURVIVAL_TRAITS and QUANTITATIVE_TRAITS come from the trait.<name> lines above; set
-# TRAITS_LIST to run fewer of them. SAMPLE_SUBSET, VARIANT_INCLUDE and ARM are normally set by an arm
-# or for one launch in the environment.
+# TRAITS_LIST to run fewer of them. SAMPLE_SUBSET, VARIANT_INCLUDE, LEAD_SNP_PRIMARY and ARM are normally set
+# by an arm or for one launch in the environment.
 # STRATA_LIST: strata analysed; default: every stratum in HANDOFF_DIR/ancestry/strata.tsv (set_by bundle), MIX left out with MIX_RETAIN=false  [comma-separated names]
 # STRATA_LIST =
 # TRAITS_LIST: traits analysed (phenotype columns); default: every trait.<name> line of the settings file, in file order  [comma-separated names, may be empty]
@@ -143,6 +151,8 @@ PRS_ANCESTRY_PROPS = EUR:0.35,AFR:0.15,AMR:0.50
 # ARM =
 # VARIANT_INCLUDE: file of variant IDs (chr:pos:ref:alt), one per line: the GWAS tests only these (the study-cohort sensitivity arm; bin/mrmega_lead_snps.sh writes one)  [a path or value]
 # VARIANT_INCLUDE =
+# LEAD_SNP_PRIMARY: RUN_LABEL of the run whose whole-cohort fit gives the lead SNPs (P_TOTAL < LEAD_SNP_P) that STEP 2 sets beside this run's estimates (bin/lead_snp_comparison.sh -> gwas/<trait>/lead_snp_comparison.tsv); STRATA_LIST=POOLED only; empty = no comparison  [a path or value]
+# LEAD_SNP_PRIMARY =
 # RUN_TRACTOR_PREP: steps 0b-0d: FLARE -> Tractor files (slurm/submit_la_extract.sh), each stratum's ancestries and files (slurm/submit_tractor_layout.sh) before the GWAS  [true | false]
 # RUN_TRACTOR_PREP = false
 # LA_MIN_SHARE: share of a stratum's haplotypes an ancestry needs to be modelled in it (data/tractor/<S>/ancestries.txt, written when absent)  [a number > 0]

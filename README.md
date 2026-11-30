@@ -192,9 +192,9 @@ pipeline"); the run record is described in [docs/WORKFLOW.md](docs/WORKFLOW.md),
    `data/tractor/ancestries.txt` ([docs/HANDOFF_CONTRACT.md](docs/HANDOFF_CONTRACT.md)). Tractor
    files are read by ancestry label, or through `data/tractor/flare_index_map.tsv` when numbered;
    never by their position in the list. The strata are the bundle's (`ancestry/strata.tsv`; set
-   `STRATA_LIST` to run fewer). With `data/ancestry/strata.tsv` present, the adapter
-   checks every sample against its stratum; a stratum under `MIN_STRATUM_N` analysable samples is
-   skipped, and the run record says so.
+   `STRATA_LIST` to run fewer). The adapter checks every sample against its stratum in that
+   file (`STRATA_FILE`, default `HANDOFF_DIR/ancestry/strata.tsv`); a stratum under
+   `MIN_STRATUM_N` analysable samples is skipped, and the run record says so.
 5. **Run record.** Each launch writes `results/run_record/<run_id>/`: `params.tsv` (every
    number-changing switch) at launch, a row per task as it runs, and `trace.tsv` (with MaxRSS and
    Elapsed from `sacct`, and the adapter's sample and variant counts) and `summary.md` once the final

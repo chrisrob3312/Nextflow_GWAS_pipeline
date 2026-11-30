@@ -67,13 +67,14 @@ if [[ "${1:-}" == */tractor_genesis_adapter.R ]]; then
     printf 'key\tvalue\nstatus\t%s\nstratum\tEUR\nstratum_check\tpassed\nmin_stratum_n\t50\nn_null\t%s\nn_variants\t1000\nn_pass_mac\t950\nn_tested\t%s\nn_failed\t2\n' \
         "$st" "${FAKE_N_NULL:-120}" "$nt" > "${out}.run_counts.tsv"
     # and, when it ran, a genomic-order table with its "## covariates=" line (FAKE_META_CHR<n> replaces
-    # that line for chromosome n)
+    # that line for chromosome n; FAKE_TOTAL=1 adds the total-dose columns BETA_TOTAL / SE_TOTAL / P_TOTAL)
     nout=0; sp=""; for a in "$@"; do [[ "$sp" == --stratum && ",${FAKE_NO_OUTPUT:-}," == *",$a,"* ]] && nout=1; sp="$a"; done
     if [[ "$st" == ok && $nout == 0 ]]; then
         cov=""; chr=""; prev=""; for a in "$@"; do [[ "$prev" == --covariates ]] && cov="$a"; [[ "$prev" == --chromosome ]] && chr="$a"; prev="$a"; done
         mv="FAKE_META_CHR${chr}"
-        printf '%s\nCHR\tPOS\tID\tREF\tALT\tN\tP_JOINT\tMAC_EUR\tBETA_EUR\tSE_EUR\tP_EUR\n%s\t100\t%s:100\tA\tG\t120\t0.5\t30\t0.1\t0.05\t0.04\n' \
-            "${!mv:-## covariates=${cov}}" "$chr" "$chr" | gzip > "${out}.tractor_genesis.genomic_order.tsv.gz"
+        th=""; tv=""; [[ "${FAKE_TOTAL:-0}" == 1 ]] && { th=$'\tBETA_TOTAL\tSE_TOTAL\tP_TOTAL'; tv=$'\t0.1\t0.05\t0.04'; }
+        printf '%s\nCHR\tPOS\tID\tREF\tALT\tN\tP_JOINT\tMAC_EUR\tBETA_EUR\tSE_EUR\tP_EUR%s\n%s\t100\t%s:100\tA\tG\t120\t0.5\t30\t0.1\t0.05\t0.04%s\n' \
+            "${!mv:-## covariates=${cov}}" "$th" "$chr" "$chr" "$tv" | gzip > "${out}.tractor_genesis.genomic_order.tsv.gz"
     fi
     # and its QC verdicts (bin/qc_assert.R): PASS, INFO for the model when skipped, FAIL for the id
     # named in FAKE_ADAPTER_QC_FAIL
@@ -324,7 +325,7 @@ out="$(cd /tmp && env "${SITE[@]}" ARM=all "$L" --dry-run 2>&1)"; rc=$?
 [[ $rc -eq 0 && "$(grep -c '^=== ARM=' <<< "$out")" -eq 3 ]] && has "$out" "=== ARM=mrd_neg ===" && has "$out" "results/mrd_neg (RUN_LABEL=mrd_neg)" \
     && ok "ARM=all: the whole cohort, mrd_pos and mrd_neg (ARM_ALL), one launch each" || bad "arm all: rc=$rc $(grep '^===\|REFUSED' <<< "$out")"
 out="$(cd /tmp && env "${SITE[@]}" ARM=nope "$L" --dry-run 2>&1)"; rc=$?
-[[ $rc -ne 0 ]] && has "$out" "ARM=nope: no arm.nope line in" && has "$out" "(arms: mrd_pos mrd_neg study_cohort)" && ok "ARM naming no arm.<label>: refused, listing the arms" || bad "arm nope: rc=$rc"
+[[ $rc -ne 0 ]] && has "$out" "ARM=nope: no arm.nope line in" && has "$out" "(arms: mrd_pos mrd_neg pooled_unadjusted study_cohort)" && ok "ARM naming no arm.<label>: refused, listing the arms" || bad "arm nope: rc=$rc"
 out="$(cd /tmp && env "${SITE[@]}" QUANTITATIVE_TRAITS=mrd_level,efs "$L" --dry-run 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "efs is in both SURVIVAL_TRAITS and QUANTITATIVE_TRAITS" && ok "a trait in both model lists: refused" || bad "both lists: rc=$rc"
 out="$(cd /tmp && env "${SITE[@]}" COX_STRATA=mrd_level "$L" --dry-run 2>&1)"; rc=$?
@@ -397,6 +398,89 @@ out="$("${C}/bin/mrmega_lead_snps.sh" --output "${W}/lead.txt" "${W}/m.result" 2
     && ok "mrmega_lead_snps.sh: below LEAD_SNP_P (1e-5, the settings file), one lead per 500 kb (1:100 sits within 500 kb of the stronger 1:200000)" || bad "lead snps: rc=$rc $out $(cat "${W}/lead.txt")"
 "${C}/bin/mrmega_lead_snps.sh" --p 1e-12 --output "${W}/lead0.txt" "${W}/m.result" >/dev/null 2>&1; rc=$?
 [[ $rc -eq 1 && ! -e "${W}/lead0.txt" ]] && ok "mrmega_lead_snps.sh: nothing below P: exit 1, no file (no arm on an empty list)" || bad "lead none: rc=$rc"
+
+# ============================================================================
+section "Study-cohort sensitivity: each lead SNP of the unadjusted refit beside the study-adjusted one (bin/lead_snp_comparison.sh)"
+LC="${C}/bin/lead_snp_comparison.sh"; TD="${W}/leadcmp"; rm -rf "${TD:?}"; mkdir -p "$TD"
+# toy primary (no study covariate) and comparison (study_group added); the columns in another order in each
+{ printf '## trait=os\n## covariates=sex,cyto_risk_unfavorable,PC1\n'
+  printf 'STRATUM\tCHR\tPOS\tID\tREF\tALT\tBETA_TOTAL\tSE_TOTAL\tP_TOTAL\n'
+  printf 'POOLED\t1\t100\t1:100:A:G\tA\tG\t0.50\t0.08\t1e-8\n'        # holds
+  printf 'POOLED\t2\t200\t2:200:C:T\tC\tT\t0.30\t0.06\t1e-7\n'        # opposite direction
+  printf 'POOLED\t3\t300\t3:300:G:A\tG\tA\t-0.20\t0.04\t2e-6\n'       # P = 0.05 exactly in the comparison
+  printf 'POOLED\t4\t400\t4:400:T:C\tT\tC\t0.20\t0.04\t3e-6\n'        # not in the comparison
+  printf 'POOLED\t5\t500\t5:500:A:C\tA\tC\t0.25\t0.05\t4e-6\n'        # NA in the comparison
+  printf 'POOLED\t6\t600\t6:600:A:T\tA\tT\t0.10\t0.02\t1e-5\n'        # P = LEAD_SNP_P: not a lead
+  printf 'POOLED\t7\t700\t7:700:C:G\tC\tG\t0.01\t0.05\t0.2\n'; } | gzip > "${TD}/primary.gz"
+{ printf '## trait=os\n## covariates=sex,cyto_risk_unfavorable,PC1,study_group_REDIAL\n'
+  printf 'P_TOTAL\tSE_TOTAL\tID\tBETA_TOTAL\n'
+  printf '0.001\t0.09\t1:100:A:G\t0.40\n0.01\t0.07\t2:200:C:T\t-0.20\n0.05\t0.05\t3:300:G:A\t-0.10\nNA\tNA\t5:500:A:C\tNA\n0.3\t0.02\t6:600:A:T\t0.05\n'; } | gzip > "${TD}/comparison.gz"
+out="$("$LC" --primary "${TD}/primary.gz" --comparison "${TD}/comparison.gz" --output "${TD}/cmp.tsv" 2>&1)"; rc=$?
+row() { awk -F'\t' -v id="$1" '!/^##/ && $1 == id {print $10 "|" $11 "|" $12}' "$2"; }
+[[ $rc -eq 0 ]] && grep -qx '## lead_rule=P_TOTAL < 1e-5 in the primary model (LEAD_SNP_P)' "${TD}/cmp.tsv" \
+    && [[ "$(grep -v '^##' "${TD}/cmp.tsv" | head -1)" == $'ID\tCHR\tPOS\tbeta_primary\tse_primary\tp_primary\tbeta_comparison\tse_comparison\tp_comparison\tsame_direction\tholds\tnote' ]] \
+    && [[ "$(grep -v '^##' "${TD}/cmp.tsv" | awk -F'\t' 'NR > 1 {print $1}' | paste -sd, -)" == "1:100:A:G,2:200:C:T,3:300:G:A,4:400:T:C,5:500:A:C" ]] \
+    && ok "leads at P_TOTAL < LEAD_SNP_P (1e-5, the settings file; 1e-5 itself is not one), smallest primary P first; columns found by name, in another order in each file" || bad "comparison: rc=$rc $out $(cat "${TD}/cmp.tsv")"
+[[ "$(row 1:100:A:G "${TD}/cmp.tsv")" == "yes|yes|holds" ]] && ok "same direction and P 0.001 in the comparison: holds" || bad "holds: $(row 1:100:A:G "${TD}/cmp.tsv")"
+[[ "$(row 2:200:C:T "${TD}/cmp.tsv")" == "no|no|opposite_direction" ]] && ok "opposite direction (P 0.01): does not hold" || bad "opposite: $(row 2:200:C:T "${TD}/cmp.tsv")"
+[[ "$(row 3:300:G:A "${TD}/cmp.tsv")" == "yes|no|p_not_below_0.05" ]] && ok "same direction, P = 0.05 exactly: does not hold (the rule is P < 0.05)" || bad "P = 0.05: $(row 3:300:G:A "${TD}/cmp.tsv")"
+[[ "$(row 4:400:T:C "${TD}/cmp.tsv")" == "NA|no|missing_from_comparison" ]] && grep -qx '## n_missing_from_comparison=1' "${TD}/cmp.tsv" \
+    && has "$out" "WARNING: 1 lead SNP(s) not in the comparison model, counted as not holding: 4:400:T:C" \
+    && ok "a lead SNP missing from the comparison model: said so (note, count, warning), never counted as holding" || bad "missing: $(row 4:400:T:C "${TD}/cmp.tsv") $out"
+[[ "$(row 5:500:A:C "${TD}/cmp.tsv")" == "NA|no|untested_in_comparison" ]] && ok "NA in the comparison model: untested, does not hold" || bad "untested: $(row 5:500:A:C "${TD}/cmp.tsv")"
+grep -qx '## holds_rule=same direction (BETA_TOTAL of the same sign, neither 0) AND P_TOTAL < 0.05 in the comparison model (P = 0.05 does not hold); a lead SNP missing from, or untested in, the comparison model does not hold' "${TD}/cmp.tsv" \
+    && [[ "$(grep '^## n_\(lead\|holds\|does_not_hold\)=' "${TD}/cmp.tsv" | paste -sd'|' -)" == "## n_lead=5|## n_holds=1|## n_does_not_hold=2" ]] \
+    && grep -qx '## covariates_comparison_only=study_group_REDIAL' "${TD}/cmp.tsv" && grep -qx '## covariates_primary_only=none' "${TD}/cmp.tsv" \
+    && ok "the header states the rule, the counts and the covariates only the comparison model has (study_group_REDIAL)" || bad "header: $(grep '^##' "${TD}/cmp.tsv")"
+out="$("$LC" --p 1e-12 --primary "${TD}/primary.gz" --comparison "${TD}/comparison.gz" --output "${TD}/none.tsv" 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] && grep -qx '## note=no lead SNP: no variant has P_TOTAL < 1e-12 in the primary model (7 variants with a P_TOTAL); nothing to compare' "${TD}/none.tsv" \
+    && grep -qx '## n_lead=0' "${TD}/none.tsv" && [[ "$(grep -vc '^##' "${TD}/none.tsv")" -eq 1 && "$(grep -v '^##' "${TD}/none.tsv")" == ID$'\t'* ]] \
+    && ok "no lead SNP: the header, a note saying so and the column header; exit 0" || bad "no leads: rc=$rc $out $(cat "${TD}/none.tsv")"
+zcat "${TD}/comparison.gz" | sed 's/^P_TOTAL/P_X/' > "${TD}/nop.tsv"
+out="$("$LC" --primary "${TD}/primary.gz" --comparison "${TD}/nop.tsv" --output "${TD}/x.tsv" 2>&1)"; rc=$?
+[[ $rc -eq 1 && ! -e "${TD}/x.tsv" ]] && has "$out" "${TD}/nop.tsv lacks column(s) P_TOTAL" && ok "a comparison table without P_TOTAL: exit 1, naming the column, no table" || bad "no P_TOTAL: rc=$rc $out"
+zcat "${TD}/comparison.gz" | sed 's/^## trait=os/## trait=efs/' > "${TD}/efs.tsv"
+out="$("$LC" --primary "${TD}/primary.gz" --comparison "${TD}/efs.tsv" --output "${TD}/x.tsv" 2>&1)"; rc=$?
+[[ $rc -eq 1 ]] && has "$out" "the primary model is trait os" && ok "two traits ('## trait=os' / efs): refused" || bad "trait mismatch: rc=$rc $out"
+# the launcher: the reference arm, and the study-cohort arm that reads it
+rm -rf "${C:?}/results" "${C:?}/logs"; mkdir -p "${C}/results/mrmega"; printf '# toy\n1:100\n2:100\n23:100\n' > "${C}/results/mrmega/lead_snps.txt"
+out="$(cd /tmp && env "${SITE[@]}" ARM=pooled_unadjusted "$L" --dry-run 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] && grep -qP '^  STRATA_LIST\tPOOLED\tarm:pooled_unadjusted$' <<< "$out" && grep -qP '^  FACTOR_COVARIATES\tcyto_risk:favorable\tsettings$' <<< "$out" \
+    && grep -qP '^  LEAD_SNP_PRIMARY\t\tdefault$' <<< "$out" && ! has "$out" "WARNING" \
+    && ok "ARM=pooled_unadjusted: the whole-cohort lead-SNP refit, cyto_risk the only factor (no study_group), no comparison of its own" || bad "reference arm: rc=$rc $(grep -P 'STRATA_LIST|FACTOR_COV|LEAD_SNP|WARNING' <<< "$out")"
+out="$(cd /tmp && env "${SITE[@]}" ARM=study_cohort TRAITS_LIST=os "$L" --dry-run 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] && grep -qP '^  LEAD_SNP_PRIMARY\tpooled_unadjusted\tarm:study_cohort$' <<< "$out" \
+    && has "$out" "WARNING: LEAD_SNP_PRIMARY=pooled_unadjusted: ${C}/results/pooled_unadjusted/gwas/os/POOLED.sumstats.gz is missing (launch ARM=pooled_unadjusted first and let its combine jobs finish)" \
+    && ok "ARM=study_cohort before the reference has run: the dry run names the missing reference table" || bad "study arm dry: rc=$rc $(grep -P 'LEAD_SNP|WARNING' <<< "$out")"
+out="$(cd /tmp && env "${SITE[@]}" ARM=study_cohort TRAITS_LIST=os "$L" 2>&1)"; rc=$?
+[[ $rc -eq 2 ]] && has "$out" "REFUSED: LEAD_SNP_PRIMARY=pooled_unadjusted: ${C}/results/pooled_unadjusted/gwas/os/POOLED.sumstats.gz is missing" && [[ ! -d "${C}/results/study_cohort" ]] \
+    && ok "... and a launch refuses before queuing anything" || bad "study arm launch: rc=$rc $(tail -2 <<< "$out")"
+out="$(cd /tmp && env "${SITE[@]}" LEAD_SNP_PRIMARY=pooled_unadjusted RUN_LABEL=x "$L" --dry-run 2>&1)"; rc=$?
+[[ $rc -eq 2 ]] && has "$out" "REFUSED: LEAD_SNP_PRIMARY=pooled_unadjusted compares whole-cohort fits; set STRATA_LIST=POOLED" && ok "LEAD_SNP_PRIMARY on a per-stratum launch: refused" || bad "strata: rc=$rc $(tail -2 <<< "$out")"
+out="$(cd /tmp && env "${SITE[@]}" ARM=study_cohort LEAD_SNP_PRIMARY=study_cohort "$L" --dry-run 2>&1)"; rc=$?
+[[ $rc -eq 2 ]] && has "$out" "REFUSED: LEAD_SNP_PRIMARY=study_cohort is this launch's own RUN_LABEL" && ok "LEAD_SNP_PRIMARY naming the launch itself: refused" || bad "self: rc=$rc $(tail -2 <<< "$out")"
+# STEP 2 for real (fake Slurm, stub adapter with the total-dose columns: BETA_TOTAL 0.1, P_TOTAL 0.04 on every chromosome)
+if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1 \
+   && ! grep -q "placeholder rds" "${C}/data/handoff/structure/cohort.pcrelate.grm.rds"; then
+    mkdir -p "${C}/results/pooled_unadjusted/gwas/os"
+    { printf '## covariates=sex,age_at_diagnosis\n'; printf 'STRATUM\tCHR\tPOS\tID\tREF\tALT\tBETA_TOTAL\tSE_TOTAL\tP_TOTAL\n'
+      printf 'POOLED\t1\t100\t1:100\tA\tG\t0.3\t0.05\t1e-8\nPOOLED\t2\t100\t2:100\tA\tG\t-0.3\t0.05\t1e-7\nPOOLED\t23\t100\t23:100\tA\tG\t0.3\t0.05\t1e-9\nPOOLED\t3\t100\t3:100\tA\tG\t0.3\t0.05\t0.5\n'; } \
+        | gzip > "${C}/results/pooled_unadjusted/gwas/os/POOLED.sumstats.gz"
+    rm -rf "${FAKE_SLURM_DIR:?}"/*
+    out="$(cd /tmp && env "${SITE[@]}" ARM=study_cohort TRAITS_LIST=os FAKE_SBATCH_RUN=1 FAKE_TOTAL=1 RR_SACCT_WAIT=0 "$L" 2>&1)"; rc=$?
+    RD="$(ls -d "${C}"/results/study_cohort/run_record/*/ 2>/dev/null | head -1)"; RD="${RD%/}"
+    CX="$(awk -F'\t' 'NR > 1 && $1 == "combine" {print $14}' "${RD}/trace.tsv" 2>/dev/null)"
+    T2="${C}/results/study_cohort/gwas/os/lead_snp_comparison.tsv"
+    [[ $rc -eq 0 && "$CX" == 0 ]] && [[ "$(row 1:100 "$T2")|$(row 2:100 "$T2")|$(row 23:100 "$T2")" == "yes|yes|holds|no|no|opposite_direction|NA|no|missing_from_comparison" ]] \
+        && grep -qx "## primary=${C}/results/pooled_unadjusted/gwas/os/POOLED.sumstats.gz" "$T2" && grep -qx "## comparison=${C}/results/study_cohort/gwas/os/POOLED.sumstats.gz" "$T2" \
+        && grep -qx '## n_lead=3' "$T2" && grep -q 'lead_snp_primary=pooled_unadjusted .*results/pooled_unadjusted/gwas/os/POOLED.sumstats.gz=' \
+               <<< "$(awk -F'\t' 'NR > 1 && $1 == "combine" {print $10, $11}' "${RD}/trace.tsv")" \
+        && ok "ARM=study_cohort once the reference exists: STEP 2 writes results/study_cohort/gwas/os/lead_snp_comparison.tsv (holds, opposite, missing), the reference an input of the combine row" \
+        || bad "STEP 2 comparison: rc=$rc CX=$CX $(cat "$T2" 2>&1 | tail -4) $(tail -3 "${C}"/logs/combine_os_*.out 2>/dev/null)"
+else
+    echo "  (real R with data.table and optparse, or real .rds files in the stub bundle, not available: the STEP 2 end-to-end check skipped)"
+fi
+rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"
 
 # ============================================================================
 section "CP-28: submit_gwas_array.sh reads data/tractor/<stratum>/ancestries.txt"

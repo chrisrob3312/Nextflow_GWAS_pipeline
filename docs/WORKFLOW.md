@@ -257,7 +257,7 @@ Each pair reports Wald and LRT p-values with Bonferroni over pairs and BH FDR.
 | Covariates | `covariate_cols`, `gxg_covariates` | `COVARIATES` (default: the bundle's `phenotypes/covariates.txt`, this study `sex, age_at_diagnosis, wbc_dx_log10, cyto_risk`, then `PC1..PC<N_PCS_MODEL>`) | the launcher refuses a name that is not a column, the adapter a non-numeric one that `FACTOR_COVARIATES` does not declare; the list used is written as `## covariates=` above every results table |
 | Categorical covariates | (none) | `FACTOR_COVARIATES` (this study `cyto_risk:favorable`) | `column:reference_level` or `column:@largest` (the level with the most analysed samples); 0/1 indicators for the other levels among the analysed samples, added to the model if `COVARIATES` lacks the column; the expansion is written as `## factor_covariates=` and filed as `adapter_factor_covariates` (INFO, with the count per level) |
 | PCs in the model | (in `covariate_cols`) | `N_PCS_MODEL` (5) | how many to use: see "How many PCs" below |
-| Lead-SNP refit | (none) | `VARIANT_INCLUDE` (a file of variant IDs), `LEAD_SNP_P` (built-in 5e-8; this study 1e-5), `STRATA_LIST=POOLED` | the study-cohort sensitivity arm, below |
+| Lead-SNP refit | (none) | `VARIANT_INCLUDE` (a file of variant IDs), `LEAD_SNP_P` (built-in 5e-8; this study 1e-5), `STRATA_LIST=POOLED`, `LEAD_SNP_PRIMARY` (the run the lead SNPs are compared with) | the study-cohort sensitivity arm and its reference, below |
 | Ancestry column | `gxg_ancestry_col` | `ANCESTRY_COL` | GRAF-ANC codes or labels |
 | Strata rules | `min_stratum_n`, `bin/ancestry_config.R` | `STRATA_LIST` (default: every stratum of the bundle's `ancestry/strata.tsv`; a name it lacks is refused), `MIN_STRATUM_N`, `bin/ancestry_config.R` | `MIN_STRATUM_N` default 50 (decided 10 Nov 2026); a smaller stratum is skipped, and STEP 2 names it in the pooled file's `## strata_skipped=` |
 | Known loci | `gxg_known_loci`, `gxg_use_default_loci` | `KNOWN_LOCI`, `GXG_USE_DEFAULT_LOCI` | default table is a starting point; verify positions |
@@ -288,19 +288,47 @@ carry that many PCs (the launcher checks).
 **Study-cohort sensitivity (decided 17 Nov 2026; replaces env-MR-MEGA as the planned sensitivity).** The
 lead SNPs of the MR-MEGA meta-analysis are refitted in the whole cohort in one model (`STRATA_LIST=POOLED`:
 the cohort PCs and `data/tractor/cohort/` Tractor files), with `study_group` as a categorical covariate
-(reference `REDIAL`) standing in for genotyping chip and treatment era, and the other covariates as in the
+(reference: the largest study group, `@largest`; 18 Nov 2026) standing in for genotyping chip and treatment era, and the other covariates as in the
 main model:
 
 ```bash
 RUN_MRMEGA=true slurm/submit_full_pipeline.sh            # main run: per-stratum GWAS, then MR-MEGA per trait
 bin/mrmega_lead_snps.sh --output results/mrmega/lead_snps.txt \
     results/mrmega/efs/efs.mrmega.result results/mrmega/os/os.mrmega.result   # P < LEAD_SNP_P, one per 500 kb
-ARM=study_cohort slurm/submit_full_pipeline.sh           # -> results/study_cohort/gwas/<trait>/POOLED.sumstats.gz
+ARM=pooled_unadjusted slurm/submit_full_pipeline.sh      # the reference -> results/pooled_unadjusted/gwas/<trait>/POOLED.sumstats.gz
+ARM=study_cohort slurm/submit_full_pipeline.sh           # once the reference has finished -> results/study_cohort/gwas/<trait>/
+                                                         #   POOLED.sumstats.gz and lead_snp_comparison.tsv
 ```
 
-`arm.study_cohort` sets `STRATA_LIST=POOLED`, `VARIANT_INCLUDE=results/mrmega/lead_snps.txt` and
-`FACTOR_COVARIATES=cyto_risk:favorable,study_group:@largest` (reference: the largest study group). Each lead SNP's effect with and
-without the study adjustment is then compared by hand (no script compares them yet; section 11).
+`arm.study_cohort` sets `STRATA_LIST=POOLED`, `VARIANT_INCLUDE=results/mrmega/lead_snps.txt`,
+`FACTOR_COVARIATES=cyto_risk:favorable,study_group:@largest` (reference: the largest study group) and
+`LEAD_SNP_PRIMARY=pooled_unadjusted`. `arm.pooled_unadjusted` is the same whole-cohort refit without the
+study covariate: `STRATA_LIST=POOLED` and the same `VARIANT_INCLUDE`, with the settings file's
+`FACTOR_COVARIATES=cyto_risk:favorable`, so the two models differ only in `study_group` (cytogenetic risk
+is in both, as in the main model).
+
+**The comparison table (decided 18 Nov 2026).** With `LEAD_SNP_PRIMARY` set, STEP 2 of the study-cohort
+launch runs `bin/lead_snp_comparison.sh` per trait and writes
+`results/study_cohort/gwas/<trait>/lead_snp_comparison.tsv`. A **lead SNP** is a variant with
+`P_TOTAL < LEAD_SNP_P` (1e-5) in the primary model, the reference's
+`results/pooled_unadjusted/gwas/<trait>/POOLED.sumstats.gz`; it is looked up by `ID` (`chr:pos:ref:alt`,
+so the effect allele is the same) in the comparison model, this launch's `POOLED.sumstats.gz`, and it
+**holds** when its `BETA_TOTAL` has the same sign there (neither 0) **and** `P_TOTAL < 0.05` there
+(P = 0.05 does not hold). The effect compared is the total-dose 1-df test (`BETA_TOTAL`, `SE_TOTAL`,
+`P_TOTAL`; `docs/SUMSTATS_SCHEMA.md`), read by column name. Columns: `ID CHR POS beta_primary
+se_primary p_primary beta_comparison se_comparison p_comparison same_direction holds note`, smallest
+`p_primary` first; `same_direction` is `yes`, `no` or `NA`, `holds` `yes` or `no`, and `note` one of
+`holds`, `p_not_below_0.05`, `opposite_direction`, `no_direction` (a `BETA_TOTAL` of 0, or NA in the
+primary), `untested_in_comparison` (NA there) and `missing_from_comparison`. A lead SNP missing from, or
+untested in, the comparison model **never holds**; each is counted apart, and the job log names the missing ones. The
+`##` lines state both rules, both inputs with their `n`, `covariates`, `factor_covariates` and
+`variant_include`, the covariates only one model has (`covariates_comparison_only`: the `study_group`
+indicators), and the counts (`n_lead`, `n_holds`, `n_does_not_hold`, `n_missing_from_comparison`,
+`n_untested_in_comparison`). With no lead SNP the file has the `##` lines, a `## note=` saying so and the
+column header, and the job goes on (exit 0). The launcher refuses `ARM=study_cohort` (a dry run warns)
+until the reference's `POOLED.sumstats.gz` exists for every trait, `LEAD_SNP_PRIMARY` on a launch that is
+not `STRATA_LIST=POOLED`, and `LEAD_SNP_PRIMARY` naming the launch's own `RUN_LABEL`. By hand, on any two
+tables: `bin/lead_snp_comparison.sh --primary A --comparison B --output OUT [--p P]`.
 
 ## 6. SLURM orchestration (`slurm/submit_full_pipeline.sh`)
 
@@ -391,7 +419,9 @@ chromosomes' results or was skipped below `MIN_STRATUM_N` on every chromosome (e
 `run_counts.tsv` says which); anything else stops the job naming the stratum. It then combines
 the chromosomes and pools the analysed strata into `POOLED.ivw_descriptive.sumstats.gz` (a
 descriptive IVW / random-effects summary), whose `##` lines name the strata pooled, the strata
-skipped and the backgrounds. With fewer than two analysed strata no pooled file is written. PRS adds the local-ancestry partial scores, and
+skipped and the backgrounds. With fewer than two analysed strata no pooled file is written. On a
+launch with `LEAD_SNP_PRIMARY` (the study-cohort arm) it also writes `lead_snp_comparison.tsv`
+(section 5). PRS adds the local-ancestry partial scores, and
 GxG reports every interaction pooled, per stratum, and for ancestry
 modification.
 
@@ -535,11 +565,22 @@ Recorded here so that what is missing is not mistaken for what is done. Each ite
   `bin/run_gxg_interaction.R` / `bin/ancestry_config.R`, not in the settings file.
 - **The Nextflow path** has no categorical covariates (`FACTOR_COVARIATES`) and no settings file: it reads
   `nextflow.config` / `-params-file`. `config/gwas_settings.txt` is the SLURM path's.
-- **Study-cohort sensitivity, the comparison.** `ARM=study_cohort` refits the lead SNPs; nothing yet sets
-  each SNP's adjusted estimate beside its unadjusted one (the main run has per-stratum estimates and the
-  MR-MEGA P, not a whole-cohort estimate). A whole-cohort run without the study covariate
-  (`STRATA_LIST=POOLED VARIANT_INCLUDE=... RUN_LABEL=pooled_unadjusted`) gives the reference; a script
-  joining the two belongs in STEP 2.
+- **Study-cohort sensitivity, the comparison: done** (`bin/lead_snp_comparison.sh`, STEP 2 of
+  `ARM=study_cohort`; section 5). What it does not do: it compares the total-dose effect (`BETA_TOTAL`)
+  only, not each ancestry background's (`BETA_<anc>`); it runs on the SLURM path only (the Nextflow path
+  has no arms); and the reference (`ARM=pooled_unadjusted`) must have finished before the study-cohort
+  launch, which refuses otherwise rather than wait for it.
+- **The strata comparator (CP-04): not built.** The strata themselves are the bundle's: the launcher
+  takes `STRATA_LIST` from `ancestry/strata.tsv`, step 0 writes `results/strata/<S>.samples.txt` from it,
+  and the GWAS tasks, STEP 2, MR-MEGA and the Tractor layout read those (section 6). What is missing is the
+  other half: nothing re-derives strata from GrafAnc (`ancestry/ancestry_calls.tsv`) to compare with the
+  bundle's, and no arm runs on such strata (`BUNDLE_RULES`, the comparator's rule table, is refused:
+  section 9). Two optional steps still group samples by a phenotype ancestry column instead of
+  `strata.tsv`: GxG's per-stratum tasks (`bin/run_gxg_interaction.R`, `GRAF_ANC` through
+  `PRIMARY_ANCESTRIES`) and the per-stratum PRS validation (`bin/calculate_prs_admixed.R`, the first of
+  `ancestry`, `population`, `GRAF_ANC`, `global_ancestry` it finds). The Nextflow path makes its own strata
+  from GRAF-ANC calls (`subworkflows/ancestry`) and does not read `strata.tsv`. Where the comparator goes
+  waits on what it compares (which rule, which verdict) and whether it is also an arm.
 - **`STRATA_LIST=POOLED` and the later steps**: POOLED must be listed alone; GxG and MR-MEGA are not meant
   to run on such a launch (GxG's task list would name POOLED twice) and are not refused yet.
 - **Untested here**: the quantitative (`mrd_level`) null needs GENESIS and the stratified Cox null

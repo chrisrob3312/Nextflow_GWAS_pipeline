@@ -8,7 +8,8 @@
 #   0. Structure: ingest the bundle's PCs and GRM (STRUCTURE_SOURCE=bundle, default), or
 #      compute them with PC-AiR / PC-Relate (=compute); skip with SKIP_PCAIR=true
 #   1. GWAS: Run Tractor-GENESIS for each ancestry stratum (22 chr × 5 strata)
-#   2. Combine: Merge chromosomes, run meta-analysis for OTHER
+#   2. Combine: Merge chromosomes, run meta-analysis for OTHER; with LEAD_SNP_PRIMARY (the
+#      study-cohort arm) also the lead-SNP comparison table (bin/lead_snp_comparison.sh)
 #   3. PRS: Run 6 methods × each trait                       only with RUN_PRS=true
 #   4. Colocalization per trait, all QTL types                 only with RUN_COLOC=true
 #   5. Validation: Compare methods overall and by ancestry    only with RUN_VALIDATION=true (needs RUN_PRS)
@@ -270,6 +271,23 @@ if [[ -n "${VARIANT_INCLUDE}" ]]; then
     VI="${VARIANT_INCLUDE}"; [[ "$VI" == /* ]] || VI="${REPO}/${VI}"
     [[ -n "$(grep -v '^#' "$VI" 2>/dev/null | tr -d '[:space:]')" ]] \
         || PHENO_PROBLEMS+=("VARIANT_INCLUDE=${VARIANT_INCLUDE}: ${VI} is missing or lists no variant (bin/mrmega_lead_snps.sh writes it)")
+fi
+# LEAD_SNP_PRIMARY (the study-cohort sensitivity, arm.study_cohort): STEP 2 sets each lead SNP of that
+# run's whole-cohort fit beside this run's (bin/lead_snp_comparison.sh). Both are whole-cohort fits, so
+# this launch is STRATA_LIST=POOLED, and the primary run must have finished: its POOLED tables are read
+# by this launch's combine jobs.
+if [[ -n "${LEAD_SNP_PRIMARY}" ]]; then
+    [[ "${LEAD_SNP_PRIMARY}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] \
+        || { echo "REFUSED: LEAD_SNP_PRIMARY=${LEAD_SNP_PRIMARY}; the RUN_LABEL of the primary run (letters, digits, _ . -, one folder name)" >&2; exit 2; }
+    [[ "${LEAD_SNP_PRIMARY}" != "${RUN_LABEL:-}" ]] \
+        || { echo "REFUSED: LEAD_SNP_PRIMARY=${LEAD_SNP_PRIMARY} is this launch's own RUN_LABEL; name the run the lead SNPs come from" >&2; exit 2; }
+    [[ "${STRATA_LIST}" == POOLED ]] \
+        || { echo "REFUSED: LEAD_SNP_PRIMARY=${LEAD_SNP_PRIMARY} compares whole-cohort fits; set STRATA_LIST=POOLED (it is ${STRATA_LIST})" >&2; exit 2; }
+    _primary_launch="RUN_LABEL=${LEAD_SNP_PRIMARY}"; [[ -z "${GS_ARM[${LEAD_SNP_PRIMARY}]+x}" ]] || _primary_launch="ARM=${LEAD_SNP_PRIMARY}"
+    for trait in "${TRAITS[@]}"; do
+        f="${REPO}/results/${LEAD_SNP_PRIMARY}/gwas/${trait}/POOLED.sumstats.gz"
+        [[ -s "$f" ]] || PHENO_PROBLEMS+=("LEAD_SNP_PRIMARY=${LEAD_SNP_PRIMARY}: ${f} is missing (launch ${_primary_launch} first and let its combine jobs finish)")
+    done
 fi
 if [[ -n "${SAMPLE_SUBSET}" && -s "${PHENO_SOURCE}" ]]; then
     SUBSET_COL="${SAMPLE_SUBSET%%=*}"
@@ -639,6 +657,16 @@ else
         --method random \
         --output "${POOLED_OUT}" \
         --threads 8
+fi
+
+# 5. LEAD_SNP_PRIMARY (the study-cohort sensitivity; a STRATA_LIST=POOLED launch): each lead SNP of the
+#    primary run's whole-cohort fit (P_TOTAL < LEAD_SNP_P) beside this run's estimate; it holds when the
+#    direction is the same and P_TOTAL < 0.05 here. A lead SNP missing here is named and never holds.
+if [[ -n "${LEAD_SNP_PRIMARY:-}" ]]; then
+    PRIMARY_SS="${SCRIPT_DIR}/results/${LEAD_SNP_PRIMARY}/gwas/${GWAS_TRAIT}/POOLED.sumstats.gz"
+    rr_args "${GWAS_TRAIT} ${STRATA_LIST} lead_snp_primary=${LEAD_SNP_PRIMARY}" "${PRIMARY_SS}"
+    "${SCRIPT_DIR}/bin/lead_snp_comparison.sh" --primary "${PRIMARY_SS}" \
+        --comparison "${GWAS_DIR}/POOLED.sumstats.gz" --output "${GWAS_DIR}/lead_snp_comparison.tsv"
 fi
 EOF
     COMBINE_JOBS[$trait]="$JOB"
