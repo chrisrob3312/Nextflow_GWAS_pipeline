@@ -77,6 +77,33 @@ PC_SCALE = stratum
 # MIX_RETAIN: analyse the bundle's MIX stratum.  [true | false]
 MIX_RETAIN = true
 
+## Association model and small-sample corrections (30 Nov 2026) ------------------
+# docs/methods/SPA_CORRECTION.md. Each reported p-value comes from exactly one method; the normal p of
+#   every 1-df test is kept beside it (P_TOTAL_NORMAL, P_<anc>_NORMAL) as a diagnostic only.
+# ASSOC_MODEL: tractor = local-ancestry terms + one dose per ancestry (P_JOINT, P_<anc>, P_HET) and the
+#   total-dose test; standard = the total dose + covariates only (BETA_TOTAL, SE_TOTAL, P_TOTAL).  [tractor | standard]
+ASSOC_MODEL = tractor
+# SPA_METHOD: saddlepoint correction of the 1-df tests of the survival traits: retrospective (SPAmix-local,
+#   the default: robust when the hazard differs by ancestry), empirical (SPACox), none. Binary traits use
+#   fastSPA unless none; quantitative traits keep the normal approximation.  [retrospective | empirical | none]
+SPA_METHOD = retrospective
+# SPA_CUTOFF: |z| from which the saddlepoint replaces the normal approximation (SPACox / SPAmix: 2).  [a number > 0]
+SPA_CUTOFF = 2
+# JOINT_REFIT / JOINT_REFIT_P: below this score P_JOINT (two or more dose terms; null without a GRM), the
+#   joint test is replaced by a likelihood-ratio refit (coxph / glm; Firth per FIRTH_EVENTS_MIN).  [true | false] [a number > 0]
+JOINT_REFIT = true
+JOINT_REFIT_P = 1e-4
+# FIRTH_EVENTS_MIN: the refit is Firth-penalized when a tested background has fewer events / cases than this
+#   among its minor-allele carriers (or the ML fit fails).  [whole number >= 1]
+FIRTH_EVENTS_MIN = 10
+# VALID_MAC_MIN / VALID_EVENTS_MIN: the validity floor, from the null simulations (tests/sim/;
+#   docs/methods/SPA_CORRECTION.md section 7): TESTABLE_<test> = 1 from this minor allele count (the survival
+#   saddlepoint holds to P 1e-5 from MAC 20; the binary one from MAC 10) and this many EXPECTED events / cases
+#   among the minor-allele carriers (carriers x events / N; below about 0.5 both are anti-conservative). A flag
+#   beside the p-value, never a filter.  [whole number >= 1] [whole number >= 1]
+VALID_MAC_MIN = 20
+VALID_EVENTS_MIN = 1
+
 ## Subset arms (overall, MRD-positive, MRD-negative) ----------------------------
 # The whole-cohort run (no ARM) adjusts EFS and OS for mrd_level. Each MRD arm runs EFS and OS
 # only, in one MRD group, without an MRD covariate:

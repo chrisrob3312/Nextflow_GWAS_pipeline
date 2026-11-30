@@ -77,6 +77,8 @@ all <- rbindlist(dt_list, fill = TRUE)
 # Ancestry backgrounds from the BETA_<anc> columns (BETA_TOTAL is the total-dose effect, not one)
 bg <- setdiff(sub("^BETA_", "", grep("^BETA_", names(all), value = TRUE)), "TOTAL")
 has_total <- all(c("BETA_TOTAL", "SE_TOTAL") %in% names(all))
+has_joint <- "P_JOINT" %in% names(all)      # FALSE for --assoc_model standard tables (the total dose only)
+if (!has_joint) all[, P_JOINT := NA_real_]
 cat("\nAncestry backgrounds:", paste(bg, collapse = ", "), "\n")
 if (!has_total) cat("NOTE: no BETA_TOTAL / SE_TOTAL (tables from before CP-19): sorted on the Fisher P_JOINT instead\n")
 
@@ -171,7 +173,8 @@ pooled <- if (opt$method == "fixed") pool_fixed_columns(all, bg, has_total, name
         out$I2_STRATA_TOTAL <- m$i2; out$N_STRATA_TOTAL <- m$n
         out$METHOD <- m$method
     } else out$METHOD <- NA_character_
-    out$P_JOINT <- if (.N >= 2) fisher_p(P_JOINT) else NA_real_       # Fisher's combination: descriptive
+    # Fisher's combination: descriptive; none from --assoc_model standard tables (no P_JOINT column)
+    out$P_JOINT <- if (.N >= 2 && has_joint) fisher_p(P_JOINT) else NA_real_
     for (a in bg) {
         b <- get(paste0("BETA_", a)); s <- get(paste0("SE_", a))
         m <- pool(b, s)
@@ -191,9 +194,10 @@ pooled <- if (opt$method == "fixed") pool_fixed_columns(all, bg, has_total, name
 
 # Heterogeneity across ancestry BACKGROUNDS of the pooled estimates: a naive Cochran's Q that
 # ignores the covariance between backgrounds (the adapter's Q_HET / P_HET / I2 use it), hence the
-# _NAIVE names, so the two never share a column name (CP-23)
-# On whole columns (30 Nov 2026; it was a per-variant loop): the same arithmetic, backgrounds in order.
-local({
+# _NAIVE names, so the two never share a column name (CP-23). None from --assoc_model standard tables
+# (no background columns). On whole columns (30 Nov 2026; it was a per-variant loop): the same arithmetic,
+# backgrounds in order.
+if (length(bg) >= 1) local({
     n <- nrow(pooled); sw <- swb <- numeric(n); k <- integer(n)
     B <- lapply(bg, function(a) pooled[[paste0("BETA_", a)]]); S <- lapply(bg, function(a) pooled[[paste0("SE_", a)]])
     OK <- lapply(seq_along(bg), function(j) !is.na(B[[j]]) & !is.na(S[[j]]) & S[[j]] > 0)

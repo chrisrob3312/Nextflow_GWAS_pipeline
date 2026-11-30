@@ -21,9 +21,26 @@ Every effect is per **ALT** allele (`ALT` is the effect allele, `REF` the other)
 | `EAF_<anc>` | ALT frequency on that background, `ALT_anc / haplotypes_anc` (`NA` with no haplotypes) |
 | `BETA_<anc>`, `SE_<anc>`, `Z_<anc>`, `P_<anc>` | that background's dose effect, conditional on local ancestry and the other doses (one-step score estimate) |
 | `Q_HET`, `DF_HET`, `P_HET`, `I2` | covariance-aware heterogeneity of the background effects (`DF_HET` = testable backgrounds - 1) |
+| `P_JOINT_SCORE` | the k-df score test of the dose terms (chi-square). `P_JOINT` is this p unless it was replaced (30 Nov 2026) |
+| `P_JOINT_METHOD` | where `P_JOINT` came from, one method: `score`; `lrt` / `firth_lrt` (the likelihood-ratio refit, two or more dose terms, score p below `--joint_refit_p`; `firth_lrt (ML failed)` when coxph / glm failed); `spa_1df` / `1df` (one dose term: `P_JOINT` is that term's `P_<anc>`); `score (...)` when a refit was wanted but not possible (a GRM in the null, or the refit failed) |
+| `P_JOINT_ACAT` | Cauchy combination (ACAT) of the reported `P_<anc>` of the tested backgrounds: a cross-check column, used by no decision, filter or gate |
+| `P_TOTAL_NORMAL`, `P_<anc>_NORMAL` | the model-based normal p of the 1-df test, `2 Phi(-|BETA / SE|)`: a diagnostic beside the reported `P_TOTAL` / `P_<anc>` (which, for survival and binary traits, is the saddlepoint hybrid; `## spa=`) |
+| `EV_CARRIER_TOTAL`, `EV_CARRIER_<anc>` | events (survival) or cases (binary) among the carriers of the **minor** allele, overall / on that background (information; it also decides Firth for the joint refit); `NA` for a quantitative trait |
+| `TESTABLE_TOTAL`, `TESTABLE_<anc>` | the validity floor (`## validity_floor=`, from the null simulations in `tests/sim/`): 1 when the test's minor allele count (`MAC_STRATUM` / `MAC_<anc>`) reaches `VALID_MAC_MIN` (20) and the **expected** events / cases among the minor-allele carriers (carriers × events / N; not the observed `EV_CARRIER_*`, which depends on the association) reach `VALID_EVENTS_MIN` (1), else 0; `NA` when the test did not run. A flag only: no p-value is changed or removed |
+
+With `--assoc_model standard` (`ASSOC_MODEL=standard`, the ancestry-stratified GWAS without local-ancestry
+terms) a table has only `STRATUM CHR POS ID REF ALT N MAC_STRATUM EAF BETA_TOTAL SE_TOTAL P_TOTAL
+P_TOTAL_NORMAL EV_CARRIER_TOTAL TESTABLE_TOTAL`, and is sorted on `P_TOTAL`. `P_TOTAL` is the same test as in a
+tractor table (identical values); `meta_analyze_strata.R` pools such tables (no `P_JOINT` to combine).
+
+**Each reported p-value comes from exactly one method** (docs/methods/SPA_CORRECTION.md): the 1-df `P_*` from
+the saddlepoint hybrid named in `## spa=`, `P_JOINT` as `P_JOINT_METHOD` says. Corrections are never layered or
+combined; `P_*_NORMAL`, `P_JOINT_SCORE` and `P_JOINT_ACAT` are there to be compared, `TESTABLE_*` to be read.
 
 `BETA` columns are log odds ratios (binary `mrd`), log hazard ratios (`efs`, `os`) or trait units
-(quantitative), from a one-step score estimate: accurate near zero, conservative for large effects.
+(quantitative), from a one-step score estimate: accurate near zero, conservative for large effects. The saddlepoint
+changes p-values, not `BETA` / `SE`: for a rare variant `Z_<anc>` (= `BETA / SE`) and `P_<anc>` no longer
+correspond through the normal distribution, and `P_<anc>_NORMAL` is the p that `Z_<anc>` implies.
 
 ## The pooled file (`POOLED.ivw_descriptive.sumstats.gz`, `bin/meta_analyze_strata.R`)
 
@@ -100,6 +117,10 @@ A table may start with lines `## key=value` (no tab in them) before its column h
 | `stratum`, `trait`, `model`, `n` | the adapter, every table | the stratum, the trait, the model (binary, quantitative, survival) and the samples in the null model |
 | `n_events` / `n_cases` | the adapter, every table of a survival / binary trait | the events (`<event column>` = 1) / cases among those samples (30 Nov 2026) |
 | `method` | the adapter, every table | the tests (conditional Tractor score test + total-dose 1-df test) and the null model actually fitted (GENESIS logistic / linear, with or without the GRM; Cox with coxme frailty on the GRM as given, Breslow ties, or Cox without it) |
+| `assoc_model` | the adapter, every table (30 Nov 2026) | `tractor (...)` or `standard (...)` (`--assoc_model`) |
+| `spa` | the adapter, every table | the 1-df correction: `retrospective SPA (SPAmix-local ...)` (survival default), `empirical SPA (SPACox ...)`, `fastSPA (Bernoulli ...)` (binary), or `none: normal approximation` (quantitative, or switched off), with the cutoff |
+| `p_joint` | the adapter, tractor tables | how `P_JOINT` is made: the score test, the refit threshold and method (coxph / glm, Firth rule), or why there is no refit |
+| `validity_floor` | the adapter, every table | the `TESTABLE_*` rule (MAC and events / cases among carriers) |
 | `null_warnings` | the adapter, only when the null fit warned | the fit's warnings, ` \| `-separated (e.g. coxph's "coefficient may be infinite", with the covariate named) |
 | `covariates` | the adapter, every table; kept once by the combine step; `meta_analyze_strata.R` | the covariate list the null model used, global-ancestry columns included (`none` when there are none); `covariates_<stratum>` per stratum in the pooled file when the strata differ |
 | `strata` | `meta_analyze_strata.R` (pooled file) | the strata pooled |

@@ -111,5 +111,176 @@ check("parse_sample_subset: 'REDIAL' (no column) and 'study_group=' (no value) a
 row <- result_row(list(CHR = "22", POS = 1L, ID = "22:1:A:G", REF = "A", ALT = "G"), r, c("AFR", "EUR"), "LAT1")
 check("result_row: STRATUM first, then CHR POS ID REF ALT N MAC_STRATUM", identical(names(row)[1:8], c("STRATUM", "CHR", "POS", "ID", "REF", "ALT", "N", "MAC_STRATUM")))
 
+# === 30 Nov 2026: the SPA correction, the joint refit, ACAT, the validity floor, --assoc_model ===========
+# (docs/methods/SPA_CORRECTION.md). Each reported p comes from exactly one method.
+# --- the saddlepoint itself, against an exact distribution ----------------------------------------------
+# S = sum_m a_m (X_m - h_m q), X_m ~ Binomial(h_m, q): exact tail by convolution on the integer lattice
+exact_tail <- function(a, h, q, d) {                   # a: positive integers; P(S >= d) + P(S <= -d)
+    pm <- 1; off <- 0
+    for (m in seq_along(a)) {
+        px <- dbinom(0:h[m], h[m], q); nw <- numeric(length(pm) + a[m] * h[m])
+        for (x in 0:h[m]) { idx <- seq_along(pm) + a[m] * x; nw[idx] <- nw[idx] + pm * px[x + 1] }
+        pm <- nw
+    }
+    s <- (seq_along(pm) - 1) - sum(a * h * q)
+    sum(pm[s >= d - 1e-9]) + sum(pm[s <= -d + 1e-9])
+}
+set.seed(31); a_ex <- sample(c(1, 1, 1, 2), 400, TRUE); h_ex <- rep(2, 400); q_ex <- 0.01
+cg <- cgf_binom(a_ex, h_ex, rep(q_ex, 400))
+sd_ex <- sqrt(cg$var); d_ex <- ceiling(5.5 * sd_ex + sum(a_ex * h_ex * q_ex)) - sum(a_ex * h_ex * q_ex)
+pe <- exact_tail(a_ex, h_ex, q_ex, d_ex); ps <- spa_two_sided(d_ex, cg); pn <- 2 * pnorm(-d_ex / sd_ex)
+check(sprintf("SPA of a skewed sum of binomials (q = 0.01): %.3g vs exact %.3g (normal: %.3g, %.0fx off)", ps, pe, pn, pe / pn),
+      abs(log(ps / pe)) < log(1.6) && pe / pn > 100)
+check("cgf_binom: K(0) = K1(0) = 0, K2(0) = the variance", abs(cg$K(0)) < 1e-12 && abs(cg$K1(0)) < 1e-10 && abs(cg$K2(0) - cg$var) < 1e-10)
+cg_sym <- cgf_binom(rep(1, 2000), rep(1, 2000), rep(0.5, 2000)); d3 <- 3 * sqrt(cg_sym$var)
+check("symmetric (q = 0.5, 2000 terms): the saddlepoint is the normal p at z = 3 within 2%",
+      abs(spa_two_sided(d3, cg_sym) / (2 * pnorm(-3)) - 1) < 0.02)
+# --- the conditional (double) saddlepoint, against the exact conditional distribution ----------------------
+# Bernoulli slots with one q: given T = t, the carriers are a uniformly random t-subset; enumerate them all
+set.seed(35); a_c <- c(rep(1, 6), rexp(24, 3) - 0.3); t_c <- 4
+sums <- colSums(matrix(a_c[combn(30, t_c)], nrow = t_c)); m_c <- mean(sums)
+cgc <- cgf_binom_cond(a_c, rep(1, 30), rep(t_c / 30, 30), rep(1, 30))
+check(sprintf("conditional CGF: E(S | T) %.4f equals the enumeration's mean %.4f; Var(S | T) its variance x (N - 1) / N (the saddlepoint's, without the finite-population factor)",
+              cgc$mean, m_c), abs(cgc$mean - m_c) < 1e-10 && abs(cgc$var / (mean((sums - m_c)^2) * 29 / 30) - 1) < 1e-8)
+d_c <- quantile(sums - m_c, 0.995); pe_c <- mean(sums - m_c >= d_c - 1e-12); ps_c <- spa_tail(d_c, cgc, TRUE)
+cgu <- cgf_binom(a_c, rep(1, 30), rep(t_c / 30, 30)); pu_c <- spa_tail(d_c, cgu, TRUE)
+check(sprintf("conditional SPA upper tail %.4f vs the exact conditional %.4f (unconditional SPA %.4f): within 35%%, and closer than the unconditional one",
+              ps_c, pe_c, pu_c), abs(log(ps_c / pe_c)) < log(1.35) && abs(log(ps_c / pe_c)) < abs(log(pu_c / pe_c)))
+# --- spa_p1: bulk = the method's normal approximation; tail = SPA; P_*_NORMAL = the model-based normal p -----------
+set.seed(32); n_s <- 400
+t_s <- rexp(n_s, 0.1); c_s <- runif(n_s, 0, 1.2); time_s <- pmin(t_s, c_s); ev_s <- as.integer(t_s <= c_s)   # ~ 10% events
+X_s <- cbind(x = rnorm(n_s)); f_s <- coxph(Surv(time_s, ev_s) ~ X_s, ties = "breslow")
+ops_sp <- cox_ops(time_s, ev_s, as.numeric(f_s$linear.predictors), X_s)
+spa_r <- spa_prepare("retrospective", resid = ops_sp$PY, cutoff = 2)
+spa_e <- spa_prepare("empirical", resid = ops_sp$PY, X = X_s, cutoff = 2)
+check("empirical CGF table: K0, K0' at off-grid points equal log mean exp(t r) to 1e-6",
+      { gr <- spa_e$grids[[1]]; tt <- c(-37.3, -2.2, 0.013, 1.7, 55.5); ev <- cgf_emp_eval(gr, tt)
+        ex <- sapply(tt, function(t) { a <- t * ops_sp$PY; mx <- max(a); mx + log(mean(exp(a - mx))) })
+        ex1 <- sapply(tt, function(t) { e <- exp(t * ops_sp$PY - max(t * ops_sp$PY)); sum(ops_sp$PY * e) / sum(e) })
+        max(abs(ev$k0 - ex)) < 1e-6 && max(abs(ev$k1 - ex1)) < 1e-6 })
+one_df <- function(g, spa) { U <- sum(g * ops_sp$PY); V <- as.numeric(ops_sp$proj_crossprod(matrix(g, ncol = 1)))
+    spa_p1(spa, U, V, g = g, cdose = c(A = 1), dose = list(A = g), hap = list(A = rep(2, n_s))) }
+g_common <- rbinom(n_s, 2, 0.3)
+r_c <- one_df(g_common, spa_r); q_c <- sum(g_common) / (2 * n_s)
+z_r <- (sum(ops_sp$PY * g_common) - 2 * q_c * sum(ops_sp$PY)) / sqrt(cgf_binom_cond(ops_sp$PY, rep(2, n_s), rep(q_c, n_s), rep(1, n_s))$var)
+check(sprintf("retrospective, |z| %.2f < 2: P is exactly its normal approximation 2 Phi(-|z_retro|) (one method), P_NORMAL the model's", abs(z_r)),
+      abs(z_r) >= 2 || (identical(r_c$p, 2 * pnorm(-abs(z_r))) && !r_c$spa))
+g_rare <- integer(n_s); carriers <- c(which(ev_s == 1)[1:6], which(ev_s == 0)[1:4]); g_rare[carriers] <- 1L   # 10 carriers, 6 with events
+r_r <- one_df(g_rare, spa_r); r_e <- one_df(g_rare, spa_e)
+check(sprintf("a rare variant whose carriers mostly had events (risk direction): normal p %.2g, retrospective SPA %.2g, empirical SPA %.2g: both SPA p larger",
+              r_r$p_normal, r_r$p, r_e$p), r_r$spa && r_e$spa && r_r$p > 3 * r_r$p_normal && r_e$p > 3 * r_e$p_normal)
+check("spa_p1 with method none (or no spa): P is the model-based normal p, identical", identical(one_df(g_rare, NULL)$p, r_r$p_normal) &&
+      identical(one_df(g_rare, spa_prepare("none"))$p, r_r$p_normal))
+# Bernoulli (binary, no GRM): the CGF's variance is the model variance, so P_NORMAL and the bulk P agree
+y_b <- rbinom(n_s, 1, plogis(-1.5 + 0.5 * X_s[, 1])); gl_b <- glm(y_b ~ X_s, family = binomial()); mu_b <- fitted(gl_b)
+spa_b <- spa_prepare("bernoulli", resid = y_b - mu_b, X = X_s, mu = mu_b, cutoff = 2)
+Vb <- sum(mu_b * (1 - mu_b) * qr.resid(qr(sqrt(mu_b * (1 - mu_b)) * cbind(1, X_s)), sqrt(mu_b * (1 - mu_b)) * g_common)^2 / (mu_b * (1 - mu_b)))
+rb <- spa_p1(spa_b, sum(g_common * (y_b - mu_b)), Vb, g = g_common)
+check("bernoulli (no GRM): in the bulk P equals the model-based normal p (same variance)", rb$spa || abs(rb$p - rb$p_normal) < 1e-10)
+check("bernoulli with a GRM (V from the mixed model, not the CGF): z = U / sqrt(V) decides, SAIGE's rescaling (bulk P = 2 Phi(-|z|))",
+      { rb2 <- spa_p1(spa_b, sum(g_common * (y_b - mu_b)), 4 * Vb, g = g_common); z2 <- sum(g_common * (y_b - mu_b)) / sqrt(4 * Vb)
+        abs(z2) >= 2 || abs(rb2$p - 2 * pnorm(-abs(z2))) < 1e-12 })
+st_s <- rep(1:2, length.out = n_s); fs2 <- coxph(Surv(time_s, ev_s) ~ X_s + strata(st_s), ties = "breslow")
+ops_st <- cox_ops(time_s, ev_s, as.numeric(fs2$linear.predictors), X_s, strata = st_s)
+spa_e2 <- spa_prepare("empirical", resid = ops_st$PY, X = X_s, strata = st_s)
+r_e2 <- spa_p1(spa_e2, sum(g_rare * ops_st$PY), as.numeric(ops_st$proj_crossprod(matrix(g_rare, ncol = 1))), g = g_rare)
+check("empirical SPA with Cox strata: one residual CGF per stratum (2 grids), stratum indicators in the projection; a finite SPA p",
+      length(spa_e2$grids) == 2 && ncol(spa_e2$Xt) == 3 && r_e2$spa && is.finite(r_e2$p) && r_e2$p > r_e2$p_normal)
+# --- ACAT on known inputs ---------------------------------------------------------------------
+check("ACAT: one p is itself; equal p's give that p; p = 1e-20 with 0.5 gives ~2e-20; NA ignored",
+      abs(acat(0.03) - 0.03) < 1e-12 && abs(acat(c(0.01, 0.01, 0.01)) - 0.01) < 1e-12 &&
+      abs(acat(c(1e-20, 0.5)) / 2e-20 - 1) < 1e-6 && identical(acat(c(NA, 0.2)), acat(0.2)) && is.na(acat(c(NA, NA))))
+check("ACAT: (0.01, 0.5) = 0.5 - atan(mean(tan((0.5 - p) pi))) / pi", abs(acat(c(0.01, 0.5)) - (0.5 - atan(mean(tan((0.5 - c(0.01, 0.5)) * pi))) / pi)) < 1e-12)
+# --- Firth: our Cox / logistic code against coxph / glm / brglm2 and the numerical gradient -------------
+set.seed(33); nf <- 250; Xf <- cbind(a = rnorm(nf), b = rbinom(nf, 1, .3), g = rbinom(nf, 2, .03))
+tf <- rexp(nf, exp(0.3 * Xf[, 1])); cf <- runif(nf, 0, 2); tmf <- round(pmin(tf, cf), 2); evf <- as.integer(tf <= cf); stf <- rbinom(nf, 1, .5)
+m0f <- cox_fit_firth(tmf, evf, Xf, firth = FALSE); cphf <- coxph(Surv(tmf, evf) ~ Xf, ties = "breslow")
+m0s <- cox_fit_firth(tmf, evf, Xf, strata = stf, firth = FALSE); cphs <- coxph(Surv(tmf, evf) ~ Xf + strata(stf), ties = "breslow")
+check("Cox, no penalty: our Newton fit equals coxph (Breslow; ties; and with strata) in coefficients and log-likelihood",
+      max(abs(m0f$beta - coef(cphf))) < 1e-6 && abs(m0f$loglik - cphf$loglik[2]) < 1e-8 && max(abs(m0s$beta - coef(cphs))) < 1e-6 && abs(m0s$loglik - cphs$loglik[2]) < 1e-8)
+fpf <- cox_fit_firth(tmf, evf, Xf, firth = TRUE); prt <- .cox_parts(tmf, evf, NULL)
+lpen <- function(b) .cox_eval(b, Xf, prt, TRUE)$loglik_pen
+b_any <- c(0.2, -0.1, 0.4); num_g <- sapply(1:3, function(j) { e <- replace(numeric(3), j, 1e-5); (lpen(b_any + e) - lpen(b_any - e)) / 2e-5 })
+check("Firth Cox: the modified score equals the numerical gradient of l + 1/2 log|I| (the third-moment trace term)",
+      max(abs(.cox_eval(b_any, Xf, prt, TRUE)$score_pen - num_g)) < 1e-4 && fpf$converged)
+tm2 <- tmf; ev2f <- evf; tm2[Xf[, "g"] > 0] <- 0.001; ev2f[Xf[, "g"] > 0] <- 1          # every carrier fails first: monotone likelihood
+fm <- cox_fit_firth(tm2, ev2f, Xf, firth = TRUE)
+check(sprintf("monotone likelihood (every carrier has the first events): Firth gives a finite log HR (%.2f), converged", fm$beta[3]),
+      fm$converged && is.finite(fm$beta[3]) && fm$beta[3] > 1 && fm$beta[3] < 15)
+yf <- rbinom(nf, 1, plogis(-2 + 0.5 * Xf[, 1])); X1f <- cbind(1, Xf)
+lf0 <- logit_fit_firth(yf, X1f, firth = FALSE); lff <- logit_fit_firth(yf, X1f, firth = TRUE)
+check("logistic, no penalty: equals glm", max(abs(lf0$beta - coef(glm(yf ~ Xf, family = binomial())))) < 1e-6)
+if (requireNamespace("brglm2", quietly = TRUE)) {
+    b2 <- glm(yf ~ Xf, family = binomial(), method = brglm2::brglmFit, type = "AS_mean")
+    check("Firth logistic equals brglm2 (AS_mean = Firth for the logit link) to 1e-5", max(abs(coef(b2) - lff$beta)) < 1e-5)
+} else check("Firth logistic: brglm2 not installed (SKIP): the penalized score is 0 at the fit instead",
+             max(abs(.logit_eval(lff$beta, X1f, yf, TRUE)$score_pen)) < 1e-5)
+# --- joint_refit: the ML likelihood-ratio test is coxph's / glm's ----------------------------------------
+la_f <- rbinom(nf, 2, 0.4); dA_f <- rbinom(nf, la_f, 0.2); dE_f <- rbinom(nf, 2 - la_f, 0.1)
+rd_c <- list(type = "cox", time = tmf, event = evf, strata = NULL, X = Xf[, 1:2])
+jr <- joint_refit(rd_c, cbind(LA = la_f), cbind(dA_f, dE_f), firth = FALSE)
+lr_ref <- 2 * (coxph(Surv(tmf, evf) ~ Xf[, 1:2] + la_f + dA_f + dE_f, ties = "breslow")$loglik[2] - coxph(Surv(tmf, evf) ~ Xf[, 1:2] + la_f, ties = "breslow")$loglik[2])
+check(sprintf("joint_refit (Cox, ML): LR %.5f on 2 df equals coxph full vs reduced %.5f", jr$stat, lr_ref), jr$method == "lrt" && abs(jr$stat - lr_ref) < 1e-6 && jr$df == 2)
+rd_b <- list(type = "binary", y = yf, X = Xf[, 1:2])
+jb <- joint_refit(rd_b, cbind(LA = la_f), cbind(dA_f, dE_f), firth = FALSE)
+dv <- deviance(glm(yf ~ Xf[, 1:2] + la_f, family = binomial())) - deviance(glm(yf ~ Xf[, 1:2] + la_f + dA_f + dE_f, family = binomial()))
+check("joint_refit (logistic, ML): equals glm's deviance difference", jb$method == "lrt" && abs(jb$stat - dv) < 1e-6)
+jf <- joint_refit(rd_c, cbind(LA = la_f), cbind(dA_f, dE_f), firth = TRUE)
+check("joint_refit (Cox, Firth): penalized LR on 2 df, method firth_lrt", jf$method == "firth_lrt" && is.finite(jf$p) && jf$df == 2)
+# --- the variant test: one method per p; refit replaces the score below the threshold; floor flags only flag -----
+set.seed(34); nv2 <- 600
+la2v <- rbinom(nv2, 2, 0.5); dA2v <- rbinom(nv2, la2v, 0.25); dE2v <- rbinom(nv2, 2 - la2v, 0.2)
+X2v <- cbind(x = rnorm(nv2)); t2v <- rexp(nv2, 0.1 * exp(0.9 * dA2v)); c2v <- runif(nv2, 0, 15); tm2v <- pmin(t2v, c2v); ev2v <- as.integer(t2v <= c2v)
+f2v <- coxph(Surv(tm2v, ev2v) ~ X2v, ties = "breslow"); ops2v <- cox_ops(tm2v, ev2v, as.numeric(f2v$linear.predictors), X2v)
+rd2v <- list(type = "cox", time = tm2v, event = ev2v, strata = NULL, X = X2v)
+o_base <- test_opts(spa = spa_prepare("retrospective", resid = ops2v$PY), refit = rd2v, refit_p = 1e-4, firth_events = 10, events = ev2v)
+tv2 <- function(o) test_variant_tractor(list(AFR = la2v), list(AFR = dA2v, EUR = dE2v), list(AFR = la2v, EUR = 2 - la2v), ops2v, c("AFR", "EUR"), "EUR", 5, o)
+r_on <- tv2(o_base)
+rf_direct <- joint_refit(rd2v, cbind(la2v), cbind(dA2v, dE2v), firth = min(r_on$marginal$AFR$ev, r_on$marginal$EUR$ev) < 10)
+check(sprintf("a real AFR-dose effect: score P_JOINT %.2g < 1e-4, so P_JOINT is the refit's p (%s), identical to joint_refit's; P_JOINT_SCORE kept",
+              r_on$joint$p_score, r_on$joint$method),
+      r_on$joint$p_score < 1e-4 && identical(r_on$joint$p, rf_direct$p) && r_on$joint$method %in% c("lrt", "firth_lrt") &&
+      identical(r_on$joint$p_score, pchisq(r_on$joint$stat, 2, lower.tail = FALSE)))
+r_off <- tv2(modifyList(o_base, list(refit_p = 1e-30)))
+check("the same variant with the refit threshold below its score p: P_JOINT IS the score p (identical), method score",
+      identical(r_off$joint$p, r_off$joint$p_score) && r_off$joint$method == "score")
+check("P_JOINT_ACAT is the Cauchy combination of the reported P_<anc>, and never P_JOINT",
+      identical(r_on$joint$p_acat, acat(c(r_on$marginal$AFR$p, r_on$marginal$EUR$p))) && !identical(r_on$joint$p, r_on$joint$p_acat))
+# the reported P_TOTAL, recomputed from scratch: the retrospective statistic of the total dose, then
+# exactly one of 2 Phi(-|z|) (|z| < 2) or the saddlepoint of that same statistic; P_TOTAL_NORMAL = 2 Phi(-|beta/se|)
+R2 <- ops2v$PY; qA <- sum(dA2v) / sum(la2v); qE <- sum(dE2v) / sum(2 - la2v)
+d_tot <- (sum(R2 * dA2v) - qA * sum(R2 * la2v)) + (sum(R2 * dE2v) - qE * sum(R2 * (2 - la2v)))
+cg_tot <- cgf_binom_cond(c(R2[la2v > 0], R2[2 - la2v > 0]), c(la2v[la2v > 0], (2 - la2v)[2 - la2v > 0]), c(rep(qA, sum(la2v > 0)), rep(qE, sum(2 - la2v > 0))),
+                         c(rep(1, sum(la2v > 0)), rep(2, sum(2 - la2v > 0))))      # given each background's allele count
+z_tot <- d_tot / sqrt(cg_tot$var)
+p_tot_expected <- if (abs(z_tot) < 2) 2 * pnorm(-abs(z_tot)) else spa_two_sided(d_tot, cg_tot)
+check(sprintf("one method per p: P_TOTAL (|z_retro| %.1f) is exactly %s of the same statistic; P_TOTAL_NORMAL = 2 Phi(-|beta/se|)",
+              abs(z_tot), if (abs(z_tot) < 2) "the normal approximation" else "the saddlepoint"),
+      identical(r_on$total$p, p_tot_expected) && abs(r_on$total$p_normal / (2 * pnorm(-abs(r_on$total$beta / r_on$total$se))) - 1) < 1e-9)
+check("every per-ancestry P_<anc>_NORMAL = 2 Phi(-|Z_<anc>|) (the model-based p, diagnostic)",
+      all(vapply(r_on$marginal, function(t) abs(t$p_normal / (2 * pnorm(-abs(t$z))) - 1) < 1e-9, NA)))
+r_floor <- tv2(modifyList(o_base, list(floor_mac = 1e6, floor_events = 1e6)))
+check("the validity floor flags only: TESTABLE_* 0 at an impossible floor, 1 at the default, and every p identical",
+      identical(r_floor$marginal$AFR$p, r_on$marginal$AFR$p) && identical(r_floor$total$p, r_on$total$p) && identical(r_floor$joint$p, r_on$joint$p) &&
+      r_floor$marginal$AFR$testable == 0L && r_floor$total$testable == 0L && r_on$total$testable == 1L)
+check("carrier_events: events among the MINOR-allele carriers (ALT minor: dose > 0; REF minor: dose < hapcount), carriers as an attribute",
+      carrier_events(c(1, 0, 2, 0), c(2, 2, 2, 2), c(1, 1, 0, 1)) == 1 && attr(carrier_events(c(1, 0, 2, 0), c(2, 2, 2, 2), c(1, 1, 0, 1)), "carriers") == 2 &&
+      carrier_events(c(2, 2, 1, 2), c(2, 2, 2, 2), c(1, 1, 1, 0)) == 1)
+check("the floor uses EXPECTED events among carriers (carriers x D / N), not the observed count (which depends on the association)",
+      { o <- test_opts(events = c(rep(1, 10), rep(0, 90)), floor_mac = 1, floor_events = 5)
+        ev_hi <- structure(9, carriers = 20); ev_lo <- structure(0, carriers = 60)
+        testable_flag(20, ev_hi, o) == 0L && testable_flag(60, ev_lo, o) == 1L })
+# --- --assoc_model standard: the total dose only, the same test as P_TOTAL of the tractor model ----------
+r_std <- tv2(modifyList(o_base, list(assoc_model = "standard")))
+row_std <- result_row(list(CHR = "22", POS = 1L, ID = "22:1:A:G", REF = "A", ALT = "G"), r_std, c("AFR", "EUR"), "LAT1", "standard")
+check("standard model: P_TOTAL identical to the tractor model's P_TOTAL; columns end ... P_TOTAL P_TOTAL_NORMAL EV_CARRIER_TOTAL TESTABLE_TOTAL",
+      identical(r_std$total$p, r_on$total$p) && identical(tail(names(row_std), 4), c("P_TOTAL", "P_TOTAL_NORMAL", "EV_CARRIER_TOTAL", "TESTABLE_TOTAL")) &&
+      !any(c("P_JOINT", "P_AFR", "BETA_EUR", "P_HET") %in% names(row_std)))
+row_tr <- result_row(list(CHR = "22", POS = 1L, ID = "22:1:A:G", REF = "A", ALT = "G"), r_on, c("AFR", "EUR"), "LAT1")
+check("tractor row: the columns before 30 Nov keep their order; the correction columns follow I2",
+      identical(names(row_tr)[1:15], c("STRATUM", "CHR", "POS", "ID", "REF", "ALT", "N", "MAC_STRATUM", "EAF", "BETA_TOTAL", "SE_TOTAL", "P_TOTAL", "STAT_JOINT", "DF_JOINT", "P_JOINT")) &&
+      identical(names(row_tr)[which(names(row_tr) == "I2") + 1:4], c("P_JOINT_SCORE", "P_JOINT_METHOD", "P_JOINT_ACAT", "P_TOTAL_NORMAL")) &&
+      all(c("P_AFR_NORMAL", "EV_CARRIER_AFR", "TESTABLE_EUR") %in% names(row_tr)))
+
 cat(sprintf("\npassed %d, failed %d\n", pass, fail))
 quit(status = as.integer(fail > 0))
