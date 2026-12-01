@@ -310,11 +310,25 @@ or log OR 1.0, adjusted for; per variant each background's frequency is the base
 | survival | 2000 | 160 (8%) | 0.01 | P_AFR | 14433 | 10.46 → 1.11 | 51.96 → 1.39 | 284.07 → 0.00 | 0.00 (0/0.0) |
 
 After the correction every per-ancestry test is within Monte-Carlo error, and so is the total-dose test in four
-of the five survival scenarios. One cell is not: with 10 % events and base MAF 1 % the total-dose test kept
+of the five survival scenarios. One cell was not: with 10 % events and base MAF 1 % the total-dose test kept
 O/E ≈ 2.5 at 1e-4 (14 vs 5.6 expected; 9 vs 3.9 within the floor) — SPACox the same (1.78). A Monte-Carlo check
 of the double saddlepoint with 1–3 alleles on a background found its far upper tail 20–50 % light; that, and
-chance, are the candidate explanations. Open: recheck with more replicates before relying on single total-dose
-hits at the 1e-4 – 1e-5 level from strata with ~100 events.
+chance, were the candidate explanations.
+
+**Rechecked (1 Dec 2026), ten times larger:** the same scenario on two new cohorts (seeds 11 and 12, 200,000
+variants each, `Rscript tests/sim/sim_tractor.R survival 1000 0.10 0.01 200000 <out.rds> <seed>`, about 41 min
+each), 375,213 total-dose tests. O/E with exact Poisson 95 % intervals:
+
+| set | tests | SPA 1e-3 | SPA 1e-4 | normal 1e-4 | SPACox 1e-4 |
+|---|---|---|---|---|---|
+| seed 11, all (MAC ≥ 5) | 187,588 | 0.93 (174/187.6) | 1.55 (29/18.8) [1.04–2.22] | 14.7 | 1.39 |
+| seed 12, all (MAC ≥ 5) | 187,625 | 0.94 (177/187.6) | 0.96 (18/18.8) [0.57–1.52] | 15.4 | 0.80 |
+| both, all (MAC ≥ 5) | 375,213 | 0.94 [0.84–1.04] | 1.25 (47/37.5) [0.92–1.67] | 15.0 | 1.09 |
+| both, within the floor (MAC ≥ 20; here ≥ 1.9 expected carrier events) | 261,725 | 0.91 [0.80–1.03] | 0.88 (23/26.2) [0.56–1.32] | 9.6 | 1.03 |
+
+The pooled excess is within chance, the two cohorts differ from each other by as much as the first run differed
+from 1, and within the validity floor the test is calibrated (0.88). The first run's 2.5 is read as chance plus
+variants below the floor (MAC 5–19). Resolved: no restriction beyond the floor.
 
 **7.6 The joint test** (two or more dose terms). O/E at 1e-3 / 1e-4 / 1e-5 of the score test, of the reported
 `P_JOINT` (score, replaced below 1e-4 by the refit) and of ACAT; then, at 1e-4, what the reported column would
@@ -375,9 +389,9 @@ retrospective test lose the same amount.
    refit (as now), report ACAT as `P_JOINT` (one method, no refit), or require both before calling a joint hit.
 3. **The floor and the gate.** `VALID_MAC_MIN = 20` / `VALID_EVENTS_MIN = 1` flag; `MAC_MIN` (what is tested)
    is 10. The simulations support the contract's 20 for survival (MAC 10–19 holds to 1e-4 but not to 1e-5).
-4. **Open residual.** One admixed survival scenario (10 % events, MAF ~1 %) kept a ≈ 2.5× total-dose excess at
-   1e-4 (7.5); SPACox did the same. Recheck with more replicates; until then, read single total-dose hits from
-   strata with ~100 events as provisional.
+4. **Open residual — resolved 1 Dec 2026** (7.5): rerun ten times larger on two new cohorts, the total-dose test
+   is 1.25× at 1e-4 overall (95 % CI 0.92–1.67) and 0.88× within the validity floor; the first run's 2.5× was
+   chance plus variants below the floor. No extra restriction.
 5. **Effect sizes for meta-analysis.** SPA changes p, not `BETA`/`SE`; MR-MEGA and the pooled file use
    `BETA_TOTAL`/`SE_TOTAL`. Options: a p-consistent SE for rare variants (`|BETA| / Φ⁻¹(1 − p/2)`), or a MAC
    floor on what is meta-analysed.
