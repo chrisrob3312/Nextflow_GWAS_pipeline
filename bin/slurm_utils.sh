@@ -28,7 +28,9 @@ QC_REQUIRE_STRUCTURE="pcair_pc_merge,duplicates_removed"
 # sample's hapcounts summing to 2 over the modelled ancestries)
 # adapter_relatedness added 1 Dec 2026 (decision GW-11): how the task handled relatives; for a survival trait
 # with SURVIVAL_RELATEDNESS=unrelated, FAIL when the unrelated set is missing or an analysed pair is related
-QC_REQUIRE_GWAS="adapter_stratum_check,adapter_sample_join,adapter_grm_cover,adapter_model_n,adapter_null_converged,adapter_hapcount_sum,adapter_relatedness"
+# adapter_study_term added 1 Dec 2026: the survival traits' study term (COX_STUDY_TERM), the study groups and their
+# merges; FAIL when a merge was needed and could not be made (no STUDY_PERIODS, or a study group without a row)
+QC_REQUIRE_GWAS="adapter_stratum_check,adapter_sample_join,adapter_grm_cover,adapter_model_n,adapter_null_converged,adapter_hapcount_sum,adapter_relatedness,adapter_study_term"
 # What a survival GWAS task with SURVIVAL_RELATEDNESS=unrelated also requires: the unrelated-set step's
 # verdict (step 1a, bin/unrelated_set.R: the kept list holds no pair above SURVIVAL_KIN_THRESH)
 QC_REQUIRE_UNRELATED="unrelated_set"

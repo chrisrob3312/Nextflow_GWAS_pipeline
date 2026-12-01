@@ -126,6 +126,31 @@ SURVIVAL_KIN_THRESH = 0.0884
 #   be considered as primary (the condition of decision GW-11). A warning only: nothing stops.  [a number > 0]
 SURVIVAL_REMOVED_WARN_SHARE = 0.05
 
+## The study term of the survival traits (decided 1 Dec 2026) ------------------------
+# The children come from several treatment studies (STUDY_GROUP_COL, below: study_group). Their event rates differ by
+#   protocol and era, so EFS and OS carry a study term. It works inside each analysis; it is not the ANCESTRY strata
+#   of STRATA_LIST. Plain-language explanation of the choices: docs/WORKFLOW.md, section 3 ("The study term").
+# COX_STUDY_TERM: strata = the main model: Cox stratified on the study group, one SNP hazard ratio from all children,
+#   each study group with its own baseline hazard; covariate = the study group as a factor covariate (reference the
+#   largest group), which assumes the hazard ratio between two studies is the same at every follow-up time. The form
+#   not chosen is fitted too, for the lead SNPs, as the sensitivity analysis: results/gwas/<trait>/
+#   study_term_sensitivity.tsv puts both beside each other. none = no study term. With one study group in an
+#   analysis (e.g. SAMPLE_SUBSET=study_group=REDIAL) the term is a no-op, and the log says so. Binary and
+#   quantitative traits are unchanged.  [strata | covariate | none]
+COX_STUDY_TERM = strata
+# MIN_EVENTS_PER_STUDY: in each analysis (ancestry stratum x trait, on the samples it analyses: after the unrelated
+#   set, the subsets and the landmark), a study group with fewer events than this is merged with a neighbouring
+#   study period, repeatedly, until every group has at least this many: the group with the fewest events first
+#   (tie: the shorter enrolment period), into the group whose enrolment period overlaps it the most (none: the
+#   nearest in time; remaining ties: the closer period midpoint, then fewer events). The same groups serve the
+#   main and the sensitivity model; every merge is logged and written to results/gwas/<trait>/study_merges.tsv.  [whole number >= 1]
+MIN_EVENTS_PER_STUDY = 10
+# STUDY_PERIODS: the enrolment periods, a tab-separated table study_group / enrol_start / enrol_end (years or ISO
+#   dates), from the repo root; start from config/study_periods.template.tsv. Read only when a merge is needed.
+#   Not set (or no row for a study group) and a merge needed: that analysis stops, naming what is missing; the
+#   groups are never merged by another rule.  [a path, or empty]
+STUDY_PERIODS =
+
 ## Subset arms (overall, MRD-positive, MRD-negative) ----------------------------
 # The whole-cohort run (no ARM) adjusts EFS and OS for mrd_level. Each MRD arm runs EFS and OS
 # only, in one MRD group, without an MRD covariate:
@@ -142,18 +167,22 @@ ARM_ALL = mrd_pos,mrd_neg
 #   (nor the subset column itself) may be a trait or a covariate, so a launch that would is refused.  [column names]
 SUBSET_LINKED_COLUMNS = mrd,mrd_level
 # Study-cohort sensitivity (replaces env-MR-MEGA as the planned sensitivity, 17 Nov 2026): the MR-MEGA
-# lead SNPs refitted in the whole cohort (POOLED: cohort PCs) with study_group as a categorical
-# covariate (reference: the largest study group, @largest), a proxy for genotyping chip and treatment era; the other covariates
-# as in the main model. Its reference, pooled_unadjusted, is the same whole-cohort refit without the
-# study_group covariate (cyto_risk stays, as in the main model). Write the SNP list first, then run the
-# reference and let it finish; the study_cohort launch's STEP 2 then writes, per trait,
+# lead SNPs refitted in the whole cohort (POOLED: cohort PCs) with study_group in the model, a proxy for
+# genotyping chip and treatment era; the other covariates as in the main model. Its reference,
+# pooled_unadjusted, is the same whole-cohort refit without study_group (cyto_risk stays, as in the main
+# model; COX_STUDY_TERM=none, so EFS and OS are unadjusted for study there too). In study_cohort the binary
+# and quantitative traits take study_group as a categorical covariate (reference: the largest study group,
+# @largest); EFS and OS take it as their study term instead (since 1 Dec 2026: COX_STUDY_TERM above, strata,
+# with the covariate form beside it in study_term_sensitivity.tsv), so for them FACTOR_COVARIATES' study_group
+# is left out of the task, said in its log. Write the SNP list first, then run the reference and let it
+# finish; the study_cohort launch's STEP 2 then writes, per trait,
 # results/study_cohort/gwas/<trait>/lead_snp_comparison.tsv: each lead SNP of the reference
 # (P_TOTAL < LEAD_SNP_P) beside its study-adjusted estimate; it holds when the direction is the same
 # and P_TOTAL < 0.05 (decided 18 Nov 2026; docs/WORKFLOW.md, "Study-cohort sensitivity"):
 #     bin/mrmega_lead_snps.sh --output results/mrmega/lead_snps.txt results/mrmega/efs/efs.mrmega.result results/mrmega/os/os.mrmega.result
 #     ARM=pooled_unadjusted slurm/submit_full_pipeline.sh     # results/pooled_unadjusted/gwas/<trait>/POOLED.sumstats.gz
 #     ARM=study_cohort slurm/submit_full_pipeline.sh          # refused until the reference's POOLED tables exist
-arm.pooled_unadjusted = STRATA_LIST=POOLED VARIANT_INCLUDE=results/mrmega/lead_snps.txt
+arm.pooled_unadjusted = STRATA_LIST=POOLED VARIANT_INCLUDE=results/mrmega/lead_snps.txt COX_STUDY_TERM=none
 arm.study_cohort = STRATA_LIST=POOLED VARIANT_INCLUDE=results/mrmega/lead_snps.txt FACTOR_COVARIATES=cyto_risk:favorable,study_group:@largest LEAD_SNP_PRIMARY=pooled_unadjusted
 # LEAD_SNP_P: MR-MEGA association P below which bin/mrmega_lead_snps.sh lists a variant (one lead per
 #   500 kb), and the P_TOTAL below which the comparison table takes a lead SNP from the reference.

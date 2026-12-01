@@ -94,7 +94,7 @@ flowchart TD
 | `ANCESTRY_INFERENCE` | QC'd genotypes, GRAF reference, MSP | `ancestry_calls.tsv`, stratified bed/bim/fam per group, local ancestry channel | GWAS, Tractor, PRS |
 | `GWAS_WORKFLOW` (standard) | stratified genotypes x trait, phenotype, covariates, kinship | `<id>.<ancestry>.<trait>.sumstats.gz`, filtered sumstats, significant variants | META, FM, H2, VIS, GxG |
 | `PLINK_TO_VCF` -> `TRACTOR_EXTRACT_TRACTS` | AAC and merged LATINO genotypes + MSP; `meta.tractor_pops` | `<id>.ancdose.<k>.tsv.gz`, `<id>.hapcount.<k>.tsv.gz` per ancestry k | TRACTOR_GENESIS |
-| `TRACTOR_GENESIS` (`bin/tractor_genesis_adapter.R`) | dosages + hapcounts, phenotype, kinship (SLURM survival traits: the unrelated set instead), covariates; `meta.model` | `<prefix>.tractor_genesis.tsv.gz` (sorted by P_JOINT), `.genomic_order.tsv.gz`, `.top_hits.tsv`, `.significant.tsv`, `.heterogeneous.tsv`, `.<anc>_specific.tsv`, `.null_model.rds` | META, GxG |
+| `TRACTOR_GENESIS` (`bin/tractor_genesis_adapter.R`) | dosages + hapcounts, phenotype, kinship (SLURM survival traits: the unrelated set instead), covariates; `meta.model` | `<prefix>.tractor_genesis.tsv.gz` (sorted by P_JOINT), `.genomic_order.tsv.gz`, `.top_hits.tsv`, `.significant.tsv`, `.heterogeneous.tsv`, `.<anc>_specific.tsv`, `.null_model.rds`; a survival trait with a study term also `.study_groups.tsv`, `.study_merges.tsv`, `.study_term_sensitivity.tsv` (section 3) | META, GxG |
 | `META_ANALYSIS` | sumstats grouped by trait across strata | MR-MEGA results, heterogeneity table; SLURM path: `bin/meta_analyze_strata.R` -> `POOLED.ivw_descriptive.sumstats.gz` | FM, H2, PRS, FUNC, GxG |
 | `FINE_MAPPING` | filtered sumstats, LD reference / cohort LD | credible sets, PIPs | COLOC |
 | `COLOCALIZATION` (`COLOC_RUN` = `bin/run_colocalization.R`) | every ancestry-stratified GWAS (standard + Tractor-GENESIS) and the meta/POOLED GWAS; QTL megaset pooled by type (`curated_qtl_sources.yml` via `download_qtl_datasets.R`, `harmonize_qtl.R`); optional cohort LD | per GWAS: `.coloc_susie.tsv`, `.hyprcoloc.tsv`, `.opera.tsv`; per trait: `coloc_combined.tsv`, `coloc_consensus.tsv`, shared / divergent / meta-only tables, PP4 heatmap | REP |
@@ -224,6 +224,88 @@ analyses" with the counts per stratum. Without `--survival_relatedness` (the Nex
 hand) the adapter does as before: with a GRM, a coxme null (stopping without coxme, `coxme required`, unless
 `--allow_unrelated_cox`), without one a Cox model on every sample, and the table says so.
 
+**The study term of the survival traits (decided 1 Dec 2026).** The children come from four treatment studies
+(`study_group`: COG P9900, COG AALL0232/0331, St. Jude Total XV, REDIAL). The studies differ in protocol, era and
+follow-up, so their event rates differ, and each has its own mix of ancestries: left out of the model, study can
+confound a SNP's effect. EFS and OS therefore carry a **study term** (`COX_STUDY_TERM`). It works inside each analysis
+(one ancestry stratum × one trait); it has nothing to do with the ancestry strata of `STRATA_LIST` (EUR, AFR, LAT1, ...,
+POOLED). Three ways to account for study were weighed:
+
+- **(a) A separate GWAS per study**, then a meta-analysis: each study its own model, baseline and SNP effect. **Not done
+  here.** Each study × ancestry stratum would be its own, smaller GWAS (many of them below `MIN_STRATUM_N` or with few
+  events), and per study × ancestry units are the separate, still unbuilt design for MR-MEGA (section 11, CP-29), not
+  this term.
+- **(b) Cox stratified on study: `COX_STUDY_TERM=strata`, the main model.**
+  `coxph(Surv(time, event) ~ SNP + covariates + strata(study_group))`: **one SNP hazard ratio** estimated from all
+  children, while **each study keeps its own baseline hazard**, its own event curve over follow-up, of any shape. A
+  child is only compared with children of the same study at the same follow-up time, and nothing is assumed about how
+  the studies' curves relate to each other.
+- **(c) Study as a covariate: `COX_STUDY_TERM=covariate`, the sensitivity analysis.**
+  `coxph(Surv(time, event) ~ SNP + covariates + study_group)`, the study group a factor (0/1 indicators, reference the
+  largest group): one baseline hazard, moved up or down by a constant factor per study. It **assumes the gap between two
+  studies is the same at every follow-up time** (their hazard ratio is constant), which treatment eras with different
+  relapse timing need not meet. When it holds, (b) and (c) give nearly the same SNP effect; when they disagree, (b) is
+  the one that does not depend on that assumption.
+
+Both forms run in every launch with a study term: the main form for every variant, the other form for the **lead
+SNPs** (`P_TOTAL` or `P_JOINT` below `LEAD_SNP_P`, 1e-5 in this study, in the main model; with `VARIANT_INCLUDE`, every
+listed variant), on the same children and the same study groups. `results/gwas/<trait>/study_term_sensitivity.tsv`
+(STEP 2: every analysed stratum; per chromosome `chr<N>.study_term_sensitivity.tsv` next to each stratum's results)
+puts them side by side: `BETA_TOTAL`, `SE_TOTAL`, `P_TOTAL` (and `P_JOINT`, tractor model) with the suffix
+`_STUDY_STRATA` or `_STUDY_COVARIATE`, the main model's first, then `SAME_DIRECTION` and `TESTABLE_TOTAL`; `BETA` is
+the log hazard ratio per ALT allele (`exp(BETA)` the hazard ratio). `COX_STUDY_TERM=none` switches the term off.
+Binary and quantitative traits are unchanged (`mrd` and `mrd_level` have no study term). With **one study group** among
+the analysed children (e.g. `SAMPLE_SUBSET=study_group=REDIAL`) the term is a no-op: the launch log (for such a
+subset), the job log, the table header (`## study_term=... a no-op here`) and the verdict say so, and nothing fails.
+
+*Where the term enters the engine.* Every SNP is tested by a score test against one null model per stratum × trait
+(above; `docs/methods/SPA_CORRECTION.md`, section 9). The study term is in that null model: under (b) the null is
+stratified on the study groups, so the residuals and risk sets every SNP's score uses are within each study; under (c)
+the study indicators are covariates of the null, and each SNP's score is taken after adjusting for them. The
+saddlepoint correction uses those residuals (`SPA_METHOD=empirical`: one residual distribution per study, the study
+indicators in its projection); the likelihood-ratio refit of a top hit's joint test (below `JOINT_REFIT_P`) refits the
+full model with the same strata or indicators (coxph, or Firth). The frailty arm (`SURVIVAL_RELATEDNESS=frailty`) puts
+the same term into its coxme null. There is no per-SNP Cox fit outside those refits.
+
+*Small studies (`MIN_EVENTS_PER_STUDY`, default 10).* A study with few events in an analysis is a stratum or an
+indicator with almost no information (with 0 events the indicator's coefficient is infinite). Within each analysis, on
+the children it actually analyses (after the unrelated set, the subsets, the end-of-induction landmark and the complete
+cases), a study group with fewer than `MIN_EVENTS_PER_STUDY` events is merged with a neighbouring study period,
+repeatedly, until every group has at least that many events (or one group is left):
+
+1. the group with the **fewest events** goes first (tie: the shorter enrolment period; then the name);
+2. it joins the group whose enrolment period **overlaps its own the most**, in years; if it overlaps none, the group
+   **nearest in time** (the smallest gap between the two periods);
+3. remaining ties: the closer period midpoint, then the group with fewer events (then the name);
+4. the merged group's period is the **span of both**, its events and children the sums; then the next round.
+
+The same merged groups serve the main and the sensitivity model. The enrolment periods come from **`STUDY_PERIODS`**,
+a table you provide: `study_group`, `enrol_start`, `enrol_end`, tab-separated, a year (`1996`), year-month or ISO date
+(`1996-06-30`), both ends included (1996 to 2000 is five years); start from `config/study_periods.template.tsv`. It is
+read only when a merge is needed. **A merge without the table, or without a row for a study group of the analysis, is
+refused**: that task stops before any fit, naming what is missing (`adapter_study_term` FAIL, task status
+`refused_study_merge`); the groups are never merged by another rule. The launcher checks the table before anything is
+queued (its columns, the dates, a group listed twice, no row) and warns about a study group of the phenotype file
+without a row; whether an analysis needs a merge is known only when it runs (after step 1a's unrelated set). Every merge
+is in the job log, e.g.
+`Study merge 1 (AFR / efs): REDIAL (2 events, 2009 to 2014) into COG_AALL0232_0331 (30 events, 2003 to 2011): overlap 3 years -> COG_AALL0232_0331+REDIAL, 32 events, 2003 to 2014`,
+and in `results/gwas/<trait>/study_merges.tsv` (STEP 2, every stratum: `STRATUM TRAIT step merged merged_events
+merged_period into into_events into_period overlap_years gap_years rule new_group new_events new_period`; `rule` says
+which tie-break decided); `study_groups.tsv` beside it lists each study group of each stratum, its children and events,
+and the group it ended in. Every survival table says which form it used (`## study_term=`) and which groups
+(`## study_groups=`: each group with its children and events, and the merges); the verdict `adapter_study_term` (the
+combine gate requires it) and the sample-accounting step `study_groups` record the same per task.
+
+*Where the study-cohort sensitivity (arm E, section 5) fits now.* Arm E asks another question: whether the MR-MEGA lead
+SNPs, found in per-ancestry analyses, hold when study is accounted for in one whole-cohort model. For the binary and
+quantitative traits nothing changes (`study_group` a factor covariate, reference `@largest`). For EFS and OS the main
+model already carries the study term, so `arm.pooled_unadjusted`, the reference, now sets `COX_STUDY_TERM=none` (EFS and
+OS stay unadjusted for study, as before), and `arm.study_cohort` adjusts them through the study term (the settings
+file's `strata`; its `FACTOR_COVARIATES` entry `study_group:@largest` is left out of a survival task, which says so in its
+log, since the study enters once). Its `lead_snp_comparison.tsv` is therefore, for EFS and OS, unadjusted versus
+stratified on study (before 1 Dec 2026: versus study as a covariate, which is now the `_STUDY_COVARIATE` columns of its
+`study_term_sensitivity.tsv`), and names each model's study term (`## primary_study_term=`, `## comparison_study_term=`).
+
 **Survival clock and MRD (decided 17 Nov 2026).** On the SLURM path EFS and OS start at the **end of
 induction** (`TIME_ORIGIN=eoi`, the default; `--time_origin eoi`): the adapter uses `<trait>_time − eoi_day`
 and leaves out, and counts (`sample_accounting.tsv` step `landmark_eoi`), every child whose event or
@@ -325,6 +407,7 @@ Each pair reports Wald and LRT p-values with Bonferroni over pairs and BH FDR.
 | MIX stratum | (none) | `MIX_RETAIN` (`true` default, or `false`) | `false` leaves the bundle's MIX stratum out of the default strata |
 | Run label | (none) | `RUN_LABEL` (empty default) | a sensitivity arm's results go under `results/<RUN_LABEL>/` |
 | Relatives in the survival traits | (not passed: the GRM, coxme, as before) | `SURVIVAL_RELATEDNESS` (`unrelated`, the default, or `frailty`), `SURVIVAL_KIN_THRESH` (0.0884), `SURVIVAL_REMOVED_WARN_SHARE` (0.05); `arm.survival_frailty` | decided 30 Nov 2026 (GW-11): the primary analysis on one cohort-wide unrelated set (section 3); the frailty on everyone as `ARM=survival_frailty`; a launch whose `SURVIVAL_RELATEDNESS` is not the settings file's needs a `RUN_LABEL`, so the primary results are not overwritten |
+| Study term of the survival traits | (not passed: none, and every table says so) | `COX_STUDY_TERM` (built-in `none`; this study `strata`, or `covariate`), `MIN_EVENTS_PER_STUDY` (10), `STUDY_PERIODS` (empty: the enrolment-period table you provide; template `config/study_periods.template.tsv`); the column is `STUDY_GROUP_COL` | decided 1 Dec 2026 (section 3, "The study term"): the main model stratified on the study group, the covariate form for the lead SNPs beside it; a study group with too few events merged with a neighbouring study period, a merge without the periods refused; a launch whose `COX_STUDY_TERM` is not the settings file's needs a `RUN_LABEL`; the study column cannot also be `COX_STRATA`, in `COX_EXTRA_COVARIATES` or in `COVARIATES` (a `FACTOR_COVARIATES` entry on it is left out of the survival tasks); survival traits only |
 | Covariates | `covariate_cols`, `gxg_covariates` | `COVARIATES` (default: the bundle's `phenotypes/covariates.txt`, this study `sex, age_at_diagnosis, wbc_dx_log10, cyto_risk`, then `PC1..PC<N_PCS_MODEL>`) | the launcher refuses a name that is not a column, the adapter a non-numeric one that `FACTOR_COVARIATES` does not declare; the list used is written as `## covariates=` above every results table |
 | Categorical covariates | (none) | `FACTOR_COVARIATES` (this study `cyto_risk:favorable`) | `column:reference_level` or `column:@largest` (the level with the most analysed samples); 0/1 indicators for the other levels among the analysed samples, added to the model if `COVARIATES` lacks the column; the expansion is written as `## factor_covariates=` and filed as `adapter_factor_covariates` (INFO, with the count per level) |
 | PCs in the model | (in `covariate_cols`) | `N_PCS_MODEL` (5) | how many to use: see "How many PCs" below |
@@ -390,7 +473,12 @@ ARM=study_cohort slurm/submit_full_pipeline.sh           # once the reference ha
 `LEAD_SNP_PRIMARY=pooled_unadjusted`. `arm.pooled_unadjusted` is the same whole-cohort refit without the
 study covariate: `STRATA_LIST=POOLED` and the same `VARIANT_INCLUDE`, with the settings file's
 `FACTOR_COVARIATES=cyto_risk:favorable`, so the two models differ only in `study_group` (cytogenetic risk
-is in both, as in the main model).
+is in both, as in the main model). **Since 1 Dec 2026** EFS and OS carry the study term in every launch (section 3,
+"The study term"), so `arm.pooled_unadjusted` also sets `COX_STUDY_TERM=none`, and in `arm.study_cohort` EFS and OS
+take `study_group` as their study term (stratified, the settings file's `strata`) rather than as a factor: a survival
+task leaves the `study_group:@largest` entry out of its `--factor_covariates` and says so in its log; the binary and
+quantitative traits keep it. For EFS and OS the comparison is therefore unadjusted versus stratified on study, and the
+study-cohort launch's `study_term_sensitivity.tsv` adds study as a covariate for every lead SNP.
 
 **The comparison table (decided 18 Nov 2026).** With `LEAD_SNP_PRIMARY` set, STEP 2 of the study-cohort
 launch runs `bin/lead_snp_comparison.sh` per trait and writes
@@ -410,7 +498,7 @@ se_primary p_primary beta_comparison se_comparison p_comparison same_direction h
 primary), `untested_in_comparison` (NA there) and `missing_from_comparison`. A lead SNP missing from, or
 untested in, the comparison model **never holds**; each is counted apart, and the job log names the missing ones. The
 `##` lines state both rules, both inputs with their `n`, `covariates`, `factor_covariates`,
-`variant_include` and `relatedness` (a warning when the two handled relatives differently), the covariates only one model has (`covariates_comparison_only`: the `study_group`
+`variant_include`, `relatedness` (a warning when the two handled relatives differently) and, for a survival trait, `study_term` and `study_groups` (1 Dec 2026), the covariates only one model has (`covariates_comparison_only`: the `study_group`
 indicators), and the counts (`n_lead`, `n_holds`, `n_does_not_hold`, `n_missing_from_comparison`,
 `n_untested_in_comparison`). With no lead SNP the file has the `##` lines, a `## note=` saying so and the
 column header, and the job goes on (exit 0). The launcher refuses `ARM=study_cohort` (a dry run warns)
@@ -522,7 +610,9 @@ GxG hit selection and the Nextflow region / MAGMA / lambda steps read that line,
 such a file and refuse an explicit `P_JOINT` (30 Nov 2026); a per-stratum table keeps `P_JOINT`, Tractor's
 joint test. With fewer than two analysed strata no pooled file is written. On a
 launch with `LEAD_SNP_PRIMARY` (the study-cohort arm) it also writes `lead_snp_comparison.tsv`
-(section 5). PRS adds the local-ancestry partial scores, and
+(section 5). For a survival trait with a study term (`COX_STUDY_TERM`, section 3) it gathers every analysed stratum's
+`study_groups.tsv`, `study_merges.tsv` and `study_term_sensitivity.tsv` into one of each for the trait (chr1's groups
+and merges, which every chromosome repeats; the sensitivity rows of every chromosome). PRS adds the local-ancestry partial scores, and
 GxG reports every interaction pooled, per stratum, and for ancestry
 modification.
 
@@ -551,8 +641,11 @@ host, env and the sha256 of its yml (from `envs.tsv`), the sha256 of the job scr
 line, the md5 of each input, start, end and exit status. For GWAS tasks it also holds the adapter's
 counts from `<output_prefix>.run_counts.tsv`: `n_null` (samples in the null model), `n_tested`,
 `n_pass_mac`, `n_failed`, and `task_status` (`ok`, `skipped_below_min_stratum_n`, or
-`refused_zero_events`). The counts file itself also holds `n_events` (survival; `n_cases` for a binary
-trait), `null_converged`, `null_warnings` and `frailty_variance` (coxme only, per unit of the GRM); other steps
+`refused_zero_events`, or `refused_study_merge` when the study groups needed merging and could not be). The counts file
+itself also holds `n_events` (survival; `n_cases` for a binary trait), `null_converged`, `null_warnings`,
+`frailty_variance` (coxme only, per unit of the GRM), `study_term` (`strata`, `covariate`, `none`, or `strata_noop` /
+`covariate_noop` with one study group), `n_study_groups`, `n_study_merges` and `n_study_sensitivity` (the lead SNPs
+refitted with the other form); `params.tsv` has `SURVIVAL_STUDY_TERM`, the study term in words; other steps
 have `NA` there. Each task writes its own file, so concurrent array tasks never write to the same
 file. The row is written when the task starts, before the env is activated, and rewritten when it
 ends: a task that fails at activation still has a row, a task killed by Slurm's time limit records
@@ -611,7 +704,7 @@ is there and did not fail. "The check did not run" and "the check passed" are ke
 |---|---|---|---|
 | step 0 -> 1 | every GWAS task, before the adapter; step 1a | `pcair_pc_merge`: every row of each `*.phenotypes.with_pcs.tsv` has its PCs; `duplicates_removed`: the duplicate / MZ check ran (below) | `bin/ingest_structure.R` (`pcair_pc_merge` once per file: cohort and each stratum), or the comparator `bin/genesis_pcair_pcrelate.R` |
 | step 1a -> 1 | every survival GWAS task with `SURVIVAL_RELATEDNESS=unrelated`, before the adapter (`QC_REQUIRE_UNRELATED`) | `unrelated_set`: the cohort-wide unrelated set, read back from disk, holds no pair above `SURVIVAL_KIN_THRESH` (`FAIL` when it does, is missing, or the kinship was refused) | `bin/unrelated_set.R` (step 1a) |
-| step 1 -> 2 | the combine job, before combining | `adapter_stratum_check` (samples belong to the stratum; `INFO` when no strata file), `adapter_sample_join` (phenotype and Tractor samples overlap), `adapter_grm_cover` (every joined sample is in the GRM; `INFO` without `--kinship`), `adapter_model_n` (the null model was fitted on exactly the complete cases; `INFO` for a stratum skipped below `MIN_STRATUM_N`), `adapter_null_converged` (the null fit converged, with its warnings, e.g. coxph's "coefficient may be infinite" naming the covariate; `INFO` when the fitter reports no convergence, `FAIL` for a survival trait with no event, which also stops the task), `adapter_hapcount_sum` (every sample's hapcounts over the modelled ancestries sum to 2 at every variant; a `FAIL` also stops the task; `INFO` for a one-ancestry stratum without a hapcount file), `adapter_relatedness` (1 Dec 2026: a survival trait with `--survival_relatedness unrelated` analysed only members of the unrelated set and no pair of them is above the threshold; a `FAIL`, when the set is missing or a pair is related, also stops the task; `INFO` for every other task, naming what it does with relatives) | `bin/tractor_genesis_adapter.R`, every task |
+| step 1 -> 2 | the combine job, before combining | `adapter_stratum_check` (samples belong to the stratum; `INFO` when no strata file), `adapter_sample_join` (phenotype and Tractor samples overlap), `adapter_grm_cover` (every joined sample is in the GRM; `INFO` without `--kinship`), `adapter_model_n` (the null model was fitted on exactly the complete cases; `INFO` for a stratum skipped below `MIN_STRATUM_N`), `adapter_null_converged` (the null fit converged, with its warnings, e.g. coxph's "coefficient may be infinite" naming the covariate; `INFO` when the fitter reports no convergence, `FAIL` for a survival trait with no event, which also stops the task), `adapter_hapcount_sum` (every sample's hapcounts over the modelled ancestries sum to 2 at every variant; a `FAIL` also stops the task; `INFO` for a one-ancestry stratum without a hapcount file), `adapter_relatedness` (1 Dec 2026: a survival trait with `--survival_relatedness unrelated` analysed only members of the unrelated set and no pair of them is above the threshold; a `FAIL`, when the set is missing or a pair is related, also stops the task; `INFO` for every other task, naming what it does with relatives), `adapter_study_term` (1 Dec 2026: the study term of a survival trait, its groups and merges, `PASS`; `INFO` for a binary or quantitative trait, without a study term, or when it is a no-op; a `FAIL`, when the study groups needed a merge and the enrolment periods were missing or lacked a group, also stops the task) | `bin/tractor_genesis_adapter.R`, every task |
 
 `structure_ingest` (`PASS`, or `FAIL` with the reason the ingest refused) is filed too, for the
 record; the ingest's refusal already stops the launch through the job dependency.
@@ -620,7 +713,8 @@ Sample-accounting rows, in order: structure step `phenotype_to_fam` (bundle) or
 `phenotype_to_genotype` and `sample_include` (comparator), `duplicates`, `stratum`, `pc_merge`; step 1a
 `unrelated_set` (per stratum and for the cohort); adapter
 `phenotype_input`, `stratum`, `tractor_join`, `sample_subset` (with `SAMPLE_SUBSET`), `unrelated_set` (a
-survival trait with the unrelated set), `grm_intersection`,
+survival trait with the unrelated set), `grm_intersection`, `study_groups` (a survival trait with a study term: the
+groups, their events and the merges; no sample leaves),
 `landmark_eoi` (survival, `TIME_ORIGIN=eoi`), `complete_cases`,
 `min_stratum_n`, `model_n`. A phenotype row of a sample that was never genotyped is dropped
 before the PC merge, and counted; a genotyped sample left without PCs is a `FAIL`, not a silent
@@ -683,6 +777,20 @@ Recorded here so that what is missing is not mistaken for what is done. Each ite
   covariates and `COX_EXTRA_COVARIATES` (17 Nov 2026); neither stratifies on `COX_STRATA`, which is off by
   default. GxG's own ancestry grouping (`PRIMARY_ANCESTRIES`, the GRAF-ANC code table) is still written in
   `bin/run_gxg_interaction.R` / `bin/ancestry_config.R`, not in the settings file.
+- **The study term of the survival traits: what it does not do (1 Dec 2026; section 3).** (1) Option (a), a separate GWAS
+  per study, is not built: that is the per study × ancestry unit item above (CP-29). (2) GxG (`bin/run_gxg_interaction.R`)
+  and PRS validation (`bin/calculate_prs_admixed.R`) fit their Cox models without the study term, as before; adding it
+  there is open. (3) The Nextflow path does not pass `--study_term`: EFS and OS have no study term there, and every table
+  says so (`## study_term=none ...`). (4) The launcher checks `STUDY_PERIODS`' format and warns about a study group
+  without a row, but cannot know which analyses will need a merge (that depends on step 1a's unrelated set, made after
+  the launch): an analysis that needs one and cannot make it stops when it runs (its chromosomes, then its combine
+  job). (5) The other form is fitted for the lead SNPs only; `COX_STUDY_TERM=covariate RUN_LABEL=<label>` runs it
+  genome-wide. The side-by-side table has `SAME_DIRECTION` but no "holds" rule: none was decided for it (the 18 Nov rule
+  of the study-cohort table could be reused). (6) The coxme frailty arm with the study term (strata or indicators in the
+  coxme null) is not run here: coxme is not installed in the test environment. (7) While adding the term, the
+  likelihood-ratio refit of the joint test was found to have entered any Cox strata (`COX_STRATA`) as factor covariates
+  (`survival::strata()` written inside the formula, which coxph does not take as strata); fixed, with a test. `COX_STRATA`
+  is empty in this study, so its results were not affected.
 - **The Nextflow path** has no categorical covariates (`FACTOR_COVARIATES`) and no settings file: it reads
   `nextflow.config` / `-params-file`. `config/gwas_settings.txt` is the SLURM path's.
 - **Study-cohort sensitivity, the comparison: done** (`bin/lead_snp_comparison.sh`, STEP 2 of

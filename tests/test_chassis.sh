@@ -81,10 +81,17 @@ if [[ "${1:-}" == */tractor_genesis_adapter.R ]]; then
         printf '%s\nCHR\tPOS\tID\tREF\tALT\tN\tP_JOINT\tMAC_EUR\tBETA_EUR\tSE_EUR\tP_EUR%s\n%s\t100\t%s:100\tA\tG\t120\t0.5\t30\t0.1\t0.05\t0.04%s\n' \
             "${!mv:-## covariates=${cov}}" "$th" "$chr" "$chr" "$tv" | gzip > "${out}.tractor_genesis.genomic_order.tsv.gz"
     fi
+    # with --study_term (a survival task, COX_STUDY_TERM; 1 Dec 2026): the study tables the adapter writes next to its results
+    stt=""; sn=""; ch=""; prev=""; for a in "$@"; do [[ "$prev" == --study_term ]] && stt="$a"; [[ "$prev" == --stratum ]] && sn="$a"; [[ "$prev" == --chromosome ]] && ch="$a"; prev="$a"; done
+    if [[ "$st" == ok && -n "$stt" && "$stt" != none ]]; then
+        printf 'STRATUM\tTRAIT\tSTUDY_TERM\tstudy_group\tn\tevents\tenrol_start\tenrol_end\tgroup\tgroup_n\tgroup_events\n%s\tstub\t%s\tREDIAL\t3\t1\t2009\t2014\tSJ_TXV+REDIAL\t9\t12\n' "$sn" "$stt" > "${out}.study_groups.tsv"
+        printf 'STRATUM\tTRAIT\tstep\tmerged\tinto\n%s\tstub\t1\tREDIAL\tSJ_TXV\n' "$sn" > "${out}.study_merges.tsv"
+        printf '## stratum=%s\n## selection=stub\n## columns=stub\nSTRATUM\tID\tP_TOTAL_STUDY_STRATA\n%s\t%s:100\t0.5\n' "$sn" "$sn" "$ch" > "${out}.study_term_sensitivity.tsv"
+    fi
     # and its QC verdicts (bin/qc_assert.R): PASS, INFO for the model when skipped, FAIL for the id
     # named in FAKE_ADAPTER_QC_FAIL
     mkdir -p "${GWAS_QC_DIR}/assertions.d"
-    for id in adapter_stratum_check adapter_sample_join adapter_grm_cover adapter_model_n adapter_null_converged adapter_hapcount_sum adapter_relatedness; do
+    for id in adapter_stratum_check adapter_sample_join adapter_grm_cover adapter_model_n adapter_null_converged adapter_hapcount_sum adapter_relatedness adapter_study_term; do
         v=PASS; [[ "$id" == adapter_model_n && "$st" != ok ]] && v=INFO; [[ "$id" == "${FAKE_ADAPTER_QC_FAIL:-}" ]] && v=FAIL
         printf '%s\t%s\t%s\tstub adapter %s\n' "$id" "$v" "${FAKE_N_NULL:-120}" "$out" > "${GWAS_QC_DIR}/assertions.d/${id}.stub.$$.tsv"
     done
@@ -400,8 +407,13 @@ out="$(cd /tmp && env "${SITE[@]}" STRATA_LIST=POOLED,EUR "$L" --dry-run 2>&1)";
 [[ $rc -ne 0 ]] && has "$out" "POOLED is the whole cohort; list it alone" && ok "STRATA_LIST=POOLED,EUR: refused (the cohort would be counted twice)" || bad "pooled+eur: rc=$rc"
 out="$(cd /tmp && DRY_RUN=1 VARIANT_INCLUDE=results/mrmega/lead_snps.txt FACTOR_COVARIATES=cyto_risk:favorable,study_group:@largest bash "$G" POOLED efs survival 2>&1)"
 grep -q -- "--tractor_prefix ${C}/data/tractor/cohort/chr1 " <<< "$out" && grep -q -- "--variant_include ${C}/results/mrmega/lead_snps.txt" <<< "$out" \
-    && grep -q -- '--factor_covariates cyto_risk:favorable,study_group:@largest' <<< "$out" && grep -q -- "--phenotype ${C}/results/pcair/cohort.phenotypes.with_pcs.tsv" <<< "$out" \
-    && ok "POOLED task: data/tractor/cohort/ files, cohort PCs, VARIANT_INCLUDE and study_group a factor (reference @largest)" || bad "pooled task: $(tail -1 <<< "$out")"
+    && grep -q -- '--study_term strata --study_col study_group ' <<< "$out" && grep -q -- '--factor_covariates cyto_risk:favorable ' <<< "$out" \
+    && has "$out" "Study term: study_group is this survival trait's study term (COX_STUDY_TERM=strata), so FACTOR_COVARIATES' study_group:@largest is left out of its --factor_covariates" \
+    && grep -q -- "--phenotype ${C}/results/pcair/cohort.phenotypes.with_pcs.tsv" <<< "$out" \
+    && ok "POOLED survival task: data/tractor/cohort/ files, cohort PCs, VARIANT_INCLUDE; study_group its study term (strata, 1 Dec 2026), so FACTOR_COVARIATES' study_group:@largest is left out of it, said in the log" || bad "pooled task: $(tail -2 <<< "$out")"
+out="$(cd /tmp && DRY_RUN=1 VARIANT_INCLUDE=results/mrmega/lead_snps.txt FACTOR_COVARIATES=cyto_risk:favorable,study_group:@largest bash "$G" POOLED mrd binary 2>&1)"
+grep -q -- '--factor_covariates cyto_risk:favorable,study_group:@largest' <<< "$out" && ! grep -q -- '--study_' <<< "$out" && ! has "$out" "Study term:" \
+    && ok "POOLED binary task: study_group stays a factor (reference @largest), no study term" || bad "pooled binary task: $(tail -1 <<< "$out")"
 out="$(cd /tmp && env "${SITE[@]}" ARM=study_cohort "$L" 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "VARIANT_INCLUDE=results/mrmega/lead_snps.txt: ${C}/results/mrmega/lead_snps.txt is missing or lists no variant" && ok "ARM=study_cohort before the lead-SNP list exists: a launch refuses" || bad "study arm: rc=$rc $(tail -2 <<< "$out")"
 printf 'MarkerName\tChromosome\tPosition\tEA\tNEA\tNcohort\tP-value_association\n1:100:A:G\t1\t100\tG\tA\t3\t1e-9\n1:200000:A:G\t1\t200000\tG\tA\t3\t1e-10\n1:900000:A:G\t1\t900000\tG\tA\t3\t1e-8\n2:5:A:G\t2\t5\tG\tA\t3\t0.5\n' > "${W}/m.result"
@@ -863,7 +875,7 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !requireNam
     RD="$(ls -d "${C}"/results/run_record/*/ | head -1)"; RD="${RD%/}"
     ex="$(awk -F'\t' 'NR > 1 {print $1, $14}' "${RD}/trace.tsv" | sort | uniq -c | tr -s ' ' | paste -sd'|' -)"
     [[ "$ex" == " 1 combine 0| 22 gwas 0| 1 pcair 0| 1 unrelated_set 0" ]] && grep -q "QC GATE: passed (pcair_pc_merge,duplicates_removed,unrelated_set)" "${C}"/logs/gwas_os_EUR_*_1.out \
-        && grep -q "QC GATE: passed (adapter_stratum_check,adapter_sample_join,adapter_grm_cover,adapter_model_n,adapter_null_converged,adapter_hapcount_sum,adapter_relatedness)" "${C}"/logs/combine_os_*.out \
+        && grep -q "QC GATE: passed (adapter_stratum_check,adapter_sample_join,adapter_grm_cover,adapter_model_n,adapter_null_converged,adapter_hapcount_sum,adapter_relatedness,adapter_study_term)" "${C}"/logs/combine_os_*.out \
         && ok "launch: survival GWAS tasks gate on pcair_pc_merge, duplicates_removed and unrelated_set, combine on the adapter's seven ids; all pass" || bad "e2e gates: $ex"
     QA="${RD}/qc/qc_assertions.tsv"; SA="${RD}/qc/sample_accounting.tsv"
     [[ "$(awk -F'\t' '$1 == "pcair_pc_merge" && $2 == "PASS"' "$QA" | wc -l)" -eq 5 ]] && grep -q $'^structure_ingest\tPASS\t8\t' "$QA" && grep -q $'^duplicates_removed\tPASS\t0\t' "$QA" \
@@ -1751,6 +1763,188 @@ else
     echo "  (real R with data.table, optparse, survival and Matrix not available: GW-11 adapter checks skipped)"
 fi
 
+section "Study term of the survival models (1 Dec 2026): strata(study group) the main model, the covariate form for the lead SNPs, small study groups merged by enrolment period"
+# The settings, the task command lines and the launch (no R needed)
+out="$(SETTINGS_FILE=none bash -c 'source "$1/bin/run_record.sh"; printf "%s|%s|[%s]" "$(rr_default COX_STUDY_TERM)" "$(rr_default MIN_EVENTS_PER_STUDY)" "$(rr_default STUDY_PERIODS)"' _ "$C")"
+o2="$(bash -c 'source "$1/bin/run_record.sh"; printf "%s|%s|[%s]" "$(rr_default COX_STUDY_TERM)" "$(rr_default MIN_EVENTS_PER_STUDY)" "$(rr_default STUDY_PERIODS)"' _ "$C")"
+[[ "$out" == "none|10|[]" && "$o2" == "strata|10|[]" ]] && grep -qx $'study_group\tenrol_start\tenrol_end' "${C}/config/study_periods.template.tsv" \
+    && [[ "$(grep -v '^#' "${C}/config/study_periods.template.tsv" | wc -l)" -eq 1 ]] \
+    && ok "COX_STUDY_TERM: built-in none, this study strata; MIN_EVENTS_PER_STUDY 10; STUDY_PERIODS unset; the template has the three columns and no row" || bad "study defaults: $out / $o2"
+out="$(cd /tmp && DRY_RUN=1 bash "$G" EUR efs survival 2>&1)"; cmd="$(grep '^\[DRY-RUN\] Rscript' <<< "$out")"
+has "$cmd" "--time_origin eoi --eoi_col eoi_day --study_term strata --study_col study_group --min_events_per_study 10 --study_sensitivity_p 1e-5 " && ! has "$cmd" "--study_periods" \
+    && ok "survival task: --study_term strata --study_col study_group --min_events_per_study 10, the lead SNPs at LEAD_SNP_P (1e-5); no --study_periods while STUDY_PERIODS is unset" || bad "study flags: $cmd"
+out="$(cd /tmp && DRY_RUN=1 STUDY_PERIODS=config/sp.tsv bash "$G" EUR efs survival 2>&1)"; o2="$(cd /tmp && DRY_RUN=1 COX_STUDY_TERM=none bash "$G" EUR efs survival 2>&1)"
+has "$out" "--study_periods ${C}/config/sp.tsv " && ! has "$o2" "--study_" \
+    && ok "STUDY_PERIODS (relative: from the repo root) reaches the task; COX_STUDY_TERM=none: no study flag at all" || bad "periods flag: $(grep -o -- '--study.*' <<< "$out$o2")"
+same=1
+for t in "mrd binary" "mrd_level quantitative"; do
+    a="$(cd /tmp && DRY_RUN=1 COX_STUDY_TERM=strata bash "$G" EUR $t 2>&1)"; b="$(cd /tmp && DRY_RUN=1 COX_STUDY_TERM=none MIN_EVENTS_PER_STUDY=3 STUDY_PERIODS=x.tsv bash "$G" EUR $t 2>&1)"
+    [[ "$a" == "$b" ]] && ! has "$a" "--study_" || same=0
+done
+[[ $same == 1 ]] && ok "binary and quantitative tasks unchanged: no study flag, identical whatever COX_STUDY_TERM, MIN_EVENTS_PER_STUDY or STUDY_PERIODS say" || bad "binary / quantitative tasks changed by the study term"
+out="$(cd /tmp && env "${SITE[@]}" "$L" --dry-run 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] && ! has "$out" "WARNING" && grep -qP '^  COX_STUDY_TERM\tstrata\tsettings$' <<< "$out" && grep -qP '^  MIN_EVENTS_PER_STUDY\t10\tsettings$' <<< "$out" \
+    && grep -qP '^  SURVIVAL_STUDY_TERM\tstrata: the main model is Cox stratified on study_group .*STUDY_PERIODS=not set: an analysis that needs a merge stops, naming what is missing\)\tderived$' <<< "$out" \
+    && has "$out" "Study term: COX_STUDY_TERM=strata: strata: the main model is Cox stratified on study_group" \
+    && ok "default dry run: params.tsv has COX_STUDY_TERM strata, MIN_EVENTS_PER_STUDY 10 (settings) and SURVIVAL_STUDY_TERM, the study term in words; the launch log says it; no warning" || bad "launch: rc=$rc $(grep -i 'study\|WARNING' <<< "$out" | head -5)"
+out="$(cd /tmp && env "${SITE[@]}" COX_STUDY_TERM=covariate "$L" --dry-run 2>&1)"; rc=$?
+o2="$(cd /tmp && env "${SITE[@]}" COX_STUDY_TERM=covariate RUN_LABEL=study_covariate "$L" --dry-run 2>&1)"; rc2=$?
+o3="$(cd /tmp && env "${SITE[@]}" COX_STUDY_TERM=none TRAITS_LIST=mrd,mrd_level "$L" --dry-run 2>&1)"; rc3=$?
+[[ $rc -eq 2 && $rc2 -eq 0 && $rc3 -eq 0 ]] && has "$out" "REFUSED: COX_STUDY_TERM=covariate, but this study's main survival model has the study term strata (${C}/config/gwas_settings.txt): run it with a RUN_LABEL" \
+    && has "$o2" "Study term: COX_STUDY_TERM=covariate: covariate: the main model has study_group as a factor covariate" && ! has "$o3" "Study term:" \
+    && ok "COX_STUDY_TERM other than the settings file's: refused without a RUN_LABEL (it would overwrite the main results), accepted with one; no survival trait: nothing to refuse" || bad "study label: $rc/$rc2/$rc3 $(grep REFUSED <<< "$out$o2$o3")"
+out="$(cd /tmp && env "${SITE[@]}" COX_STUDY_TERM=bogus MIN_EVENTS_PER_STUDY=0 "$L" --dry-run 2>&1)"; rc=$?
+o2="$(cd /tmp && env "${SITE[@]}" COX_STRATA=study_group COX_EXTRA_COVARIATES= "$L" --dry-run 2>&1)"; rc2=$?
+o3="$(cd /tmp && env "${SITE[@]}" COX_EXTRA_COVARIATES=mrd_level,study_group "$L" --dry-run 2>&1)"; rc3=$?
+o4="$(cd /tmp && env "${SITE[@]}" COVARIATES=sex,age_at_diagnosis,study_group "$L" --dry-run 2>&1)"; rc4=$?
+[[ $rc -eq 2 && $rc2 -eq 2 && $rc3 -eq 2 && $rc4 -eq 2 ]] && has "$out" "REFUSED: COX_STUDY_TERM=bogus; use strata, covariate or none" && has "$out" "REFUSED: MIN_EVENTS_PER_STUDY=0; use a whole number >= 1" \
+    && has "$o2" "REFUSED: COX_STRATA=study_group is the study column, which COX_STUDY_TERM=strata already puts in the survival model" \
+    && has "$o3" "REFUSED: COX_EXTRA_COVARIATES names study_group, the study column" && has "$o4" "REFUSED: COVARIATES names study_group, the study column" \
+    && ok "refused before anything is queued: COX_STUDY_TERM / MIN_EVENTS_PER_STUDY outside their domains; the study column also COX_STRATA, COX_EXTRA_COVARIATES or COVARIATES" || bad "study refusals: $rc/$rc2/$rc3/$rc4 $(grep REFUSED <<< "$out$o2$o3$o4")"
+# STUDY_PERIODS checked at launch (the adapter checks it again)
+printf 'study_group\tenrol_start\tenrol_end\nCOG_P9900\t1996\t2000\nSJ_TXV\t2000-13\t2007\n' > "${C}/config/sp_bad.tsv"
+printf 'study_group\tenrol_start\tenrol_end\nCOG_P9900\t1996\t2000\nSJ_TXV\t2000\t2007\n' > "${C}/config/sp_part.tsv"
+printf '# periods\nstudy_group\tenrol_start\tenrol_end\nCOG_P9900\t1996\t2000\nCOG_AALL0232_0331\t2002\t2006-06\nSJ_TXV\t2000-01-01\t2007-12-31\nREDIAL\t2009\t2014\n' > "${C}/config/sp_ok.tsv"
+o1="$(cd /tmp && env "${SITE[@]}" STUDY_PERIODS=config/nope.tsv "$L" --dry-run 2>&1)"; r1=$?
+o2="$(cd /tmp && env "${SITE[@]}" STUDY_PERIODS=config/nope.tsv "$L" 2>&1)"; r2=$?
+o3="$(cd /tmp && env "${SITE[@]}" STUDY_PERIODS=config/study_periods.template.tsv "$L" --dry-run 2>&1)"
+o4="$(cd /tmp && env "${SITE[@]}" STUDY_PERIODS=config/sp_bad.tsv "$L" --dry-run 2>&1)"
+[[ $r1 -eq 0 && $r2 -eq 2 && ! -d "${C}/results/run_record" ]] && has "$o1" "WARNING: STUDY_PERIODS=config/nope.tsv: ${C}/config/nope.tsv is missing or empty (start from config/study_periods.template.tsv) (a launch would refuse)" \
+    && has "$o2" "REFUSED: STUDY_PERIODS=config/nope.tsv" && has "$o3" "it lists no study group (a header only: copy config/study_periods.template.tsv and fill it in)" \
+    && has "$o4" "sp_bad.tsv line 3: SJ_TXV: enrol_start \"2000-13\" / enrol_end \"2007\": use a year (2004), a year and month (2004-06) or an ISO date (2004-06-30)" \
+    && ok "STUDY_PERIODS checked at launch: a missing file (the dry run warns, a launch refuses before queuing), the template itself (no row), a value that is no year or date (naming the line)" || bad "periods at launch: $r1/$r2 $(grep -h 'STUDY_PERIODS' <<< "$o1$o2$o3$o4" | head -4)"
+o1="$(cd /tmp && env "${SITE[@]}" STUDY_PERIODS=config/sp_part.tsv "$L" --dry-run 2>&1)"; r1=$?; o2="$(cd /tmp && env "${SITE[@]}" STUDY_PERIODS=config/sp_ok.tsv "$L" --dry-run 2>&1)"; r2=$?
+o3="$(cd /tmp && env "${SITE[@]}" STUDY_PERIODS=config/nope.tsv TRAITS_LIST=mrd,mrd_level "$L" --dry-run 2>&1)"
+[[ $r1 -eq 0 && $r2 -eq 0 ]] && has "$o1" "WARNING: STUDY_PERIODS=config/sp_part.tsv has no row for the study group REDIAL (in ${C}/data/handoff/phenotypes/phenotypes.tsv): an analysis with REDIAL that needs a merge stops, naming it" \
+    && has "$o1" "no row for the study group COG_AALL0232_0331" && ! has "$o2" "WARNING" && ! has "$o3" "WARNING: STUDY_PERIODS" \
+    && ok "a periods table without a row for a study group of the phenotype file: a warning naming it (only an analysis needing a merge stops); a complete one: none; no survival trait: not read" || bad "periods rows: $(grep -h WARNING <<< "$o1$o2$o3" | head -3)"
+cut -f1-15 "${C}/data/handoff/phenotypes/phenotypes.tsv" > "${W}/no_study_group.tsv"
+out="$(cd /tmp && env "${SITE[@]}" PHENO_IN="${W}/no_study_group.tsv" REQUIRED_COLUMNS=protocol "$L" 2>&1)"; rc=$?
+o2="$(cd /tmp && env "${SITE[@]}" PHENO_IN="${W}/no_study_group.tsv" REQUIRED_COLUMNS=protocol COX_STUDY_TERM=none RUN_LABEL=nostudy "$L" --dry-run 2>&1)"
+[[ $rc -eq 2 ]] && has "$out" "REFUSED: efs: column study_group is not in ${W}/no_study_group.tsv" && ! has "$o2" "column study_group" \
+    && ok "a phenotype file without study_group: a launch with the study term refuses, naming the trait; with COX_STUDY_TERM=none it is not needed" || bad "no study column: rc=$rc $(grep -h 'study_group' <<< "$out$o2" | head -2)"
+rm -rf "${W}/sgb"; cp -r "${C}/data/handoff" "${W}/sgb"; cut -f1-15 "${C}/data/handoff/phenotypes/phenotypes.tsv" > "${W}/sgb/phenotypes/phenotypes.tsv"
+awk -F'\t' -v OFS='\t' -v b="$(stat -c %s "${W}/sgb/phenotypes/phenotypes.tsv")" '$1 == "phenotypes/phenotypes.tsv" {$3 = b} {print}' "${W}/sgb/manifest.tsv" > "${W}/sgb/m.tmp" && mv "${W}/sgb/m.tmp" "${W}/sgb/manifest.tsv"
+out="$(env REQUIRED_COLUMNS=protocol EOI_PROTOCOL_DAY= COLUMN_LEVELS=mrd_level:1/2/3/4 "${C}/bin/check_handoff_bundle.sh" "${W}/sgb" --no-sha --allow-missing-tools 2>&1)"; rc=$?
+o2="$(env REQUIRED_COLUMNS=protocol EOI_PROTOCOL_DAY= COLUMN_LEVELS=mrd_level:1/2/3/4 COX_STUDY_TERM=none "${C}/bin/check_handoff_bundle.sh" "${W}/sgb" --no-sha --allow-missing-tools 2>&1)"
+[[ $rc -ne 0 ]] && has "$out" "phenotypes.tsv lacks column 'study_group' (needed by COX_STUDY_TERM, the survival traits' study term (STUDY_GROUP_COL)" && ! has "$o2" "lacks column 'study_group'" \
+    && ok "the bundle checker reads the same settings: the study term needs study_group; COX_STUDY_TERM=none does not" || bad "checker: rc=$rc $(grep -h study_group <<< "$out$o2" | head -2)"
+# arm E: the reference is unadjusted for study in every trait; the adjusted arm adjusts EFS / OS through the study term
+out="$(cd /tmp && env "${SITE[@]}" ARM=pooled_unadjusted "$L" --dry-run 2>&1)"; rc=$?
+o2="$(cd /tmp && env "${SITE[@]}" ARM=study_cohort TRAITS_LIST=os "$L" --dry-run 2>&1)"
+[[ $rc -eq 0 ]] && grep -qP '^  COX_STUDY_TERM\tnone\tarm:pooled_unadjusted$' <<< "$out" && has "$out" "Study term: COX_STUDY_TERM=none: none: no study term" \
+    && grep -qP '^  COX_STUDY_TERM\tstrata\tsettings$' <<< "$o2" && grep -qP '^  FACTOR_COVARIATES\tcyto_risk:favorable,study_group:@largest\tarm:study_cohort$' <<< "$o2" \
+    && ok "arm E: pooled_unadjusted sets COX_STUDY_TERM=none (EFS / OS unadjusted for study too); study_cohort keeps the settings' strata for EFS / OS and study_group:@largest for the others" || bad "arm E: rc=$rc $(grep -P 'COX_STUDY|FACTOR_COV' <<< "$out$o2")"
+out="$(cd /tmp && env "${SITE[@]}" SAMPLE_SUBSET=study_group=REDIAL RUN_LABEL=redial_only "$L" --dry-run 2>&1)"; rc=$?
+o2="$(cd /tmp && env "${SITE[@]}" SAMPLE_SUBSET=study_group=REDIAL,SJ_TXV RUN_LABEL=two_studies "$L" --dry-run 2>&1)"
+[[ $rc -eq 0 ]] && has "$out" "Study term: SAMPLE_SUBSET=study_group=REDIAL keeps one study group, so the study term is a no-op in every analysis" && ! has "$out" "WARNING" && ! has "$o2" "no-op" \
+    && ok "SAMPLE_SUBSET=study_group=REDIAL: the launch says the study term is a no-op there (one study group), refuses nothing; two study groups: no such note" || bad "one-study launch: rc=$rc $(grep -h 'Study term' <<< "$out$o2")"
+rm -rf "${C:?}/results" "${C:?}/logs"
+# STEP 2 for real (fake Slurm, the stub adapter writes the study tables of a survival task with a study term)
+if [[ -n "${REAL_RSCRIPT}" ]] && ! grep -q "placeholder rds" "${C}/data/handoff/structure/cohort.pcrelate.grm.rds"; then
+    rm -rf "${FAKE_SLURM_DIR:?}"/*
+    out="$(cd /tmp && env "${SITE[@]}" STRATA_LIST=EUR,AFR TRAITS_LIST=mrd,os FAKE_SBATCH_RUN=1 RR_SACCT_WAIT=0 "$L" 2>&1)"; rc=$?
+    GD="${C}/results/gwas/os"; RD="$(ls -d "${C}"/results/run_record/*/ | head -1)"; RD="${RD%/}"
+    CL="$(cat "${C}"/logs/combine_os_*.out 2>/dev/null)"
+    [[ $rc -eq 0 && "$(grep -c . "${GD}/study_groups.tsv" 2>/dev/null)" -eq 3 && "$(awk -F'\t' 'NR > 1 {print $1}' "${GD}/study_groups.tsv" | paste -sd, -)" == "EUR,AFR" ]] \
+        && [[ "$(awk -F'\t' 'NR > 1 {print $1 ":" $4 ">" $5}' "${GD}/study_merges.tsv" | paste -sd, -)" == "EUR:REDIAL>SJ_TXV,AFR:REDIAL>SJ_TXV" ]] \
+        && [[ "$(grep -vc '^##' "${GD}/study_term_sensitivity.tsv")" -eq 45 ]] && grep -qx '## strata=EUR,AFR' "${GD}/study_term_sensitivity.tsv" && grep -qx '## selection=stub' "${GD}/study_term_sensitivity.tsv" \
+        && ! ls "${C}"/results/gwas/mrd/study_*.tsv >/dev/null 2>&1 && has "$CL" "Study term (COX_STUDY_TERM=strata): 2 merge(s) in 2 stratum(s)" \
+        && grep -q 'QC GATE: passed (.*adapter_relatedness,adapter_study_term)' <<< "$CL" && grep -qP '^SURVIVAL_STUDY_TERM\tstrata: ' "${RD}/params.tsv" \
+        && ok "STEP 2: per trait, every analysed stratum's study groups (chr1's), merges and lead SNPs under both forms (44 rows, 22 chromosomes x 2 strata) in gwas/os/study_groups.tsv, study_merges.tsv, study_term_sensitivity.tsv; none for mrd; the gate requires adapter_study_term" \
+        || bad "STEP 2 study tables: rc=$rc $(ls "${GD}" 2>&1 | paste -sd' ' -) $(tail -3 <<< "$CL")"
+    rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"
+else
+    echo "  (real R or real .rds files in the stub bundle not available: the STEP 2 study-table check skipped)"
+fi
+# The adapter on toy Tractor files (survival; no GENESIS needed)
+if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse", "survival", "Matrix"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
+    TD="${W}/studyterm"; rm -rf "${TD:?}"; mkdir -p "$TD"
+    "${REAL_RSCRIPT}" "${C}/tests/toy/make_toy_tractor.R" "${TD}/toy" 160 60 AFR,EUR >/dev/null
+    ad() { (cd "$TD" && GWAS_QC_DIR="${TD}/qc" "${REAL_RSCRIPT}" "${C}/bin/tractor_genesis_adapter.R" --tractor_prefix toy --phenotype toy.phenotypes.tsv \
+            --trait os --model survival --time_col os_time --event_col os_event --ancestries AFR,EUR --ref_ancestry EUR \
+            --covariates sex,age_at_diagnosis --stratum TOY --min_stratum_n 50 --chromosome 22 --mac_min 3 "$@" 2>&1); }
+    out="$(ad --study_term strata --study_sensitivity_p 0.05 --output_prefix s/chr22)"; rc=$?
+    H="$(zcat "${TD}/s/chr22.tractor_genesis.genomic_order.tsv.gz" | grep '^##')"
+    [[ $rc -eq 0 ]] && grep -q '^## method=.*null: Cox proportional hazards (Breslow ties), no GRM, baseline stratified on the study group (study_group, 2 groups)$' <<< "$H" \
+        && grep -qx '## study_term=strata (the main model, decided 1 Dec 2026): Cox stratified on study_group, a baseline hazard per study group and one SNP effect from all of them; sensitivity, for the lead SNPs (study_term_sensitivity.tsv): study_group as a factor covariate (reference: the largest group)' <<< "$H" \
+        && grep -qx '## study_groups=COG (n=80, events=54); REDIAL (n=80, events=55); no merge at MIN_EVENTS_PER_STUDY=10' <<< "$H" && grep -qx '## covariates=sex,age_at_diagnosis' <<< "$H" \
+        && has "$out" "QC PASS adapter_study_term (n=160) os / TOY / chr22: --study_term strata on study_group: COG (n=80, events=54); REDIAL (n=80, events=55)" \
+        && grep -qx $'study_term\tstrata' "${TD}/s/chr22.run_counts.tsv" && grep -qx $'n_study_groups\t2' "${TD}/s/chr22.run_counts.tsv" \
+        && grep -qP '^study_groups\tTOY\tos\t22\t160\t160\t0\tstudy_group \(--study_term strata\): COG \(n=80, events=54\)' "${TD}"/qc/accounting.d/*.tsv \
+        && [[ "$(cat "${TD}/s/chr22.study_merges.tsv")" == $'STRATUM\tTRAIT\tstep\tmerged\tmerged_events\tmerged_period\tinto\tinto_events\tinto_period\toverlap_years\tgap_years\trule\tnew_group\tnew_events\tnew_period' ]] \
+        && ok "--study_term strata: the null stratified on the study group ('## method'), '## study_term=' (and the sensitivity form) and '## study_groups=' with events, adapter_study_term PASS, accounting row, run counts; no merge: a header-only study_merges.tsv" \
+        || bad "strata: rc=$rc $(tail -3 <<< "$out") | $H"
+    o1="$(ad --cox_strata study_group --output_prefix cs/chr22)"; o2="$(ad --study_term covariate --study_sensitivity_p 0.05 --output_prefix c/chr22)"; o3="$(ad --factor_covariates study_group:@largest --output_prefix f/chr22)"
+    chk="$("${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages(library(data.table)); r <- function(x) fread(file.path(commandArgs(TRUE)[1], x, "chr22.tractor_genesis.genomic_order.tsv.gz"))
+            a <- r("s"); b <- r("cs"); c1 <- r("c"); f <- r("f"); k <- c("BETA_TOTAL", "SE_TOTAL", "P_TOTAL", "P_JOINT", "P_AFR", "P_EUR", "BETA_AFR", "P_JOINT_SCORE")
+            s <- fread(file.path(commandArgs(TRUE)[1], "s", "chr22.study_term_sensitivity.tsv")); cs <- fread(file.path(commandArgs(TRUE)[1], "c", "chr22.study_term_sensitivity.tsv"))
+            m <- c1[match(s$ID, c1$ID)]; m2 <- a[match(cs$ID, a$ID)]
+            cat(isTRUE(all.equal(a[, ..k], b[, ..k], tolerance = 0)), isTRUE(all.equal(c1[, ..k], f[, ..k], tolerance = 0)),
+                nrow(s) > 0 && identical(s$P_TOTAL_STUDY_COVARIATE, m$P_TOTAL) && identical(s$BETA_TOTAL_STUDY_COVARIATE, m$BETA_TOTAL) && identical(s$P_JOINT_STUDY_COVARIATE, m$P_JOINT),
+                nrow(cs) > 0 && identical(cs$P_TOTAL_STUDY_STRATA, m2$P_TOTAL) && identical(cs$BETA_TOTAL_STUDY_STRATA, m2$BETA_TOTAL),
+                all(pmin(s$P_TOTAL_STUDY_STRATA, s$P_JOINT_STUDY_STRATA) < 0.05), max(abs(a$P_TOTAL - c1$P_TOTAL), na.rm = TRUE) > 0, "\n")' "$TD" 2>&1)"
+    [[ "$chk" == "TRUE TRUE TRUE TRUE TRUE TRUE " ]] && grep -qx '## covariates=sex,age_at_diagnosis,study_group_REDIAL' <<< "$(zcat "${TD}/c/chr22.tractor_genesis.genomic_order.tsv.gz")" \
+        && ok "the strata form IS Cox stratified on the study group (identical to --cox_strata study_group), the covariate form IS study_group:@largest as a factor; each run's lead SNPs (P < 0.05 here) carry the other form's estimates, identical to that form's own run; the two forms differ" \
+        || bad "forms: $chk $(grep -i 'error' <<< "$o1$o2$o3" | head -2)"
+    # merges: four study groups, REDIAL with 2 events; the enrolment periods decide where it goes
+    awk -F'\t' 'BEGIN {OFS = "\t"} NR == 1 {print; next} { i = NR - 1; g = (i <= 60) ? "COG_P9900" : (i <= 100) ? "COG_AALL0232_0331" : (i <= 140) ? "SJ_TXV" : "REDIAL"; $18 = g; if (g == "REDIAL" && i > 143) $8 = 0; print }' \
+        "${TD}/toy.phenotypes.tsv" > "${TD}/m4.phenotypes.tsv"
+    cp "${C}/config/sp_ok.tsv" "${TD}/periods.tsv"; sed -i 's/^COG_AALL0232_0331\t2002\t2006-06$/COG_AALL0232_0331\t2003\t2011/' "${TD}/periods.tsv"
+    grep -v '^REDIAL' "${TD}/periods.tsv" > "${TD}/periods_noredial.tsv"
+    o1="$(ad --phenotype m4.phenotypes.tsv --study_term strata --output_prefix m0/chr22)"; r1=$?
+    o2="$(ad --phenotype m4.phenotypes.tsv --study_term strata --study_periods periods_noredial.tsv --output_prefix m1/chr22)"; r2=$?
+    [[ $r1 -ne 0 && $r2 -ne 0 ]] && has "$o1" "QC FAIL adapter_study_term (n=160) os / TOY / chr22: study term (--study_term strata, study_group): the study groups need merging (MIN_EVENTS_PER_STUDY 10: REDIAL has 2 event(s)), and no enrolment periods were given: set STUDY_PERIODS" \
+        && has "$o1" "The groups are never merged by another rule" && has "$o2" "periods_noredial.tsv (STUDY_PERIODS) has no row for REDIAL" \
+        && grep -qx $'status\trefused_study_merge' "${TD}/m0/chr22.run_counts.tsv" && ! has "$o1$o2" "Fitting null model" && [[ ! -e "${TD}/m0/chr22.tractor_genesis.tsv.gz" ]] \
+        && ok "a merge needed (REDIAL: 2 events) without the periods table, or without a row for REDIAL: the task stops before any fit, naming what is missing; adapter_study_term FAIL, status refused_study_merge" || bad "merge refusals: $r1/$r2 $(grep -h 'QC FAIL\|Error' <<< "$o1$o2" | head -3)"
+    out="$(ad --phenotype m4.phenotypes.tsv --study_term strata --study_periods periods.tsv --study_sensitivity_p 0.05 --output_prefix m3/chr22)"; rc=$?
+    H="$(zcat "${TD}/m3/chr22.tractor_genesis.genomic_order.tsv.gz" 2>/dev/null | grep '^##')"
+    [[ $rc -eq 0 ]] && has "$out" "Study merge 1 (TOY / os): REDIAL (2 events, 2009 to 2014) into COG_AALL0232_0331 (30 events, 2003 to 2011): overlap 3 years -> COG_AALL0232_0331+REDIAL, 32 events, 2003 to 2014" \
+        && grep -qx '## study_groups=COG_P9900 (n=60, events=37); SJ_TXV (n=40, events=31); COG_AALL0232_0331+REDIAL (n=60, events=32); 1 merge at MIN_EVENTS_PER_STUDY=10 (enrolment periods from periods.tsv; each merge in study_merges.tsv)' <<< "$H" \
+        && grep -q '^## method=.*baseline stratified on the study group (study_group, 3 groups)$' <<< "$H" \
+        && [[ "$(awk -F'\t' 'NR == 2 {print $1, $2, $4, $5, $7, $8, $10, $11, $14}' "${TD}/m3/chr22.study_merges.tsv")" == "TOY os REDIAL 2 COG_AALL0232_0331 30 3 NA 32" ]] \
+        && [[ "$(awk -F'\t' '$4 == "REDIAL" {print $9, $10, $11}' "${TD}/m3/chr22.study_groups.tsv")" == "COG_AALL0232_0331+REDIAL 60 32" ]] \
+        && grep -q '^## study_groups=COG_P9900 (n=60, events=37); SJ_TXV' "${TD}/m3/chr22.study_term_sensitivity.tsv" \
+        && ok "with the periods: REDIAL (2 events, 2009-2014) merged into COG_AALL0232_0331 (2003-2011: 3 years of overlap; SJ_TXV ends 2007), logged (analysis, merged, into, overlap, events before and after) and in chr22.study_merges.tsv; the same 3 groups in both forms" \
+        || bad "merge: rc=$rc $(grep -i 'study merge\|error' <<< "$out" | head -3) | $(grep study_groups <<< "$H")"
+    out="$(ad --study_term strata --sample_subset study_group=REDIAL --output_prefix one/chr22)"; rc=$?
+    [[ $rc -eq 0 ]] && has "$out" "Study term: one study group among the analysed samples (REDIAL): the study term is a no-op here" \
+        && grep -qx '## study_term=strata on study_group: a no-op here, one study group among the analysed samples (REDIAL): nothing to stratify on or adjust for, no sensitivity fit' <<< "$(zcat "${TD}/one/chr22.tractor_genesis.genomic_order.tsv.gz")" \
+        && has "$out" "QC INFO adapter_study_term (n=80) os / TOY / chr22: --study_term strata on study_group (a no-op: one study group)" && [[ ! -e "${TD}/one/chr22.study_term_sensitivity.tsv" ]] \
+        && ok "SAMPLE_SUBSET=study_group=REDIAL: one study group, the term a no-op, said in the log, the header and the verdict (INFO); no sensitivity fit; it does not fail" || bad "one group: rc=$rc $(tail -2 <<< "$out")"
+    o1="$(ad --study_term strata --trait mrd --model binary --output_prefix x/chr22)"; r1=$?
+    o2="$(ad --study_term strata --factor_covariates study_group:@largest --output_prefix x/chr22)"; r2=$?
+    o3="$(ad --study_term strata --cox_strata study_group --output_prefix x/chr22)"; r3=$?
+    o4="$(ad --output_prefix none/chr22)"; r4=$?
+    [[ $r1 -ne 0 && $r2 -ne 0 && $r3 -ne 0 && $r4 -eq 0 ]] && has "$o1" "--study_term applies to --model survival only" && has "$o2" "--study_col study_group is also a covariate" \
+        && has "$o3" "--cox_strata study_group is the study column" && has "$o4" "QC INFO adapter_study_term (n=160) os / TOY / chr22: survival, no study term (--study_term none)" \
+        && grep -qx '## study_term=none: no study term (--study_term none: COX_STUDY_TERM=none, or not given)' <<< "$(zcat "${TD}/none/chr22.tractor_genesis.genomic_order.tsv.gz")" \
+        && ok "refused up front: the study term on a binary trait, or its column also a factor covariate or --cox_strata; without --study_term (the Nextflow path, a run by hand): no study term, said ('## study_term=none'), INFO" || bad "adapter refusals: $r1/$r2/$r3/$r4"
+    o1="$(ad --study_term strata --study_sensitivity_p 0.05 --null_model_rds cache/n.rds --output_prefix ca/chr22)"; o2="$(ad --study_term strata --study_sensitivity_p 0.05 --null_model_rds cache/n.rds --output_prefix cb/chr22)"
+    o3="$(ad --study_term covariate --null_model_rds cache/n.rds --output_prefix cc/chr22)"
+    has "$o2" "null loaded from cache/n.rds" && cmp -s "${TD}/ca/chr22.study_term_sensitivity.tsv" "${TD}/cb/chr22.study_term_sensitivity.tsv" && has "$o3" "refitting (differs in:" && grep -q 'study_term' <<< "$(grep refitting <<< "$o3")" \
+        && ok "null cache: the second chromosome loads both forms' nulls (the same sensitivity table); another study term refits (the key names it)" || bad "cache: $(grep -h 'null' <<< "$o2$o3" | head -3)"
+    head -101 "${TD}/toy.samples.txt" | tail -100 > "${TD}/keep100.txt"
+    out="$(ad --study_term strata --sample_include keep100.txt --variant_include <(printf '22:101000:A:G\n22:102000:A:G\n') --output_prefix vi/chr22)"; rc=$?
+    [[ $rc -eq 0 && "$(awk -F'\t' 'NR > 1 {s += $5} END {print s}' "${TD}/vi/chr22.study_groups.tsv")" == "$(awk -F'\t' '$1 == "n_null" {print $2}' "${TD}/vi/chr22.run_counts.tsv")" ]] \
+        && [[ "$(grep -vc '^##' "${TD}/vi/chr22.study_term_sensitivity.tsv")" -eq 3 ]] && grep -q '^## selection=every variant of --variant_include' "${TD}/vi/chr22.study_term_sensitivity.tsv" \
+        && ok "the study groups are counted on the samples the analysis fits (--sample_include: 100, the groups sum to n_null); with --variant_include every listed variant gets the sensitivity form, whatever its P" || bad "analysed samples: rc=$rc $(cat "${TD}/vi/chr22.study_groups.tsv" 2>&1)"
+    # downstream: the pooled file and the lead-SNP comparison carry the study term
+    for s in S1 S2; do zcat "${TD}/s/chr22.tractor_genesis.genomic_order.tsv.gz" | sed "s/^TOY\t/${s}\t/" | gzip > "${TD}/${s}.sumstats.gz"; done
+    zcat "${TD}/m3/chr22.tractor_genesis.genomic_order.tsv.gz" | sed "s/^TOY\t/S2\t/" | gzip > "${TD}/S2.sumstats.gz"
+    (cd "$TD" && "${REAL_RSCRIPT}" "${C}/bin/meta_analyze_strata.R" --input_dir . --strata S1,S2 --method fixed --output P.gz --threads 1 >/dev/null 2>&1)
+    pm="$(zcat "${TD}/P.gz" 2>/dev/null | grep '^## study' | cut -d= -f1 | paste -sd' ' -)"
+    zcat "${TD}/none/chr22.tractor_genesis.genomic_order.tsv.gz" > "${TD}/none.tsv"; zcat "${TD}/s/chr22.tractor_genesis.genomic_order.tsv.gz" > "${TD}/strata.tsv"
+    out="$("${C}/bin/lead_snp_comparison.sh" --all --primary "${TD}/none.tsv" --comparison "${TD}/strata.tsv" --output "${TD}/cmp.tsv" 2>&1)"; rc=$?
+    [[ "$pm" == "## study_term ## study_groups_S1 ## study_groups_S2" && $rc -eq 0 ]] && grep -q '^## primary_study_term=none: no study term' "${TD}/cmp.tsv" \
+        && grep -q '^## comparison_study_term=strata (the main model' "${TD}/cmp.tsv" && grep -q '^## comparison_study_groups=COG (n=80, events=54); REDIAL' "${TD}/cmp.tsv" \
+        && ok "the pooled file carries '## study_term=' (once: the strata agree) and '## study_groups_<S>=' (the groups differ); the lead-SNP comparison names each model's study term and groups" || bad "downstream: '$pm' rc=$rc $(grep '^## .*study' "${TD}/cmp.tsv")"
+else
+    echo "  (real R with data.table, optparse, survival and Matrix not available: study-term adapter checks skipped)"
+fi
+rm -f "${C}"/config/sp_*.tsv
+
 section "Adapter audit fixes (30 Nov 2026): null cache on values, hapcounts sum to 2, events and convergence recorded, KINSHIP, k = 1 reference"
 if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse", "survival", "Matrix"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
     TD="${W}/afix"; rm -rf "${TD:?}"; mkdir -p "$TD"
@@ -1861,8 +2055,8 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
             "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" "${TD}/EUR/chr22.tractor_genesis.genomic_order.tsv.gz" 2>&1)"
     [[ "$chk" == "TRUE 100 TRUE " ]] && ok "toy sumstats carry EAF, BETA_TOTAL / SE_TOTAL / P_TOTAL and EAF_<anc>; EUR-only stratum: BETA_TOTAL identical to BETA_EUR" || bad "total columns: $chk"
     hd="$(zcat "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" | grep '^##' | cut -d= -f1 | paste -sd' ' -)"
-    [[ "$hd" == "## stratum ## trait ## model ## n ## n_events ## method ## time_origin ## covariates ## assoc_model ## spa ## p_joint ## validity_floor ## relatedness" ]] && grep -q '^## method=.*null: Cox proportional hazards (Breslow ties), no GRM$' <<< "$(zcat "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" | head -8)" \
-        && ok "'##' lines: stratum, trait, model, n, n_events, method (with the null actually fitted), time_origin, covariates, then (30 Nov 2026) assoc_model, spa, p_joint, validity_floor, then (1 Dec 2026) relatedness" || bad "header lines: $hd"
+    [[ "$hd" == "## stratum ## trait ## model ## n ## n_events ## method ## time_origin ## covariates ## assoc_model ## spa ## p_joint ## validity_floor ## relatedness ## study_term ## study_groups" ]] && grep -q '^## method=.*null: Cox proportional hazards (Breslow ties), no GRM$' <<< "$(zcat "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" | head -8)" \
+        && ok "'##' lines: stratum, trait, model, n, n_events, method (with the null actually fitted), time_origin, covariates, then (30 Nov 2026) assoc_model, spa, p_joint, validity_floor, then (1 Dec 2026) relatedness, study_term and study_groups" || bad "header lines: $hd"
     zcat "${TD}/a.dosage.AFR.txt.gz" | awk -F'\t' 'NR > 1 {print $1 "\t" $3 "\t0\t" $2 "\t" $5 "\t" $4}' > "${TD}/a.bim"
     out="$(python3 -I "${C}/bin/sumstats_to_mrmega.py" --input "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" --output "${TD}/AAA.mrmega_in.tsv" --variants "${TD}/a.bim" 2>&1)"; rc=$?
     [[ $rc -eq 0 ]] && has "$out" "orientation: 100 of 100 rows checked against" && grep -qx '## beta_source=BETA_TOTAL' "${TD}/AAA.mrmega_in.tsv" \
