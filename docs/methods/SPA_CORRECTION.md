@@ -82,7 +82,7 @@ finite under monotone likelihood; penalized likelihood-ratio tests preferred ove
 |---|---|---|
 | SPACox (PMID 32589924) | skewed score, unrelated, one population | **Weak.** Assumes i.i.d. residuals; fails when hazard varies by ancestry (PMID 41102819) — exactly our case (Native American ancestry and relapse, PMID 21297632). Kept as `SPA_METHOD=empirical`. |
 | SPAmix / SPAmix_local (PMID 41102819) | skewed score in admixed samples; local-ancestry-specific tests; any trait via residuals | **Best fit; adopted** (`SPA_METHOD=retrospective`, default), made conditional on the allele counts (section 5). Our Tractor files give h and q per background directly. |
-| SPAGRM (PMID 39915470) | the retrospective approach with related samples (joint genotype distribution from the GRM) | Needed only if relatives stay in; the primary analysis is unrelated people (decided 30 Nov). Not implemented. |
+| SPAGRM (PMID 39915470) | the retrospective approach with related samples (joint genotype distribution from the GRM) | Needed only if relatives stay in; the primary analysis is unrelated people (decided 30 Nov; built 1 Dec 2026, section 8 item 6). Not implemented. |
 | GATE (PMID 36114182) | frailty (GRM) Cox + SPA + variance ratio | The coxme path is our sensitivity analysis; its variance ratio needs the frailty model's attenuation term (supplement), not implemented. |
 | WtCoxG (PMID 40940456) | weighted Cox for case ascertainment, external MAFs, SPA | Not our problem: trial cohorts, no case ascertainment. |
 | GRAB (R package; listed by PMID 41102819) | implements SPACox, SPAmix, SPAGRM, WtCoxG | Owner's decision: no package call; its methods were read for correctness only. |
@@ -129,7 +129,8 @@ the full model's information in both fits, as coxphf / logistf) when a tested ba
 `FIRTH_EVENTS_MIN` (10) events / cases among its minor-allele carriers, or the ML fit fails, warns of an
 infinite coefficient or does not converge. coxphf / logistf are not installable here, so both Firth fits are
 our own code; the unit tests check it against coxph, glm and brglm2 and the penalized score against the
-numerical gradient. With a GRM there is no refit (no coxme/GLMM likelihood comparison is attempted). The
+numerical gradient. With a GRM there is no refit (no coxme/GLMM likelihood comparison is attempted); the primary
+survival analysis has none (the unrelated set, section 8 item 6), so its joint test is refitted. The
 score-screen-then-refit design is ours (Firth fallback screens are common practice, but not from these papers).
 
 ## 6. Validity floor
@@ -395,11 +396,22 @@ retrospective test lose the same amount.
 5. **Effect sizes for meta-analysis.** SPA changes p, not `BETA`/`SE`; MR-MEGA and the pooled file use
    `BETA_TOTAL`/`SE_TOTAL`. Options: a p-consistent SE for rare variants (`|BETA| / Φ⁻¹(1 − p/2)`), or a MAC
    floor on what is meta-analysed.
-6. **Relatives.** The 30 Nov decision (primary = Cox on unrelated people, coxme = sensitivity) is not yet wired
-   into the launcher: `submit_gwas_array.sh` passes the GRM, so a survival trait runs coxme when installed and
-   otherwise stops without `--allow_unrelated_cox`. An unrelated-subset switch is needed. On the coxme path the
-   saddlepoint uses the frailty-model residuals and ignores relatedness in the CGF, without GATE's variance ratio
-   (needs its supplement's attenuation term) and without a refit; SPAGRM (PMID 39915470) is the published route
-   if relatives must stay in a primary analysis.
+6. **Relatives — built 1 Dec 2026** (decision GW-11 of 30 Nov; the commit that adds `bin/unrelated_set.R`:
+   `git log --diff-filter=A -- bin/unrelated_set.R`). A standard Cox model assumes the people are independent; with
+   few relatives, leaving one of each related pair out costs little power and makes this saddlepoint (whose
+   retrospective CGF assumes unrelated genotypes) and the joint-test refit valid. So the primary survival analysis,
+   `SURVIVAL_RELATEDNESS=unrelated` (the default), is a Cox model (coxph) on one cohort-wide unrelated set, without
+   the GRM: step 1a (`bin/unrelated_set.R`) builds the set once per launch, before any survival fit, from the
+   PC-Relate kinship (a pair is related above `SURVIVAL_KIN_THRESH` = 0.0884, 2nd degree or closer; 0.0442 would also
+   drop 3rd-degree pairs), removing repeatedly the person with the most relatives still in the set (ties: the lower
+   call rate, then the ID), without reading any phenotype; each stratum's survival GWAS keeps its members of the set
+   and re-checks them (`unrelated_set`, `adapter_relatedness`), and every table says so (`## relatedness=unrelated
+   ...`; `P_JOINT_METHOD` shows the refit). When more than `SURVIVAL_REMOVED_WARN_SHARE` (5 %) of the cohort is
+   removed, the log and the run record warn that relatives are not few, and the frailty analysis should then be
+   considered as primary. The coxme frailty model on everyone is the sensitivity analysis (`ARM=survival_frailty`;
+   it stops without coxme): there the saddlepoint uses the frailty-model residuals and ignores relatedness in the
+   CGF, without GATE's variance ratio (needs its supplement's attenuation term) and without a refit; SPAGRM
+   (PMID 39915470) remains the published route if relatives must stay in a primary analysis
+   (`docs/WORKFLOW.md`, section 3).
 7. **Not corrected:** `P_HET` (χ², normal theory); quantitative traits (normal approximation, by design).
    Efficient resampling (PMID 26363037) of the final top hits would be an independent check.

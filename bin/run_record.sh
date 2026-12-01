@@ -13,6 +13,8 @@
 #   trace.tsv     every task's row, plus State, MaxRSS and Elapsed from sacct, and the task's
 #                 own status (e.g. skipped_below_min_stratum_n)                (finalise)
 #   summary.md    tasks per step, failures, deferred steps                       (finalise)
+#   relatedness.tsv  the survival traits' unrelated set: candidates, removed, kept per stratum, and the
+#                 warning when relatives are not few (step 1a, bin/unrelated_set.R)
 #
 # run_id is <yyyymmdd-HHMM>_<git commit, 7 characters>_<n>. The launcher computes it once and
 # exports GWAS_RUN_ID and GWAS_RUN_DIR; jobs inherit both (sbatch --export=ALL), so every job of
@@ -100,6 +102,9 @@ RR_SWITCHES=(
     "FIRTH_EVENTS_MIN|10|the refit is Firth-penalized when a tested background has fewer events / cases than this among its minor-allele carriers (--firth_events_min)|int1"
     "VALID_MAC_MIN|20|validity floor: TESTABLE_<test> = 1 only from this minor allele count (--valid_mac_min; tests/sim: survival calibrated to P 1e-5 from MAC 20, binary from 10); a flag, never a filter|int1"
     "VALID_EVENTS_MIN|1|validity floor (survival / binary): and from this many EXPECTED events / cases among the minor-allele carriers, carriers x events / N (--valid_events_min)|int1"
+    "SURVIVAL_RELATEDNESS|unrelated|relatives in the survival traits (decision GW-11, 30 Nov 2026): unrelated = the primary analysis, a Cox model (coxph) on one cohort-wide unrelated set (step 1a removes one of each pair with kinship > SURVIVAL_KIN_THRESH before any fit; no GRM, so the retrospective SPA and the joint-test refit apply); frailty = the sensitivity analysis, coxme with a frailty on the GRM, every sample (needs coxme; run it as ARM=survival_frailty); binary and quantitative traits keep the GRM either way|enum:unrelated,frailty"
+    "SURVIVAL_KIN_THRESH|0.0884|kinship (PC-Relate, scaleKin = 1) above which a pair is related for the unrelated survival set: 0.0884 = 2nd degree or closer; 0.0442 would also remove 3rd-degree pairs (KIN_THRESH is another thing: the PC-AiR unrelated set of the comparator)|num"
+    "SURVIVAL_REMOVED_WARN_SHARE|0.05|a WARNING in the log and the run record when more than this share of the cohort leaves the unrelated survival set (0.05 = 5 %): the relatives are not few, and the frailty analysis should be considered as primary|num"
     "MIX_RETAIN|true|analyse the bundle's MIX stratum (false: left out of the default STRATA_LIST, and refused in it)|bool"
     "PC_SCALE|stratum|PCs a stratum's GWAS adjusts for: its within-stratum PCs (stratum) or the cohort PCs (cohort); POOLED always uses the cohort PCs|enum:stratum,cohort"
     "RUN_PRS|false|step 3, PRS|bool"
@@ -528,6 +533,10 @@ _rr_summary() {
     if [[ -f "${dir}/params.tsv" ]]; then
         echo "- switches you set (every switch is in params.tsv): $(awk -F'\t' 'NR > 1 && $3 == "environment" {printf "%s%s=%s", sep, $1, $2; sep = ", "}' "${dir}/params.tsv")"
     fi
+    # The unrelated-set step's warning (decision GW-11): more than SURVIVAL_REMOVED_WARN_SHARE of the cohort left out
+    local rel_warn=""
+    [[ -f "${dir}/relatedness.tsv" ]] && rel_warn="$(sed -n 's/^## warning=//p' "${dir}/relatedness.tsv" | head -1)"
+    [[ -z "$rel_warn" ]] || echo "- **WARNING (relatives in the survival analyses): ${rel_warn}.**"
     echo ""
     echo "## Tasks by step"
     echo ""
@@ -576,6 +585,32 @@ _rr_summary() {
                     printf "- %s %s: %s\n", $2, $1, $4 }' "${dir}/qc/qc_assertions.tsv"
     else
         echo "No qc/ directory: no step filed a QC verdict in this run."
+    fi
+    echo ""
+    echo "## Relatives in the survival analyses"
+    echo ""
+    local rel_mode="" rel_desc=""
+    if [[ -f "${dir}/params.tsv" ]]; then
+        rel_mode="$(awk -F'\t' '$1 == "SURVIVAL_RELATEDNESS" {print $2; exit}' "${dir}/params.tsv")"
+        rel_desc="$(awk -F'\t' '$1 == "SURVIVAL_ANALYSIS" {print $2; exit}' "${dir}/params.tsv")"
+    fi
+    if [[ -z "$rel_desc" ]]; then
+        echo "No survival trait in this launch (no SURVIVAL_ANALYSIS row in params.tsv)."
+    else
+        echo "SURVIVAL_RELATEDNESS=${rel_mode}: ${rel_desc}."
+        if [[ -s "${dir}/relatedness.tsv" ]]; then
+            echo ""
+            [[ -z "$rel_warn" ]] || { echo "**WARNING: ${rel_warn}.**"; echo ""; }
+            echo "The unrelated set (step 1a; relatedness.tsv): kinship > $(sed -n 's/^## threshold=//p' "${dir}/relatedness.tsv" | head -1)" \
+                 "($(sed -n 's/^## removes=//p' "${dir}/relatedness.tsv" | head -1)); pairs among the candidates by degree:" \
+                 "$(sed -n 's/^## pairs_by_degree=//p' "${dir}/relatedness.tsv" | head -1); the samples left out, and why, in $(sed -n 's/^## removed=//p' "${dir}/relatedness.tsv" | head -1)."
+            echo ""
+            awk -F'\t' '/^##/ {next} !h {h = 1; print "| stratum | candidates | removed | kept | share removed |"; print "|---|---|---|---|---|"; next}
+                        {printf "| %s | %s | %s | %s | %s |\n", $1, $2, $3, $4, $5}' "${dir}/relatedness.tsv"
+        elif [[ "$rel_mode" == unrelated ]]; then
+            echo ""
+            echo "No relatedness.tsv: the unrelated-set step (step 1a) did not finish; without its verdict unrelated_set no survival GWAS task passes its QC gate."
+        fi
     fi
     echo ""
     echo "## Genomic inflation (lambda GC)"

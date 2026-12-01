@@ -26,7 +26,12 @@ export GWAS_QC_DIR="${GWAS_QC_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && p
 QC_REQUIRE_STRUCTURE="pcair_pc_merge,duplicates_removed"
 # adapter_null_converged and adapter_hapcount_sum added 30 Nov 2026 (the null fit's convergence; every
 # sample's hapcounts summing to 2 over the modelled ancestries)
-QC_REQUIRE_GWAS="adapter_stratum_check,adapter_sample_join,adapter_grm_cover,adapter_model_n,adapter_null_converged,adapter_hapcount_sum"
+# adapter_relatedness added 1 Dec 2026 (decision GW-11): how the task handled relatives; for a survival trait
+# with SURVIVAL_RELATEDNESS=unrelated, FAIL when the unrelated set is missing or an analysed pair is related
+QC_REQUIRE_GWAS="adapter_stratum_check,adapter_sample_join,adapter_grm_cover,adapter_model_n,adapter_null_converged,adapter_hapcount_sum,adapter_relatedness"
+# What a survival GWAS task with SURVIVAL_RELATEDNESS=unrelated also requires: the unrelated-set step's
+# verdict (step 1a, bin/unrelated_set.R: the kept list holds no pair above SURVIVAL_KIN_THRESH)
+QC_REQUIRE_UNRELATED="unrelated_set"
 # qc_gate_or_exit REQUIRED_IDS LABEL: stop this job (exit 3) unless every id is there and passed
 qc_gate_or_exit() {
     "$(dirname "${BASH_SOURCE[0]}")/qc_gate.sh" --require "$1" --dir "${GWAS_QC_DIR}" && return 0

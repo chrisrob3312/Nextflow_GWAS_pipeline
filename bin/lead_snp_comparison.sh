@@ -24,7 +24,8 @@
 # present), the total-dose 1-df test, one effect per ALT allele (docs/SUMSTATS_SCHEMA.md). The
 # two models are joined on ID (chr:pos:ref:alt), so a row names the same effect allele in both.
 # Writes FILE: '##' lines (the two rules, both inputs with their n, covariates, factor
-# covariates and variant list, the covariates only one model has, the counts), then
+# covariates, variant list and handling of relatives, the covariates only one model has, the
+# counts), then
 #   ID CHR POS beta_primary se_primary p_primary beta_comparison se_comparison p_comparison
 #   same_direction holds note
 # one row per lead SNP, smallest p_primary first. same_direction: yes / no / NA; holds: yes / no;
@@ -68,8 +69,10 @@ awk -v lead="$P" -v all="$ALL" -v hold="$HOLD_P" -v fp="$PRIMARY" -v fc="$COMPAR
     function sgn(x) { return (x + 0 > 0) ? 1 : ((x + 0 < 0) ? -1 : 0) }
     function na(x) { return (x == "") ? "NA" : x }
     # a "## key=" value of one input; absent: "none" for what the adapter writes only when used
-    # (factor_covariates, variant_include), "unknown" for what it always writes (n, covariates, trait)
-    function m(w, k) { return ((w, k) in meta) ? meta[w, k] : ((k == "factor_covariates" || k == "variant_include") ? "none" : "unknown") }
+    # (factor_covariates, variant_include), "not stated" for relatedness (written above survival tables since
+    # 1 Dec 2026), "unknown" for what it always writes (n, covariates, trait)
+    function m(w, k) { return ((w, k) in meta) ? meta[w, k] : ((k == "factor_covariates" || k == "variant_include") ? "none" : \
+                       (k == "relatedness" ? "not stated (a binary or quantitative table, or one written before 1 Dec 2026)" : "unknown")) }
     function fail(msg) { print "ERROR: " msg > "/dev/stderr"; err = 1; exit }
     # the names in list a (comma-separated) that list b lacks; "unknown" when either is not known
     function only_in(a, b,    xa, xb, inb, na_, nb_, i, out) {
@@ -141,9 +144,9 @@ awk -v lead="$P" -v all="$ALL" -v hold="$HOLD_P" -v fp="$PRIMARY" -v fc="$COMPAR
         out = out "## effect=BETA_TOTAL / SE_TOTAL / P_TOTAL: the total-dose 1-df test, per ALT allele; the models joined on ID (chr:pos:ref:alt), so the effect allele is the same in both\n"
         out = out "## trait=" ((("p", "trait") in meta) ? meta["p", "trait"] : m("c", "trait")) "\n"
         out = out "## primary=" fp "\n## comparison=" fc "\n"
-        split("n covariates factor_covariates variant_include", keys, " ")
+        split("n covariates factor_covariates variant_include relatedness", keys, " ")
         for (w = 1; w <= 2; w++) { wh = (w == 1) ? "p" : "c"; lab = (w == 1) ? "primary" : "comparison"
-            for (k = 1; k <= 4; k++) out = out "## " lab "_" keys[k] "=" m(wh, keys[k]) "\n" }
+            for (k = 1; k <= 5; k++) out = out "## " lab "_" keys[k] "=" m(wh, keys[k]) "\n" }
         cvp = m("p", "covariates"); cvc = m("c", "covariates")
         if (cvp == "unknown" || cvc == "unknown") { oc = "unknown"; op = "unknown" } else { oc = only_in(cvc, cvp); op = only_in(cvp, cvc) }
         out = out "## covariates_comparison_only=" oc "\n## covariates_primary_only=" op "\n"
@@ -163,6 +166,10 @@ awk -v lead="$P" -v all="$ALL" -v hold="$HOLD_P" -v fp="$PRIMARY" -v fc="$COMPAR
                 n_lead, rule_with, fp, fc, n_hold, hold, n_no, n_unt, n_miss, (all + 0 == 1 ? "; " n_untp + 0 " untested in the primary" : "") > summ
         }
         if (n_miss + 0 > 0) printf "WARNING: %d lead SNP(s) not in the comparison model, counted as not holding:%s\n", n_miss, missing > "/dev/stderr"
+        # two survival fits that handled relatives differently (decision GW-11: the unrelated set vs the frailty
+        # on everyone) differ in more than the study covariate: said, not refused
+        if ((("p", "relatedness") in meta) && (("c", "relatedness") in meta) && meta["p", "relatedness"] != meta["c", "relatedness"])
+            printf "WARNING: the two models handle relatives differently (primary: %s; comparison: %s): the comparison mixes that with the covariates\n", meta["p", "relatedness"], meta["c", "relatedness"] > "/dev/stderr"
     }' which=c "${TMP}/comparison.tsv" which=p "${TMP}/primary.tsv"
 
 mkdir -p "$(dirname "$OUT")"
