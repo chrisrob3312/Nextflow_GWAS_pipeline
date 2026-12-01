@@ -107,7 +107,7 @@ awk -F'\t' '!/^#/ && $1 ~ /^genotypes\/cohort\.hardcall\.maf01\./ && $4 != "hard
   || fail "manifest role of a hard-call file is not hardcall_maf01 / hardcall_nomaf (see the contract's manifest row)"
 
 # 4. both PLINK trios are internally consistent: bed bytes == 3 + ceil(n_samples/4) * n_variants; the two .fam
-#    files are byte-identical (one sample set, one order); maf01 (the GWAS input, cohort MAF >= 1 %) is a subset
+#    files are byte-identical (one sample set, one order); maf01 (the GWAS input: MAF >= 1 % and MAC >= 10 in at least one GrafAnc group since 30 Nov 2026; cohort-wide MAF >= 1 % before) is a subset
 #    of nomaf's sites
 for set in maf01 nomaf; do
   ns=$(wc -l < genotypes/cohort.hardcall.$set.fam); nv=$(wc -l < genotypes/cohort.hardcall.$set.bim)
@@ -341,4 +341,4 @@ awk -F'\t' 'NR>1 && $2 !~ /^(PASS|FAIL|INFO)$/ {exit 1}' qc/qc_assertions.tsv ||
 [[ "$(awk -F'\t' 'NR>1 && $2=="PASS"' qc/qc_assertions.tsv | wc -l)" -ge 1 ]] || fail "qc_assertions.tsv has no PASS verdict — 'did not run' is not 'passed'"
 NOTE=""; [[ -n "$LANDMARK" ]] && NOTE="; landmark: at or before $EOI ${LANDMARK}, no $EOI ${NO_EOI}"
 [[ ${#SKIPPED[@]} -eq 0 ]] || NOTE+="; SKIPPED: $(IFS='; '; echo "${SKIPPED[*]}")"
-echo "HANDOFF ACCEPTED: $B  ($NS samples, $NV GWAS-input variants at MAF >= 1 %, $NV_ALL unfiltered, chromosomes $CHROM_SPEC, server=$SERVER, duplicates_removed=$DUPS, score=INFO/$SCORE (imputation_quality_method=$QMETHOD)$NOTE)"
+echo "HANDOFF ACCEPTED: $B  ($NS samples, $NV GWAS-input variants (MAF >= 1 % and MAC >= 10 in a GrafAnc group), $NV_ALL unfiltered, chromosomes $CHROM_SPEC, server=$SERVER, duplicates_removed=$DUPS, score=INFO/$SCORE (imputation_quality_method=$QMETHOD)$NOTE)"
