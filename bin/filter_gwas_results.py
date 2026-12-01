@@ -59,7 +59,10 @@ def detect_columns(df: pd.DataFrame, p_col: str = None, fisher: bool = False) ->
     chr_patterns = ["CHR", "CHROM", "#CHROM", "chromosome", "chr"]
     pos_patterns = ["POS", "BP", "GENPOS", "position", "pos"]
     snp_patterns = ["SNP", "ID", "RSID", "variant_id", "MarkerName"]
-    p_patterns = ["P_JOINT", "P", "PVALUE", "P_VALUE", "LOG10P", "p.value", "P-value"]
+    # P_JOINT first so Tractor-GENESIS files use the joint test, not a per-ancestry P_<anc> (CP-14); then
+    # the single-P names of the other layouts (REGENIE LOG10P, SAIGE p.value, GENESIS Score.pval, ...).
+    # On a file whose P_JOINT is Fisher's combination, P_TOTAL takes P_JOINT's place (below).
+    p_patterns = ["P_JOINT", "P", "PVALUE", "P_VALUE", "PVAL", "LOG10P", "p.value", "P-value", "Score.pval", "P_META", "P_BOLT_LMM"]
     beta_patterns = ["BETA", "EFFECT", "B", "beta", "Effect"]
     se_patterns = ["SE", "STDERR", "se", "StdErr"]
     af_patterns = ["A1FREQ", "AF", "MAF", "EAF", "Freq", "freq"]
@@ -105,7 +108,8 @@ def detect_columns(df: pd.DataFrame, p_col: str = None, fisher: bool = False) ->
         elif p_col.upper() in upper:
             column_mapping["p"] = upper[p_col.upper()]
         else:
-            p_like = [c for c in df.columns if c.upper().startswith("P_") or c.upper() in ("P", "PVALUE")]
+            known = {x.upper() for x in p_patterns}
+            p_like = [c for c in df.columns if c.upper().startswith("P_") or c.upper() in known]
             raise ValueError(f"--p-col {p_col} is not a column (P columns: {', '.join(p_like)})")
         if fisher and column_mapping["p"].upper() == "P_JOINT":
             raise ValueError("--p-col P_JOINT: in this file P_JOINT is Fisher's combination of the strata's P_JOINT "
@@ -256,7 +260,8 @@ def main():
     parser.add_argument(
         "--p-col",
         default=None,
-        help="P column to filter on [default: P_JOINT, else P / PVALUE / P_VALUE / LOG10P; on a file whose "
+        help="P column to filter on [default: P_JOINT, else P / PVALUE / P_VALUE / PVAL / LOG10P / p.value / "
+             "P-value / Score.pval / P_META / P_BOLT_LMM, in that order; on a file whose "
              "'## P_JOINT=' line says Fisher's combination (the pooled file): P_TOTAL, and P_JOINT is refused]",
     )
     args = parser.parse_args()

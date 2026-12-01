@@ -1,128 +1,96 @@
 #!/usr/bin/env Rscript
-#' Create Manhattan plot from GWAS summary statistics
+# Manhattan plot from ANY GWAS layout (Tractor-GENESIS, REGENIE, SAIGE, GENESIS, PLINK2, ...).
+# Column handling lives in sumstats_utils.R, the choice of P column too (--p-col; P_JOINT first; P_TOTAL,
+# and P_JOINT refused, on a pooled file whose '## P_JOINT=' line says Fisher's combination).
+# Lambda GC is that of the plotted column, computed here; the title names the column and its lambda.
+# A lambda file passed in (--lambda-gc) is printed for comparison, never used in its place.
 
-suppressPackageStartupMessages({
-  library(qqman)
-  library(data.table)
-  library(ggplot2)
-  library(argparse)
-})
+suppressPackageStartupMessages({ library(data.table); library(argparse) })
 
-# Parse arguments
-parser <- ArgumentParser(description = "Create Manhattan plot")
-parser$add_argument("--sumstats", required = TRUE, help = "Summary statistics file")
-parser$add_argument("--lambda-gc", required = FALSE, help = "Lambda GC file from elsewhere: printed for comparison, never used in place of the lambda computed here")
+# the helper next to this script first (a copy of bin/ elsewhere on PATH is not this script's), then PATH
+.this_dir <- tryCatch(dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1]))), error = function(e) ".")
+.helper <- file.path(.this_dir, "sumstats_utils.R"); if (!file.exists(.helper)) .helper <- Sys.which("sumstats_utils.R")
+if (!nzchar(.helper) || !file.exists(.helper)) stop("sumstats_utils.R not found next to this script or on PATH")
+source(.helper)
+
+parser <- ArgumentParser(description = "Manhattan plot")
+parser$add_argument("--sumstats", required = TRUE, help = "Summary statistics file, any layout (plain or .gz)")
+parser$add_argument("--lambda-gc", required = FALSE, help = "Lambda GC file from elsewhere (LAMBDA_GC): printed for comparison, never used in place of the lambda computed here")
 parser$add_argument("--output-prefix", required = TRUE, help = "Output prefix")
-parser$add_argument("--title", default = "Manhattan Plot", help = "Plot title")
+parser$add_argument("--title", default = "Manhattan plot", help = "Plot title")
 parser$add_argument("--genome-wide", type = "double", default = 5e-8, help = "Genome-wide significance threshold")
 parser$add_argument("--suggestive", type = "double", default = 1e-5, help = "Suggestive threshold")
-parser$add_argument("--p-col", required = FALSE, default = NULL, help = "P column to plot [default: P_JOINT, else P / PVALUE / P_VALUE / p.value; P_TOTAL first, and P_JOINT refused, when the file's '## P_JOINT=' line says it is Fisher's combination]")
+parser$add_argument("--p-col", "--p-column", dest = "p_col", default = NULL,
+                    help = paste("P column to plot, e.g. P_AMR for an ancestry-specific Tractor test (exact name, else ignoring case);",
+                                 "that column only, no --per-ancestry panels [default: P_JOINT, else P / PVAL / P_VALUE / PVALUE /",
+                                 "p.value / Score.pval / ... / LOG10P; P_TOTAL first, and P_JOINT refused, when the file's",
+                                 "'## P_JOINT=' line says it is Fisher's combination]"))
+parser$add_argument("--per-ancestry", action = "store_true", default = FALSE,
+                    help = "Tractor-GENESIS: also draw one panel per ancestry-specific P_<anc>")
+parser$add_argument("--label-top", type = "integer", default = 10, help = "Label this many lead variants")
 args <- parser$parse_args()
 
-# resolve_p_col(nm, requested, fisher): the P column to use. --p-col names it (exactly, else ignoring
-# case); without it P_JOINT (the Tractor joint test) comes first, then the usual single-P names (CP-14).
-# fisher = TRUE (30 Nov 2026): the file's "## P_JOINT=" line says its P_JOINT is Fisher's combination of
-# the strata's P_JOINT (the pooled table, bin/meta_analyze_strata.R: descriptive, not a test); then
-# P_TOTAL (the pooled total-dose test) is the default, and an explicit P_JOINT is refused.
-resolve_p_col <- function(nm, requested = NULL, fisher = FALSE) {
-  if (!is.null(requested) && nzchar(requested)) {
-    hit <- c(nm[nm == requested], nm[toupper(nm) == toupper(requested)])
-    if (length(hit) == 0) stop("--p-col ", requested, " is not a column (P columns: ",
-                               paste(grep("^P(_|$)|PVAL", nm, value = TRUE, ignore.case = TRUE), collapse = ", "), ")")
-    if (fisher && toupper(hit[1]) == "P_JOINT")
-      stop("--p-col P_JOINT: in this file P_JOINT is Fisher's combination of the strata's P_JOINT (descriptive, ",
-           "its '## P_JOINT=' line), not a test; use P_TOTAL, the pooled total-dose test")
-    return(hit[1])
-  }
-  for (pat in c(if (fisher) "^P_TOTAL$" else "^P_JOINT$", "^(P|PVALUE|P_VALUE|p.value)$")) {
-    hit <- grep(pat, nm, ignore.case = TRUE, value = TRUE)
-    if (length(hit) > 0) return(hit[1])
-  }
-  if (fisher) stop("No P column to use: P_JOINT here is Fisher's combination (descriptive) and there is no P_TOTAL, P, PVALUE, P_VALUE or p.value")
-  stop("Could not detect the P-value column (looked for P_JOINT, P, PVALUE, P_VALUE, p.value; or pass --p-col)")
-}
-
-# the file's leading "## key=value" lines (plain or .gz): whether its P_JOINT is Fisher's combination
-fisher_p_joint <- function(path) {
-  con <- if (grepl("\\.gz$", path)) gzfile(path, "r") else file(path, "r")
-  on.exit(close(con))
-  repeat {
-    l <- readLines(con, n = 1)
-    if (length(l) == 0 || !startsWith(l, "##")) return(FALSE)
-    if (grepl("^##\\s*P_JOINT=Fisher", l)) return(TRUE)
-  }
-}
-
-# Read data (leading "## key=value" lines are skipped by fread)
-cat("Reading summary statistics...\n")
-if (grepl("\\.gz$", args$sumstats)) {
-  df <- fread(cmd = paste("zcat", shQuote(args$sumstats)))
-} else {
-  df <- fread(args$sumstats)
-}
-
-# Detect columns
-chr_col <- names(df)[grep("^(CHR|CHROM|#CHROM|chromosome)$", names(df), ignore.case = TRUE)[1]]
-pos_col <- names(df)[grep("^(POS|BP|GENPOS|position)$", names(df), ignore.case = TRUE)[1]]
-snp_col <- names(df)[grep("^(SNP|ID|RSID|variant_id|MarkerName)$", names(df), ignore.case = TRUE)[1]]
-p_col <- resolve_p_col(names(df), args$p_col, fisher = fisher_p_joint(args$sumstats))
-cat("P column:", p_col, "\n")
-
-if (is.na(chr_col) || is.na(pos_col)) {
-  stop("Could not detect required columns (CHR / CHROM, POS / BP)")
-}
-
-# Prepare data for manhattan plot
-plot_df <- data.frame(
-  CHR = df[[chr_col]],
-  BP = df[[pos_col]],
-  P = df[[p_col]],
-  SNP = if (!is.na(snp_col)) df[[snp_col]] else paste0("chr", df[[chr_col]], ":", df[[pos_col]])
-)
-
-# Remove invalid entries
-plot_df <- plot_df[!is.na(plot_df$P) & plot_df$P > 0 & plot_df$P <= 1, ]
-plot_df <- plot_df[!is.na(plot_df$CHR) & !is.na(plot_df$BP), ]
-
-# Convert chromosome to numeric
-plot_df$CHR <- as.numeric(gsub("chr", "", plot_df$CHR, ignore.case = TRUE))
-plot_df <- plot_df[!is.na(plot_df$CHR), ]
+cat("Reading", args$sumstats, "\n")
+ss <- read_sumstats_std(args$sumstats, p_col = args$p_col)
+fmt <- attr(ss, "source_format"); p_col <- attr(ss, "p_col")
+cat("Detected format:", fmt, "|", nrow(ss), "variants\n")
+cat("P column: ", p_col, if (isTRUE(attr(ss, "fisher_p_joint"))) " (P_JOINT in this file is Fisher's combination, descriptive: not used)", "\n", sep = "")
+if (nrow(ss) == 0) stop("No P values in (0, 1] in column ", p_col)
 
 # Lambda GC of the plotted column (as in create_qq_plot.R); a file passed in is printed, not used
-if (nrow(plot_df) == 0) stop("No P values in (0, 1] in column ", p_col)
-lambda_gc <- median(qchisq(plot_df$P, 1, lower.tail = FALSE)) / qchisq(0.5, 1)
+lambda_gc <- lambda_of(ss$P)
+cat("Lambda GC (", p_col, "): ", round(lambda_gc, 4), "\n", sep = "")
 if (!is.null(args$lambda_gc) && file.exists(args$lambda_gc)) {
-  cat("Lambda GC passed in (", args$lambda_gc, "; not used): ", readLines(args$lambda_gc, n = 1), "\n", sep = "")
+    cat("Lambda GC passed in (", args$lambda_gc, "; not used): ", describe_lambda_file(args$lambda_gc), "\n", sep = "")
+}
+# the title names the column and its lambda
+title_for <- function(title, col, lambda) sprintf("%s  (%s, lambda GC = %.3f)", title, col, lambda)
+
+# ---- plotting (base graphics, no qqman dependency) -------------------------
+manhattan_base <- function(d, pcol = "P", main = "", gw = 5e-8, sug = 1e-5, label_top = 10) {
+    d <- d[!is.na(get(pcol)) & get(pcol) > 0]
+    d[, logp := -log10(get(pcol))]
+    setorder(d, CHR, POS)
+    chr_len <- d[, .(len = max(POS)), by = CHR][order(CHR)]
+    chr_len[, offset := cumsum(as.numeric(shift(len, fill = 0)))]
+    d <- merge(d, chr_len[, .(CHR, offset)], by = "CHR")
+    d[, x := POS + offset]
+    centers <- d[, .(x = mean(range(x))), by = CHR]
+    cols <- ifelse(d$CHR %% 2 == 1, "#1565C0", "#90CAF9")
+    ymax <- max(c(d$logp, -log10(gw)), na.rm = TRUE) * 1.08
+    plot(d$x, d$logp, pch = 20, cex = 0.5, col = cols, xaxt = "n", xlab = "Chromosome",
+         ylab = expression(-log[10](P)), main = main, ylim = c(0, ymax), bty = "l")
+    lab <- ifelse(centers$CHR == 23, "X", ifelse(centers$CHR == 24, "Y", ifelse(centers$CHR == 25, "MT", centers$CHR)))
+    axis(1, at = centers$x, labels = lab, cex.axis = 0.8, las = 2)
+    abline(h = -log10(gw), col = "red", lty = 2); abline(h = -log10(sug), col = "blue", lty = 3)
+    if (label_top > 0) {
+        leads <- loci_from_sumstats(d[, .(CHR, POS, ID, P = get(pcol))], p_threshold = gw, window_kb = 500,
+                                    fallback_threshold = sug, max_loci = label_top)
+        if (nrow(leads)) {
+            leads <- merge(leads, d[, .(CHR, POS, x, logp)], by = c("CHR", "POS"))
+            points(leads$x, leads$logp, pch = 18, col = "#D32F2F", cex = 1.2)
+            text(leads$x, leads$logp, labels = leads$ID, pos = 3, cex = 0.6, offset = 0.4)
+        }
+    }
 }
 
-# Create title with the column and its lambda
-plot_title <- paste0(args$title, " (", p_col, ", λGC = ", round(lambda_gc, 3), ")")
+# panels: the P column, then (--per-ancestry, Tractor-GENESIS / pooled, no --p-col) one per P_<anc>
+panels <- list(list(col = "P", title = title_for(args$title, p_col, lambda_gc)))
+if (args$per_ancestry && !is.null(args$p_col)) {
+    cat("--per-ancestry: not with --p-col; plotting", p_col, "only\n")
+} else if (args$per_ancestry && fmt %in% c("tractor_genesis", "pooled_ivw")) {
+    for (a in ancestries_in_sumstats(ss)) {
+        pc <- paste0("P_", a)
+        if (pc %in% names(ss)) panels[[length(panels) + 1]] <- list(
+            col = pc, title = title_for(sprintf("%s - %s background (Tractor)", args$title, a), pc, lambda_of(ss[[pc]])))
+    }
+}
+draw_all <- function() {
+    if (length(panels) > 1) par(mfrow = c(length(panels), 1), mar = c(4, 4.5, 3, 1))
+    for (p in panels) manhattan_base(copy(ss), p$col, p$title, args$genome_wide, args$suggestive, args$label_top)
+}
 
-# Create PNG
-cat("Creating Manhattan plot...\n")
-png(paste0(args$output_prefix, ".manhattan.png"), width = 1200, height = 600, res = 100)
-manhattan(
-  plot_df,
-  main = plot_title,
-  genomewideline = -log10(args$genome_wide),
-  suggestiveline = -log10(args$suggestive),
-  col = c("#1565C0", "#90CAF9"),
-  cex = 0.6,
-  cex.axis = 0.9
-)
-dev.off()
-
-# Create PDF
-pdf(paste0(args$output_prefix, ".manhattan.pdf"), width = 12, height = 6)
-manhattan(
-  plot_df,
-  main = plot_title,
-  genomewideline = -log10(args$genome_wide),
-  suggestiveline = -log10(args$suggestive),
-  col = c("#1565C0", "#90CAF9"),
-  cex = 0.6,
-  cex.axis = 0.9
-)
-dev.off()
-
-cat("Manhattan plot created successfully\n")
+h <- 600 * length(panels)
+png(paste0(args$output_prefix, ".manhattan.png"), width = 1400, height = h, res = 110); draw_all(); invisible(dev.off())
+pdf(paste0(args$output_prefix, ".manhattan.pdf"), width = 13, height = h / 110); draw_all(); invisible(dev.off())
+cat("Manhattan plot written:", paste0(args$output_prefix, ".manhattan.{png,pdf}"), "\n")
