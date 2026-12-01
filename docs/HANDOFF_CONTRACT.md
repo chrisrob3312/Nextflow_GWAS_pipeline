@@ -119,6 +119,7 @@ columns are not a fixed list:
 | `trait.<name> = survival[:time:event]` | `<name>_time`, `<name>_event` (or the columns named) | time numeric ≥ 0 or `NA`, event 0 / 1 / `NA` |
 | `TIME_ORIGIN = eoi` (with a survival trait) | `EOI_COL` (`eoi_day`) | numeric ≥ 0 or `NA` |
 | `EOI_PROTOCOL_DAY = group:day,...` | `STUDY_GROUP_COL` (`study_group`) | every row of a listed group at that day; other groups any day ≥ 0 or `NA` |
+| `COX_STUDY_TERM = strata \| covariate` (with a survival trait; 1 Dec 2026) | `STUDY_GROUP_COL` (`study_group`) | present (a blank or `NA` study group leaves that child out of the survival traits, counted as an incomplete case) |
 | `FACTOR_COVARIATES = column:reference,...` | each column | the reference level occurs |
 | `COLUMN_LEVELS = column:a/b/...,...` | each column | only those values or `NA` |
 | `REQUIRED_COLUMNS = a,b` | each column (this study: `protocol`, `study_group`) | never blank (`NA` allowed) |

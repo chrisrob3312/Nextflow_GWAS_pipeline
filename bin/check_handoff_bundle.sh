@@ -129,7 +129,7 @@ LC_ALL=C sort "$T/fam_order" > "$T/fam_iid"
 # The phenotype columns follow from the settings (17 Nov 2026; docs/HANDOFF_CONTRACT.md): every trait's
 # column (binary 0/1/NA, quantitative numeric/NA) or a survival trait's time and event columns; the
 # landmark column (EOI_COL) under TIME_ORIGIN=eoi; the study-group column when EOI_PROTOCOL_DAY names
-# groups; FACTOR_COVARIATES' columns; REQUIRED_COLUMNS. The first one missing is refused, with what
+# groups, or when a survival trait has a study term (COX_STUDY_TERM, 1 Dec 2026); FACTOR_COVARIATES' columns; REQUIRED_COLUMNS. The first one missing is refused, with what
 # needs it, so a bundle made before a setting changed says what to re-export.
 H=$(head -1 phenotypes/phenotypes.tsv)
 col() { awk -F'\t' -v n="$1" 'NR==1{for(i=1;i<=NF;i++) if($i==n) {print i; exit}}' phenotypes/phenotypes.tsv; }
@@ -148,6 +148,7 @@ for t in ${TRAITS_S//,/ }; do
   else add_need "$t" "trait $t"; fi
 done
 [[ ${#SURV_T[@]} -gt 0 && "$TORIG" == eoi ]] && add_need "$EOI" "TIME_ORIGIN=eoi, the landmark (EOI_COL)"
+[[ ${#SURV_T[@]} -gt 0 && "$(gs_effective COX_STUDY_TERM)" != none ]] && add_need "$GRP" "COX_STUDY_TERM, the survival traits' study term (STUDY_GROUP_COL)"
 [[ -n "$PDAYS" ]] && add_need "$GRP" "EOI_PROTOCOL_DAY (STUDY_GROUP_COL)"
 for c in ${FACT//,/ }; do add_need "${c%%:*}" "FACTOR_COVARIATES"; done
 for c in ${REQ//,/ }; do add_need "$c" "REQUIRED_COLUMNS"; done

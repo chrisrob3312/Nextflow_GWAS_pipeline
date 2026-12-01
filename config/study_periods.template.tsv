@@ -1,0 +1,10 @@
+# STUDY_PERIODS template: each study group's enrolment period, used to merge a study group with too few
+# events into a neighbouring study period (COX_STUDY_TERM, MIN_EVENTS_PER_STUDY; docs/WORKFLOW.md section 3).
+# Copy it, e.g. to config/study_periods.tsv, add one tab-separated row per study_group value of
+# phenotypes.tsv (this study: COG_P9900, COG_AALL0232_0331, SJ_TXV, REDIAL), and set
+#     STUDY_PERIODS = config/study_periods.tsv
+# in config/gwas_settings.txt. enrol_start / enrol_end: a year (1996), a year and month (1996-06) or an ISO
+# date (1996-06-30); both ends are included (1996 to 2000 is five years). Lines starting with '#' are
+# comments; other columns (e.g. a note) are ignored. This template lists no study group on purpose: the
+# launcher refuses it as STUDY_PERIODS until the rows are filled in.
+study_group	enrol_start	enrol_end

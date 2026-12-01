@@ -80,6 +80,27 @@ option_list <- list(
                 help = paste("Survival only: a phenotype column whose levels each get their own Cox baseline hazard",
                              "(e.g. mrd_level); one genotype effect across levels. Missing values are dropped as for a covariate")),
 
+    # The survival traits' study term (decided 1 Dec 2026; COX_STUDY_TERM on the SLURM path; bin/study_term.R).
+    # Not the ancestry strata (--stratum): it works inside this one analysis.
+    make_option(c("--study_term"), type = "character", default = "none",
+                help = paste("Survival only. strata: the main model, Cox stratified on the study group (--study_col): one SNP effect,",
+                             "each study group its own baseline hazard; covariate: the study group as a factor covariate (reference the",
+                             "largest group), which assumes the hazard ratio between two studies is the same at every follow-up time; the",
+                             "form not chosen is fitted for the lead SNPs as the sensitivity analysis (<output_prefix>.study_term_sensitivity.tsv);",
+                             "none: no study term. One study group among the analysed samples: a no-op, said so [default: none]")),
+    make_option(c("--study_col"), type = "character", default = "study_group",
+                help = "With --study_term: the phenotype column naming each sample's study group (STUDY_GROUP_COL) [default: study_group]"),
+    make_option(c("--min_events_per_study"), type = "integer", default = 10,
+                help = paste("With --study_term: a study group with fewer events among the analysed samples is merged with a neighbouring",
+                             "study period (--study_periods), repeatedly, before any fit (MIN_EVENTS_PER_STUDY) [default: 10]")),
+    make_option(c("--study_periods"), type = "character", default = NULL,
+                help = paste("With --study_term: the enrolment periods, a tab-separated table study_group / enrol_start / enrol_end (years",
+                             "or ISO dates; STUDY_PERIODS), read only when a merge is needed; a merge without it, or without a row for a",
+                             "study group, stops the task, naming what is missing")),
+    make_option(c("--study_sensitivity_p"), type = "double", default = 5e-8,
+                help = paste("With --study_term: the lead SNPs refitted with the other form of the study term: P_TOTAL (or P_JOINT) below",
+                             "this in the main model (LEAD_SNP_P); with --variant_include, every listed variant [default: 5e-8]")),
+
     # Ancestry specification (FLEXIBLE - any populations)
     make_option(c("-a", "--ancestries"), type = "character", default = NULL,
                 help = "Comma-separated ancestral populations in order matching Tractor/RFMix coding (e.g., 'EUR,AFR' or 'EUR,AFR,AMR')"),
@@ -222,6 +243,13 @@ if (!opt$read_mode %in% c("stream", "full")) stop("--read_mode must be stream or
 if (!opt$model %in% c("binary", "quantitative", "survival")) stop("--model must be binary, quantitative or survival (got '", opt$model, "')")
 if (!opt$time_origin %in% c("diagnosis", "eoi")) stop("--time_origin must be diagnosis or eoi (got '", opt$time_origin, "')")
 if (!is.null(opt$cox_strata) && opt$model != "survival") stop("--cox_strata applies to --model survival only")
+# The study term (decided 1 Dec 2026): survival traits only; binary and quantitative traits are unchanged
+if (!opt$study_term %in% c("none", "strata", "covariate")) stop("--study_term must be strata, covariate or none (got '", opt$study_term, "')")
+if (opt$study_term != "none" && opt$model != "survival") stop("--study_term applies to --model survival only (binary and quantitative traits have no study term)")
+if (is.na(opt$min_events_per_study) || opt$min_events_per_study < 1) stop("--min_events_per_study must be a whole number >= 1")
+if (!is.finite(opt$study_sensitivity_p) || opt$study_sensitivity_p <= 0 || opt$study_sensitivity_p > 1) stop("--study_sensitivity_p must be in (0, 1]")
+if (opt$study_term != "none" && identical(opt$cox_strata, opt$study_col))
+    stop("--cox_strata ", opt$cox_strata, " is the study column: --study_term ", opt$study_term, " already puts the study group in the model; drop --cox_strata (COX_STRATA)")
 if (!opt$assoc_model %in% c("tractor", "standard")) stop("--assoc_model must be tractor or standard (got '", opt$assoc_model, "')")
 if (!opt$spa_method %in% c("retrospective", "empirical", "none")) stop("--spa_method must be retrospective, empirical or none (got '", opt$spa_method, "')")
 if (!is.finite(opt$spa_cutoff) || opt$spa_cutoff < 0) stop("--spa_cutoff must be a number >= 0")
@@ -294,6 +322,7 @@ source(file.path(.adapter_dir, "sumstats_io.R"))
 source(file.path(.adapter_dir, "tractor_model.R")) # the score test (genesis_ops, cox_ops, test_variant_tractor)
 source(file.path(.adapter_dir, "landmark.R"))      # landmark_eoi (--time_origin eoi), parse_sample_subset
 source(file.path(.adapter_dir, "unrelated_set.R")) # read_kept, check_unrelated (--survival_relatedness unrelated)
+source(file.path(.adapter_dir, "study_term.R"))    # the study term: merge rule, design, tables (--study_term)
 dir.create(dirname(opt$output_prefix), recursive = TRUE, showWarnings = FALSE)  # fwrite_sumstats: "## covariates=" above every table (CP-08)
 # The frailty sensitivity analysis needs coxme: checked before anything is read, and filed, so a missing
 # package stops the task here, named, instead of any fit without the GRM (decision GW-11: no fallback)
@@ -403,6 +432,18 @@ covariates_requested <- if (!is.null(opt$covariates)) trimws(strsplit(opt$covari
 # --covariates names them; expanded to 0/1 indicators once the analysed samples are known (below)
 factor_spec <- parse_factor_covariates(opt$factor_covariates)
 covariates_requested <- union(covariates_requested, names(factor_spec))
+# The study term's column (--study_term strata | covariate): in the phenotype file, and in the model once, as the
+# study term, never also as a covariate (slurm/submit_gwas_array.sh leaves it out of a survival task's
+# --factor_covariates). Its values are labels: a blank one is missing (an incomplete case), never a study group.
+study_active <- opt$model == "survival" && opt$study_term != "none"
+if (study_active) {
+    if (!opt$study_col %in% names(pheno)) stop("--study_col ", opt$study_col, " (STUDY_GROUP_COL, the study term's column) is not a column of ", opt$phenotype)
+    if (opt$study_col %in% covariates_requested)
+        stop("--study_col ", opt$study_col, " is also a covariate (--covariates / --factor_covariates): with --study_term ", opt$study_term,
+             " it enters the model once, as the study term; drop it from the covariates")
+    set(pheno, j = opt$study_col, value = trimws(as.character(pheno[[opt$study_col]])))
+    set(pheno, i = which(!nzchar(pheno[[opt$study_col]])), j = opt$study_col, value = NA_character_)
+}
 check_covariates(pheno, covariates_requested, opt$phenotype, factors = names(factor_spec))
 for (cv in names(factor_spec)) {     # a blank category is missing (dropped as an incomplete case), never a level
     if (is.character(pheno[[cv]])) set(pheno, i = which(!nzchar(trimws(pheno[[cv]]))), j = cv, value = NA_character_)
@@ -600,7 +641,7 @@ if (!is.null(opt$global_ancestry_prefix)) {
 outcome_cols <- if (opt$model == "survival") c(opt$time_col, opt$event_col) else opt$trait
 missing_cols <- setdiff(c(outcome_cols, opt$cox_strata), names(pheno))
 if (length(missing_cols) > 0) stop("outcome column(s) not in ", opt$phenotype, ": ", paste(missing_cols, collapse = ", "))
-cc_cols <- c(outcome_cols, opt$cox_strata, covariates)
+cc_cols <- c(outcome_cols, opt$cox_strata, if (study_active) opt$study_col, covariates)
 in_joined <- pheno$sample_id %in% joined
 analysable <- pheno$sample_id[in_joined & complete.cases(pheno[, cc_cols, with = FALSE])]
 n_null <- length(analysable)
@@ -618,7 +659,7 @@ if (n_null < opt$min_stratum_n) {
     qc_assert("adapter_model_n", verdict = "INFO", n = n_null,
               message = sprintf("%s: skipped, %d analysable samples < --min_stratum_n %d", qc_where, n_null, opt$min_stratum_n))
     # filed as "did not run", so a gate never reads a skipped stratum as a missing check (30 Nov 2026)
-    for (id in c("adapter_null_converged", "adapter_hapcount_sum"))
+    for (id in c("adapter_null_converged", "adapter_hapcount_sum", "adapter_study_term"))
         qc_assert(id, verdict = "INFO", n = n_null, message = sprintf("%s: skipped below --min_stratum_n: no null fitted, no Tractor file read", qc_where))
     cat("\nSKIPPED: stratum ", opt$stratum %||% "(unnamed)", " has ", n_null,
         " analysable samples, fewer than --min_stratum_n ", opt$min_stratum_n,
@@ -656,6 +697,48 @@ if (opt$model == "survival" && n_events_model == 0) {
     stop(msg, call. = FALSE)
 }
 
+# The study term (decided 1 Dec 2026; bin/study_term.R). On the samples this analysis fits (after the unrelated set,
+# the subsets, the landmark and the complete cases): the events per study group; a group with fewer than
+# --min_events_per_study is merged with a neighbouring study period (--study_periods), repeatedly. A merge the rule
+# cannot make (no periods table, a study group without a row) stops the task, adapter_study_term FAIL filed, naming
+# what is missing: the groups are never merged by another rule. The same groups serve the main form
+# (--study_term) and the sensitivity form (the other one, for the lead SNPs). One group left: the term is a no-op.
+study <- NULL; study_main <- NULL; study_sens <- NULL; study_k <- 0L
+study_form <- opt$study_term
+study_sens_form <- if (study_active) setdiff(STUDY_TERM_FORMS, study_form) else NA_character_
+if (study_active) {
+    fail_study <- function(msg) {
+        rc <- run_counts; rc$status <- "refused_study_merge"; write_run_counts(opt$output_prefix, rc)
+        qc_assert("adapter_study_term", FALSE, n = n_samples, message = paste0(qc_where, ": ", msg))
+        stop(msg, call. = FALSE)
+    }
+    study <- tryCatch(study_groups_for(pheno[[opt$study_col]], as.integer(pheno[[opt$event_col]]), opt$min_events_per_study, opt$study_periods),
+                      error = function(e) fail_study(paste0("study term (--study_term ", study_form, ", ", opt$study_col, "): ", conditionMessage(e))))
+    study_k <- nrow(study$groups)
+    cat("  Study term (--study_term ", study_form, " on ", opt$study_col, "): ", length(study$study_events), " study group(s) among the ",
+        n_samples, " analysed samples: ", paste0(names(study$study_events), " n=", study$study_n, " events=", study$study_events, collapse = ", "), "\n", sep = "")
+    for (r in seq_len(nrow(study$log))) {
+        x <- study$log[r, ]
+        cat(sprintf("  Study merge %d (%s / %s): %s (%d events, %s) into %s (%d events, %s): %s -> %s, %d events, %s [%s]\n",
+                    x$step, opt$stratum %||% "unnamed", opt$trait, x$merged, x$merged_events, x$merged_period, x$into, x$into_events, x$into_period,
+                    if (is.na(x$overlap_years)) paste("no overlap, gap", x$gap_years, "years") else paste("overlap", x$overlap_years, "years"),
+                    x$new_group, x$new_events, x$new_period, x$rule))
+    }
+    study_main <- study_term_design(study$level, study_form, opt$study_col,
+                                    if (!is.null(opt$cox_strata)) as.character(pheno[[opt$cox_strata]]) else NULL)
+    if (study_k > 1) {
+        study_sens <- study_term_design(study$level, study_sens_form, opt$study_col,
+                                        if (!is.null(opt$cox_strata)) as.character(pheno[[opt$cox_strata]]) else NULL)
+        cat("  Study term: ", study_k, " group(s) in the model: ", paste0(study$groups$group, " (events ", study$groups$events, ")", collapse = ", "),
+            "; main form ", study_form, ", the ", study_sens_form, " form for the lead SNPs (sensitivity)\n", sep = "")
+    } else {
+        cat("  Study term: one study group among the analysed samples (", study$groups$group, if (nrow(study$log)) ", after merging" else "",
+            "): the study term is a no-op here (nothing to stratify on or adjust for), and there is no sensitivity fit\n", sep = "")
+    }
+    acct("study_groups", n_samples, n_samples, paste0(opt$study_col, " (--study_term ", study_form, "): ", study_groups_line(study)))
+    write_study_tables(opt$output_prefix, study, opt$stratum %||% NA_character_, opt$trait, study_form)
+}
+
 # Categorical covariates: one 0/1 indicator per level other than the reference, among the analysed
 # samples (bin/qc_assert.R, expand_factor_covariates). The expansion goes above every results table
 # ('## factor_covariates=') and into the run record's sample accounting (step factor_covariates, with
@@ -669,6 +752,14 @@ if (length(factor_spec) > 0) {
     factor_header <- fx$header
     acct("factor_covariates", n_samples, n_samples, paste("0/1 indicators:", fx$note))
     cat("  Factor covariates:", fx$note, "\n")
+}
+# --study_term covariate (the main form): the study groups' 0/1 indicators are covariates of the null model, so
+# '## covariates=' lists them (the reference group, the largest, is named in '## study_groups=')
+if (!is.null(study_main) && !is.null(study_main$X)) {
+    clash <- intersect(study_main$names, names(pheno))
+    if (length(clash)) stop("--study_term covariate: indicator name ", clash[1], " is already a column of ", opt$phenotype)
+    for (nm in study_main$names) set(pheno, j = nm, value = study_main$X[, nm])
+    covariates <- c(covariates, study_main$names)
 }
 
 # The Tractor matrices (M-02, bin/tractor_io.R): streamed chunk by chunk during the tests (default),
@@ -724,6 +815,13 @@ if (!is.null(kinship)) {
 #                           P from the Breslow risk-set information,
 #                           projected on the null covariates.
 #                           This is the Cox score test used by SPACox/GATE.
+#                           The study term (--study_term, 1 Dec 2026) is in this null:
+#                           strata = one baseline per (merged) study group, so the
+#                           residuals and the risk sets are within each group;
+#                           covariate = the groups' 0/1 indicators among the null
+#                           covariates. Every SNP is tested against that null; the
+#                           joint-test refit (coxph / Firth) carries the same strata
+#                           or indicators; the other form's null tests the lead SNPs.
 # ----------------------------------------------------------------------------
 `%||%` <- function(a, b) if (is.null(a)) b else a
 
@@ -735,6 +833,26 @@ cov_mat <- if (length(covariates) > 0) {
     m <- as.matrix(pheno[, covariates, with = FALSE]); storage.mode(m) <- "double"; m
 } else NULL
 
+# The study term in each form's null (decided 1 Dec 2026): strata = the study groups as Cox strata (crossed with
+# --cox_strata when given), covariate = their 0/1 indicators in the covariate matrix. The main form is --study_term;
+# with two or more groups the other form is fitted too, for the lead SNPs (the sensitivity analysis). Both on the
+# same samples and the same merged groups.
+cox_strata_base <- if (opt$model == "survival" && !is.null(opt$cox_strata)) as.character(pheno[[opt$cox_strata]]) else NULL
+strata_main <- cox_strata_base; strata_label_main <- opt$cox_strata
+study_has_sens <- study_active && study_k > 1
+cov_mat_sens <- NULL; strata_sens <- NULL; strata_label_sens <- NULL; sens_fit <- NULL
+if (study_has_sens) {
+    study_strata_label <- sprintf("%sthe study group (%s, %d groups)", if (!is.null(opt$cox_strata)) paste0(opt$cox_strata, " x ") else "", opt$study_col, study_k)
+    if (study_form == "strata") {
+        strata_main <- study_main$strata; strata_label_main <- study_strata_label
+        cov_mat_sens <- cbind(cov_mat, study_sens$X); strata_sens <- cox_strata_base; strata_label_sens <- opt$cox_strata
+    } else {
+        keep <- setdiff(colnames(cov_mat), study_main$names)
+        cov_mat_sens <- if (length(keep)) cov_mat[, keep, drop = FALSE] else NULL
+        strata_sens <- study_sens$strata; strata_label_sens <- study_strata_label
+    }
+}
+
 # --- the null model: from the cache (--null_model_rds) when it matches, else fitted -------------
 # The key names everything the null depends on: the samples (in order), the outcome, the model,
 # the covariates, the GRM file's contents, and (30 Nov 2026) the values the null is fitted on: an
@@ -743,8 +861,9 @@ cov_mat <- if (length(covariates) > 0) {
 # cache_format names the layout of the cached object; a cache written by an older adapter (format 1:
 # no values, no fit record) is refitted. 22 chromosome tasks share one cache per stratum x trait; a
 # task that finds none (or a stale one) fits and writes it (a temporary file renamed into place, so
-# a reader never sees half a file).
-NULL_CACHE_FORMAT <- 2L
+# a reader never sees half a file). Format 3 (1 Dec 2026): the key names the study term and the merged study
+# groups, and the cache also holds the sensitivity form's null.
+NULL_CACHE_FORMAT <- 3L
 null_value_cols <- unique(intersect(c(cc_cols, covariates), names(pheno)))
 null_values_md5 <- local({
     f <- tempfile(); on.exit(unlink(f))
@@ -759,12 +878,15 @@ null_key <- list(cache_format = NULL_CACHE_FORMAT, values_md5 = null_values_md5,
                  survival_relatedness = opt$survival_relatedness %||% NA_character_,
                  time_origin = if (opt$model == "survival") c(opt$time_origin, if (opt$time_origin == "eoi") opt$eoi_col) else NA_character_,
                  cox_strata = opt$cox_strata %||% NA_character_,
-                 factor_covariates = if (length(factor_spec)) paste(names(factor_spec), factor_spec, sep = ":") else character())
+                 factor_covariates = if (length(factor_spec)) paste(names(factor_spec), factor_spec, sep = ":") else character(),
+                 study_term = if (study_active) c(study_form, opt$study_col) else "none",
+                 study_groups = if (!is.null(study)) paste(names(study$map), study$map, sep = ">", collapse = ";") else NA_character_)
 null_ops <- NULL; nullmod <- NULL; null_source <- "fitted"; fit_info <- NULL
 if (!is.null(opt$null_model_rds) && file.exists(opt$null_model_rds)) {
     cached <- tryCatch(readRDS(opt$null_model_rds), error = function(e) NULL)
     if (!is.null(cached) && identical(cached$key, null_key)) {
         null_ops <- cached$null_ops; nullmod <- cached$nullmod; null_method <- cached$method; fit_info <- cached$fit_info
+        sens_fit <- cached$sens
         null_source <- "loaded"
         cat("  null loaded from", opt$null_model_rds, "\n")
     } else {
@@ -804,17 +926,10 @@ if (!is.null(null_ops)) {
     if (anyNA(surv_time) || anyNA(surv_event)) stop("missing time / event values after the complete-case filter (a bug)")
 
     if (opt$time_origin == "eoi" && any(surv_time <= 0)) stop("a time <= 0 after the end-of-induction landmark (a bug: landmark_eoi leaves those out)")
-    surv_df <- data.frame(time = surv_time, event = surv_event)
-    if (!is.null(cov_mat)) surv_df <- cbind(surv_df, as.data.frame(cov_mat))
-    cov_str <- if (length(covariates) > 0) paste("+", paste(covariates, collapse = " + ")) else ""
     # --cox_strata: a separate baseline hazard per level (strata() in the null; cox_ops by level)
-    cox_strata_values <- NULL
     if (!is.null(opt$cox_strata)) {
-        cox_strata_values <- as.character(pheno[[opt$cox_strata]])
-        surv_df$cox_strata_level <- cox_strata_values
-        cov_str <- paste(cov_str, "+ strata(cox_strata_level)")
-        cat("  Cox baseline stratified on", opt$cox_strata, ":", length(unique(cox_strata_values)), "levels (",
-            paste(sprintf("%s n=%d", names(table(cox_strata_values)), as.integer(table(cox_strata_values))), collapse = ", "), ")\n")
+        cat("  Cox baseline stratified on", opt$cox_strata, ":", length(unique(cox_strata_base)), "levels (",
+            paste(sprintf("%s n=%d", names(table(cox_strata_base)), as.integer(table(cox_strata_base))), collapse = ", "), ")\n")
     }
     has_coxme <- requireNamespace("coxme", quietly = TRUE)
     # With a GRM the Cox null is a frailty model (coxme). Without coxme, refuse rather than drop
@@ -823,56 +938,70 @@ if (!is.null(null_ops)) {
         stop("coxme required for a Cox null with a GRM (--kinship): install coxme in the gwas-r env, ",
              "or pass --allow_unrelated_cox to fit the Cox null without the GRM")
     }
-
-    if (!is.null(kinship) && has_coxme) {
-        # The frailty covariance is the --kinship matrix as given (30 Nov 2026). KINSHIP is
-        # cohort.pcrelate.grm.rds, already the GRM (2 x kinship, bin/genesis_pcair_pcrelate.R); it used
-        # to be doubled again here, so the frailty variance printed was per 4 x kinship. The fit is the
-        # same either way (only the variance's scale moves); the variance is now per unit of the GRM, as
-        # in the GENESIS nulls. Ties: Breslow, passed explicitly (coxme's default is Efron), so the null
-        # agrees with cox_ops' Breslow risk-set information and with the coxph null.
-        K <- as.matrix(kinship)
-        dimnames(K) <- list(common_samples, common_samples)
-        surv_df$sample_id <- common_samples
-        f_me <- as.formula(paste("Surv(time, event) ~ 1", cov_str, "+ (1 | sample_id)"))
-        ff <- fit_recorded(coxme::coxme(f_me, data = surv_df, ties = "breslow",
-                                        varlist = coxme::coxmeMlist(list(K), rescale = FALSE)))
-        cox_null <- ff$value
-        eta <- as.numeric(cox_null$linear.predictor)   # fixed effects + frailty
-        tau <- as.numeric(coxme::VarCorr(cox_null)[[1]])[1]
-        cat("  Fitted Cox MIXED model (coxme; frailty on the GRM as given, Breslow ties)\n")
-        null_method <- "Cox mixed model (coxme, frailty on the GRM as given (2 x kinship), Breslow ties)"
-        if (!is.null(opt$cox_strata)) null_method <- paste0(null_method, ", baseline stratified on ", opt$cox_strata)
-        cat("    Frailty variance (per unit of the GRM):", signif(tau, 4), "\n")
-        # coxme keeps no single convergence flag: judged by the warnings it raised
-        conv <- !any(grepl("converge|iteration", ff$warnings, ignore.case = TRUE))
-        fit_info <- list(converged = conv, how = "coxme: no convergence warning", warnings = ff$warnings, frailty_variance = tau)
-        if (!conv) fit_info$how <- "coxme: a convergence warning"
-    } else {
-        if (!is.null(kinship)) {
-            cat("  WARNING: --allow_unrelated_cox and no coxme: the Cox null is fitted WITHOUT the GRM\n")
+    # fit_cox_null(X, strata, strata_label, what): one Cox null on the analysed samples: covariates X (a matrix, or
+    # NULL), a baseline hazard per level of strata (NULL: one), coxme with the GRM or coxph without it. The main form
+    # of the study term and, for the lead SNPs, the other form (1 Dec 2026) both go through here.
+    fit_cox_null <- function(X, strata, strata_label, what = "") {
+        surv_df <- data.frame(time = surv_time, event = surv_event)
+        if (!is.null(X)) surv_df <- cbind(surv_df, as.data.frame(X))
+        cov_str <- if (!is.null(X) && ncol(X) > 0) paste("+", paste(colnames(X), collapse = " + ")) else ""
+        if (!is.null(strata)) {
+            surv_df$cox_strata_level <- strata
+            cov_str <- paste(cov_str, "+ strata(cox_strata_level)")
         }
-        f_null <- as.formula(paste("Surv(time, event) ~ 1", cov_str))
-        ff <- fit_recorded(coxph(f_null, data = surv_df, ties = "breslow"))
-        cox_null <- ff$value
-        eta <- as.numeric(cox_null$linear.predictors)
-        cat("  Fitted Cox proportional hazards model (Breslow ties)\n")
-        null_method <- if (is.null(kinship)) "Cox proportional hazards (Breslow ties), no GRM" else
-            "Cox proportional hazards (Breslow ties), GRM NOT used (--allow_unrelated_cox, no coxme)"
-        if (!is.null(opt$cox_strata)) null_method <- paste0(null_method, ", baseline stratified on ", opt$cox_strata)
-        # converged: coxph iterated fewer times than its maximum and did not say it ran out of iterations
-        it_max <- coxph.control()$iter.max
-        n_coef <- length(coef(cox_null))
-        conv <- n_coef == 0 || ((cox_null$iter %||% 0) < it_max && !any(grepl("Ran out of iterations|did not converge", ff$warnings)))
-        fit_info <- list(converged = conv, warnings = vapply(ff$warnings, name_cox_variables, "", coef_names = names(coef(cox_null)), USE.NAMES = FALSE),
-                         how = if (n_coef == 0) "coxph: no coefficient to iterate" else sprintf("coxph: %d iteration(s) of at most %d", cox_null$iter %||% 0L, it_max),
-                         frailty_variance = NA_real_)
+        if (!is.null(kinship) && has_coxme) {
+            # The frailty covariance is the --kinship matrix as given (30 Nov 2026). KINSHIP is
+            # cohort.pcrelate.grm.rds, already the GRM (2 x kinship, bin/genesis_pcair_pcrelate.R); it used
+            # to be doubled again here, so the frailty variance printed was per 4 x kinship. The fit is the
+            # same either way (only the variance's scale moves); the variance is now per unit of the GRM, as
+            # in the GENESIS nulls. Ties: Breslow, passed explicitly (coxme's default is Efron), so the null
+            # agrees with cox_ops' Breslow risk-set information and with the coxph null.
+            K <- as.matrix(kinship)
+            dimnames(K) <- list(common_samples, common_samples)
+            surv_df$sample_id <- common_samples
+            f_me <- as.formula(paste("Surv(time, event) ~ 1", cov_str, "+ (1 | sample_id)"))
+            ff <- fit_recorded(coxme::coxme(f_me, data = surv_df, ties = "breslow",
+                                            varlist = coxme::coxmeMlist(list(K), rescale = FALSE)))
+            cox_null <- ff$value
+            eta <- as.numeric(cox_null$linear.predictor)   # fixed effects + frailty
+            tau <- as.numeric(coxme::VarCorr(cox_null)[[1]])[1]
+            cat("  ", what, "Fitted Cox MIXED model (coxme; frailty on the GRM as given, Breslow ties)\n", sep = "")
+            null_method <- "Cox mixed model (coxme, frailty on the GRM as given (2 x kinship), Breslow ties)"
+            cat("    Frailty variance (per unit of the GRM):", signif(tau, 4), "\n")
+            # coxme keeps no single convergence flag: judged by the warnings it raised
+            conv <- !any(grepl("converge|iteration", ff$warnings, ignore.case = TRUE))
+            fit_info <- list(converged = conv, how = "coxme: no convergence warning", warnings = ff$warnings, frailty_variance = tau)
+            if (!conv) fit_info$how <- "coxme: a convergence warning"
+        } else {
+            if (!is.null(kinship)) {
+                cat("  WARNING: --allow_unrelated_cox and no coxme: the Cox null is fitted WITHOUT the GRM\n")
+            }
+            f_null <- as.formula(paste("Surv(time, event) ~ 1", cov_str))
+            ff <- fit_recorded(coxph(f_null, data = surv_df, ties = "breslow"))
+            cox_null <- ff$value
+            eta <- as.numeric(cox_null$linear.predictors)
+            cat("  ", what, "Fitted Cox proportional hazards model (Breslow ties)\n", sep = "")
+            null_method <- if (is.null(kinship)) "Cox proportional hazards (Breslow ties), no GRM" else
+                "Cox proportional hazards (Breslow ties), GRM NOT used (--allow_unrelated_cox, no coxme)"
+            # converged: coxph iterated fewer times than its maximum and did not say it ran out of iterations
+            it_max <- coxph.control()$iter.max
+            n_coef <- length(coef(cox_null))
+            conv <- n_coef == 0 || ((cox_null$iter %||% 0) < it_max && !any(grepl("Ran out of iterations|did not converge", ff$warnings)))
+            fit_info <- list(converged = conv, warnings = vapply(ff$warnings, name_cox_variables, "", coef_names = names(coef(cox_null)), USE.NAMES = FALSE),
+                             how = if (n_coef == 0) "coxph: no coefficient to iterate" else sprintf("coxph: %d iteration(s) of at most %d", cox_null$iter %||% 0L, it_max),
+                             frailty_variance = NA_real_)
+        }
+        if (!is.null(strata_label)) null_method <- paste0(null_method, ", baseline stratified on ", strata_label)
+        ops <- cox_ops(surv_time, surv_event, eta, X, strata = strata)
+        list(null_ops = ops, method = null_method, fit_info = fit_info,
+             nullmod = list(type = "cox", model = cox_null, martingale = ops$PY, n_events = sum(surv_event == 1)))
     }
-    null_ops <- cox_ops(surv_time, surv_event, eta, cov_mat, strata = cox_strata_values)
-    nullmod  <- list(type = "cox", model = cox_null, martingale = null_ops$PY,
-                     n_events = sum(surv_event == 1))
+    main_fit <- fit_cox_null(cov_mat, strata_main, strata_label_main)
+    null_ops <- main_fit$null_ops; nullmod <- main_fit$nullmod; null_method <- main_fit$method; fit_info <- main_fit$fit_info
     cat("  Events:", nullmod$n_events, "| Martingale residual range:",
         paste(signif(range(null_ops$PY), 3), collapse = " to "), "\n")
+    if (study_has_sens) sens_fit <- fit_cox_null(cov_mat_sens, strata_sens, strata_label_sens,
+                                                 what = sprintf("sensitivity form of the study term (%s), for the lead SNPs: ", study_sens_form))
 
 } else {
     scanAnnot <- ScanAnnotationDataFrame(data.frame(
@@ -904,30 +1033,39 @@ if (!is.null(null_ops)) {
 # docs/methods/SPA_CORRECTION.md: each reported p comes from exactly one method.
 outcome_events <- if (opt$model == "survival") as.integer(pheno[[opt$event_col]]) else
     if (opt$model == "binary") as.integer(pheno[[opt$trait]]) else NULL
-strata_values <- if (opt$model == "survival" && !is.null(opt$cox_strata)) as.character(pheno[[opt$cox_strata]]) else NULL
 has_grm <- !is.null(kinship) && !(opt$model == "survival" && !requireNamespace("coxme", quietly = TRUE))
 spa_method <- if (opt$model == "survival") opt$spa_method else if (opt$model == "binary" && opt$spa_method != "none") "bernoulli" else "none"
-spa_obj <- NULL
-if (spa_method != "none") {
-    mu_null <- NULL
-    if (spa_method == "bernoulli") {
-        mu_null <- as.numeric(nullmod$fit$fitted.values %||% nullmod$fitted.values %||% numeric(0))
-        if (length(mu_null) != n_samples) stop("binary SPA: the GENESIS null model has no fitted values for the ", n_samples,
-                                               " samples (fit$fitted.values); rerun with --spa_method none, or update GENESIS")
+# build_assoc_opts(ops, X, strata): one null's saddlepoint and refit settings. X and strata are that null's: the
+# Cox strata (the study groups under --study_term strata) enter the empirical saddlepoint (one residual CGF per
+# stratum, stratum indicators in the projection) and the refit (strata() in coxph / Firth); the study indicators
+# (--study_term covariate) enter through X. The retrospective saddlepoint takes the residuals as they are.
+build_assoc_opts <- function(ops, X, strata) {
+    spa <- NULL
+    if (spa_method != "none") {
+        mu_null <- NULL
+        if (spa_method == "bernoulli") {
+            mu_null <- as.numeric(nullmod$fit$fitted.values %||% nullmod$fitted.values %||% numeric(0))
+            if (length(mu_null) != n_samples) stop("binary SPA: the GENESIS null model has no fitted values for the ", n_samples,
+                                                   " samples (fit$fitted.values); rerun with --spa_method none, or update GENESIS")
+        }
+        spa <- spa_prepare(spa_method, resid = ops$PY, X = X, strata = strata, mu = mu_null, cutoff = opt$spa_cutoff)
     }
-    spa_obj <- spa_prepare(spa_method, resid = null_ops$PY, X = cov_mat, strata = strata_values, mu = mu_null, cutoff = opt$spa_cutoff)
+    # The joint refit needs the null without a GRM (coxph / glm): with a GRM (coxme, or GENESIS with --kinship) there
+    # is none, and P_JOINT stays the score test (P_JOINT_METHOD says so)
+    refit <- NULL
+    if (opt$joint_refit_p > 0 && opt$assoc_model == "tractor" && !has_grm && opt$model %in% c("survival", "binary")) {
+        refit <- if (opt$model == "survival") list(type = "cox", time = as.numeric(pheno[[opt$time_col]]), event = outcome_events,
+                                                   strata = strata, X = X)
+                 else list(type = "binary", y = outcome_events, X = X)
+    }
+    list(spa = spa, refit = refit,
+         opts = test_opts(spa = spa, refit = refit, refit_p = opt$joint_refit_p, firth_events = opt$firth_events_min,
+                          events = outcome_events, floor_mac = opt$valid_mac_min, floor_events = opt$valid_events_min,
+                          assoc_model = opt$assoc_model))
 }
-# The joint refit needs the null without a GRM (coxph / glm): with a GRM (coxme, or GENESIS with --kinship) there
-# is none, and P_JOINT stays the score test (P_JOINT_METHOD says so)
-refit_data <- NULL
-if (opt$joint_refit_p > 0 && opt$assoc_model == "tractor" && !has_grm && opt$model %in% c("survival", "binary")) {
-    refit_data <- if (opt$model == "survival") list(type = "cox", time = as.numeric(pheno[[opt$time_col]]), event = outcome_events,
-                                                    strata = strata_values, X = cov_mat)
-                  else list(type = "binary", y = outcome_events, X = cov_mat)
-}
-assoc_opts <- test_opts(spa = spa_obj, refit = refit_data, refit_p = opt$joint_refit_p, firth_events = opt$firth_events_min,
-                        events = outcome_events, floor_mac = opt$valid_mac_min, floor_events = opt$valid_events_min,
-                        assoc_model = opt$assoc_model)
+ao_main <- build_assoc_opts(null_ops, cov_mat, strata_main)
+spa_obj <- ao_main$spa; refit_data <- ao_main$refit; assoc_opts <- ao_main$opts
+assoc_opts_sens <- if (study_has_sens) build_assoc_opts(sens_fit$null_ops, cov_mat_sens, strata_sens)$opts else NULL
 spa_note <- switch(spa_method,
     retrospective = "retrospective SPA (SPAmix-local: residuals fixed, each background's dose Binomial(hapcount, background ALT frequency), given each background's allele count: double saddlepoint)",
     empirical = "empirical SPA (SPACox: residuals i.i.d. from their empirical distribution per Cox stratum, genotype projected on the covariates)",
@@ -953,7 +1091,7 @@ if (opt$assoc_model == "tractor") cat("  Joint test:", correction_header[["p_joi
 if (null_source == "fitted" && !is.null(opt$null_model_rds)) {
     tmp <- paste0(opt$null_model_rds, ".tmp.", Sys.getpid())
     dir.create(dirname(opt$null_model_rds), recursive = TRUE, showWarnings = FALSE)
-    saveRDS(list(key = null_key, null_ops = null_ops, nullmod = nullmod, method = null_method, fit_info = fit_info), tmp)
+    saveRDS(list(key = null_key, null_ops = null_ops, nullmod = nullmod, method = null_method, fit_info = fit_info, sens = sens_fit), tmp)
     file.rename(tmp, opt$null_model_rds)
     cat("  null saved to", opt$null_model_rds, "\n")
 }
@@ -971,6 +1109,41 @@ qc_assert("adapter_null_converged", verdict = if (is.na(fit_info$converged)) "IN
 run_counts$null_converged   <- fit_info$converged
 run_counts$null_warnings    <- if (length(null_warnings)) paste(null_warnings, collapse = " | ") else "none"
 run_counts$frailty_variance <- fit_info$frailty_variance %||% NA_real_
+
+# The study term (decided 1 Dec 2026), in words: '## study_term=' (the main form, and the sensitivity form fitted for
+# the lead SNPs) and '## study_groups=' (the groups the model used, with their samples and events, and the merges)
+# above every survival table, the same on every chromosome (the same samples); the verdict adapter_study_term (the
+# combine step's gate requires it: INFO for a binary or quantitative trait, without a study term, or when it is a
+# no-op; PASS with the groups; FAIL, filed above, when a merge could not be made); the run counts.
+sens_warnings <- sens_fit$fit_info$warnings %||% character()
+for (w in sens_warnings) cat("  WARNING (sensitivity null fit, the ", study_sens_form, " form): ", w, "\n", sep = "")
+study_header <- NULL
+if (opt$model == "survival") {
+    study_header <- if (!study_active) c(study_term = "none: no study term (--study_term none: COX_STUDY_TERM=none, or not given)",
+                                         study_groups = "not used (no study term)")
+    else c(study_term = if (study_k <= 1)
+               sprintf("%s on %s: a no-op here, one study group among the analysed samples (%s%s): nothing to stratify on or adjust for, no sensitivity fit",
+                       study_form, opt$study_col, study$groups$group, if (nrow(study$log)) ", after merging" else "")
+           else if (study_form == "strata")
+               sprintf(paste("strata (the main model, decided 1 Dec 2026): Cox stratified on %s, a baseline hazard per study group and one SNP effect",
+                             "from all of them; sensitivity, for the lead SNPs (study_term_sensitivity.tsv): %s as a factor covariate (reference: the",
+                             "largest group)"), opt$study_col, opt$study_col)
+           else sprintf(paste("covariate (the main model): %s as a factor covariate (reference: the largest group, named in ## study_groups=; its",
+                              "0/1 indicators in ## covariates=), which assumes the hazard ratio between two study groups is the same at every",
+                              "follow-up time; sensitivity, for the lead SNPs (study_term_sensitivity.tsv): Cox stratified on %s, a baseline hazard",
+                              "per study group"), opt$study_col, opt$study_col),
+           study_groups = study_groups_line(study, if (study_form == "covariate" && study_k > 1) study_main$ref))
+}
+qc_assert("adapter_study_term", verdict = if (study_active && study_k > 1) "PASS" else "INFO", n = n_samples,
+          message = paste0(qc_where, ": ", if (opt$model != "survival") paste(opt$model, "trait: no study term (survival traits only)")
+                           else if (!study_active) "survival, no study term (--study_term none)"
+                           else paste0("--study_term ", study_form, " on ", opt$study_col, if (study_k <= 1) " (a no-op: one study group)" else "", ": ",
+                                       study_groups_line(study), if (study_has_sens) paste0("; sensitivity (", study_sens_form, ") null ",
+                                       if (isTRUE(sens_fit$fit_info$converged)) "converged" else "NOT converged",
+                                       if (length(sens_warnings)) paste0(", warnings: ", paste(sens_warnings, collapse = " | ")) else "") else "")))
+run_counts$study_term     <- if (!study_active) "none" else if (study_k <= 1) paste0(study_form, "_noop") else study_form
+run_counts$n_study_groups <- if (study_active) study_k else NA_integer_
+run_counts$n_study_merges <- if (study_active) nrow(study$log) else NA_integer_
 
 # How a survival table handled relatives (decision GW-11), named with the threshold: '## relatedness='. No
 # counts in it, so every chromosome and every stratum carries the same line (the counts are in the run record)
@@ -997,7 +1170,8 @@ sumstats_header <- c(stratum = opt$stratum %||% "none", trait = opt$trait, model
                      sumstats_header,
                      if (!is.null(factor_header)) c(factor_covariates = factor_header),
                      correction_header,     # last, so the lines above keep their places (30 Nov 2026)
-                     relatedness_header)    # survival tables only (1 Dec 2026), after them
+                     relatedness_header,    # survival tables only (1 Dec 2026), after them
+                     study_header)          # survival tables only (the study term, 1 Dec 2026), last
 
 # Samples the null model was fitted on: must be the complete cases counted above, or the score
 # test would pair residuals with the wrong genotype rows
@@ -1036,6 +1210,17 @@ run_chunk <- function(ch) {
     }
     r <- test_chunk(ch, null_ops, ancestries, ref_anc, opt$mac_min, opt$stratum, assoc_opts)
     r$ids <- chunk_ids(ch$variant_info)
+    # The study term's sensitivity form (1 Dec 2026): this chunk's lead SNPs (P_TOTAL or P_JOINT below
+    # --study_sensitivity_p in the main model; with --variant_include, every listed variant) tested again with the
+    # other form's null, the same way, and set side by side (bin/study_term.R, study_side_by_side)
+    if (study_has_sens && nrow(r$dt) > 0) {
+        p_lead <- if (opt$assoc_model == "tractor") pmin(r$dt$P_TOTAL, r$dt$P_JOINT, na.rm = TRUE) else r$dt$P_TOTAL
+        sel <- if (!is.null(variant_keep)) seq_len(nrow(r$dt)) else which(p_lead < opt$study_sensitivity_p)
+        if (length(sel)) {
+            rs <- test_chunk(slice_chunk(ch, sel), sens_fit$null_ops, ancestries, ref_anc, opt$mac_min, opt$stratum, assoc_opts_sens)
+            r$sens <- study_side_by_side(r$dt[sel], rs$dt, study_form, opt$assoc_model)
+        }
+    }
     r
 }
 first_variant <- NULL      # with --variant_include: one variant, for the column layout of a header-only table
@@ -1116,6 +1301,35 @@ cat("  Main results (sorted by ", p_main, "): ", out_file, "\n", sep = "")
 # Genomic order file (for downstream analysis)
 genomic_file <- paste0(opt$output_prefix, ".tractor_genesis.genomic_order.tsv.gz")
 fwrite_sumstats(results_genomic, genomic_file, sumstats_header)
+
+# The study term's sensitivity analysis (decided 1 Dec 2026): this chromosome's lead SNPs under both forms, side by
+# side, <output_prefix>.study_term_sensitivity.tsv (header only when none); STEP 2 gathers them per trait
+if (study_has_sens && ncol(results) > 0) {
+    sens_rows <- rbindlist(lapply(out, `[[`, "sens"), fill = TRUE)
+    if (nrow(sens_rows) == 0) sens_rows <- study_side_by_side(results[0], results[0], study_form, opt$assoc_model)
+    setorderv(sens_rows, paste0("P_TOTAL", STUDY_FORM_SUFFIX[[study_form]]), na.last = TRUE)
+    sens_file <- paste0(opt$output_prefix, ".study_term_sensitivity.tsv")
+    write_study_sensitivity(sens_file, sens_rows, c(
+        table = "the lead SNPs under both forms of the study term (decided 1 Dec 2026), side by side",
+        stratum = opt$stratum %||% "none", trait = opt$trait, n = n_samples, n_events = n_events_model,
+        main_model = study_header[["study_term"]],
+        sensitivity_model = if (study_sens_form == "covariate") sprintf("%s as a factor covariate (%s)", opt$study_col, study_sens$header) else
+            sprintf("Cox stratified on %s, a baseline hazard per study group", opt$study_col),
+        selection = if (!is.null(variant_keep)) sprintf("every variant of --variant_include %s, whatever its P", basename(opt$variant_include)) else
+            sprintf("%s < %s in the main model (LEAD_SNP_P)", if (opt$assoc_model == "tractor") "P_TOTAL or P_JOINT" else "P_TOTAL", format(opt$study_sensitivity_p)),
+        study_groups = study_groups_line(study),
+        covariates = sumstats_header[["covariates"]],
+        covariates_sensitivity = if (length(colnames(cov_mat_sens))) paste(colnames(cov_mat_sens), collapse = ",") else "none",
+        method_sensitivity = sens_fit$method,
+        if (length(sens_warnings)) c(sensitivity_null_warnings = paste(sens_warnings, collapse = " | ")),
+        columns = paste0("BETA_TOTAL / SE_TOTAL / P_TOTAL, the total-dose 1-df test (BETA: log hazard ratio per ALT allele, one-step score estimate; ",
+                         "P: as in the results tables, ## spa=)", if (opt$assoc_model == "tractor") ", and P_JOINT, the joint test," else "",
+                         " under each form: suffix _STUDY_STRATA (Cox stratified on the study group) or _STUDY_COVARIATE (the study group as a ",
+                         "factor covariate), the main model's first; SAME_DIRECTION: BETA_TOTAL of the same sign in both (neither 0); ",
+                         "TESTABLE_TOTAL: the validity flag (the same in both)")))
+    run_counts$n_study_sensitivity <- nrow(sens_rows)
+    cat("  Study term sensitivity (the ", study_sens_form, " form): ", nrow(sens_rows), " lead SNP(s) of this chromosome refitted: ", sens_file, "\n", sep = "")
+}
 cat("  Genomic order (for LD/fine-mapping):", genomic_file, "\n")
 
 # Top hits file (top 1000 by P_JOINT; P_TOTAL with --assoc_model standard)

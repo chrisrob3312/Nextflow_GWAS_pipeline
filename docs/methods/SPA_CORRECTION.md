@@ -415,3 +415,58 @@ retrospective test lose the same amount.
    (`docs/WORKFLOW.md`, section 3).
 7. **Not corrected:** `P_HET` (χ², normal theory); quantitative traits (normal approximation, by design).
    Efficient resampling (PMID 26363037) of the final top hits would be an independent check.
+
+## 9. The study term of the survival models (decided 1 Dec 2026)
+
+The children come from four treatment studies (`study_group`), whose event rates and ancestry mixes differ, so EFS and
+OS carry a study term (`COX_STUDY_TERM`; the plain-language account, with the merge rule and where the study-cohort
+arm now fits, is `docs/WORKFLOW.md`, section 3, "The study term"). In short:
+
+* **(a) A separate GWAS per study** and a meta-analysis: not done (each study × ancestry stratum a smaller GWAS of its
+  own; the per study × ancestry MR-MEGA units are a separate, unbuilt item).
+* **(b) Stratified Cox, the main model** (`strata`): `Surv ~ SNP + covariates + strata(study group)`. One SNP log hazard
+  ratio, each study group its own baseline hazard of any shape.
+* **(c) Study as a factor covariate, the sensitivity analysis** (`covariate`): `Surv ~ SNP + covariates + study group`,
+  reference the largest group. One baseline, shifted by a constant factor per study: it assumes the hazard ratio between
+  two studies is the same at every follow-up time.
+
+**Where it enters each test.** Every test here is a score test against one null model per stratum × trait (section 1),
+so the study term goes into that null, never per SNP:
+
+| piece | (b) strata | (c) covariate |
+|---|---|---|
+| null model | `coxph(Surv ~ covariates + strata(group))` (coxme with the frailty arm) | `coxph(Surv ~ covariates + group indicators)` |
+| score `U`, information `V` (`cox_ops`) | martingale residuals and Breslow risk sets within each study group; the information summed over groups, projected on the covariates | one risk set; the information projected on the covariates and the group indicators |
+| retrospective SPA (default) | the residuals as they are (fixed; section 5: "Cox strata need nothing extra") | the same |
+| empirical SPA | one empirical residual CGF per study group, the group indicators in the genotype's projection | one CGF; the indicators in the projection through the covariates |
+| joint-test refit (top hits) | `coxph(... + strata(group))`, or the Firth fit with the same strata | the indicators among the refit's covariates |
+| validity flags | unchanged (MAC, expected events among carriers) | unchanged |
+
+`tests/test_tractor_model.R` checks, on a synthetic three-study cohort with non-proportional baselines, that the score
+statistic of the strata form equals `coxph(Surv ~ age + SNP + strata(study))`'s and the covariate form's equals
+`coxph(Surv ~ age + factor(study) + SNP)`'s (to 1e-6), that the refit's likelihood ratio equals coxph's with `strata()`,
+and the same after a merge; the chassis suite checks that the adapter's strata form is identical to `--cox_strata` on the
+study column and its covariate form to `--factor_covariates study_group:@largest`. Writing these tests showed that the
+ML refit had entered any Cox strata as factor covariates (`survival::strata(s)` inside the formula, which coxph does not
+recognise as strata); fixed (the Firth fit was right). `COX_STRATA` is empty in this study, so no reported result
+changed.
+
+**The sensitivity form** is a second null on the same children and the same (merged) study groups; the lead SNPs
+(`P_TOTAL` or `P_JOINT` below `LEAD_SNP_P` in the main model, or every `VARIANT_INCLUDE` variant) are tested against it
+with the same machinery (saddlepoint, refit), and `study_term_sensitivity.tsv` sets the two side by side. Its p-values
+follow the same one-method rule (section 2); they are a comparison, not a second test of the same hypothesis to be
+combined with the main one.
+
+**Small study groups.** A study group with fewer than `MIN_EVENTS_PER_STUDY` (10) events in an analysis is merged with a
+neighbouring study period (the one its enrolment overlaps most, else the nearest; ties: shorter period goes first,
+closer midpoint, fewer events), repeatedly, from the enrolment periods in `STUDY_PERIODS`; without them (or without a
+row for a group) the analysis stops rather than merge by another rule. Why: under (c) a group with no event has an
+infinite coefficient (monotone likelihood: coxph warns, `adapter_null_converged` records it) and a group with a handful
+of events an unstable one; under (b) such a group adds a risk set with almost no information. Merging by time keeps
+together the groups whose baseline hazards are most alike.
+
+**To confirm.** (1) `MIN_EVENTS_PER_STUDY = 10` counts events per study group in each analysis; the rule says nothing
+about the cells of `COX_STRATA` × study (empty in this study). (2) The last tie-break of the merge rule, the name in byte
+order, is ours: the decision's ties end at "the group with fewer events". (3) The covariate form's reference is the
+largest group (as `study_group:@largest`, 18 Nov 2026). (4) Whether the side-by-side table needs a "holds" rule like the
+study-cohort table's.

@@ -84,6 +84,10 @@ export LOG_DIR
 #                                           whose event or censoring is at or before it
 #   COX_STRATA=<column>                     survival only: each level gets its own baseline hazard
 #   COX_EXTRA_COVARIATES=mrd_level          survival only: covariates added to COVARIATES
+#   COX_STUDY_TERM=strata|covariate|none    survival only (decided 1 Dec 2026): the study group (STUDY_GROUP_COL) as Cox
+#                                           strata (the main model) or as a factor covariate; the other form for the lead
+#                                           SNPs; a study group with < MIN_EVENTS_PER_STUDY events merged with a neighbouring
+#                                           study period (STUDY_PERIODS, a table of enrolment periods)
 #   SURVIVAL_RELATEDNESS=unrelated|frailty  survival only (decision GW-11): unrelated = Cox on one cohort-wide
 #                                           unrelated set (step 1a; SURVIVAL_KIN_THRESH, default 0.0884), no GRM,
 #                                           the primary analysis; frailty = coxme on the GRM, every sample, the
@@ -193,6 +197,11 @@ if [[ ${#SURV_TRAITS_RUN[@]} -gt 0 && -z "${RUN_LABEL:-}" ]]; then
     _rel_primary="$(gs_value SURVIVAL_RELATEDNESS || (unset ARM; rr_default SURVIVAL_RELATEDNESS))"
     [[ "${SURVIVAL_RELATEDNESS}" == "${_rel_primary}" ]] \
         || { echo "REFUSED: SURVIVAL_RELATEDNESS=${SURVIVAL_RELATEDNESS}, but this study's primary analysis is ${_rel_primary} (${GS_FILE:-the built-in default}): run it as an arm (ARM=survival_frailty writes results/survival_frailty/) or with a RUN_LABEL, so the primary results are not overwritten" >&2; exit 2; }
+    # The study term (decided 1 Dec 2026): another COX_STUDY_TERM than the settings file's is another main survival
+    # model, so it needs a RUN_LABEL too (arm.pooled_unadjusted sets COX_STUDY_TERM=none and has one)
+    _st_primary="$(gs_value COX_STUDY_TERM || (unset ARM; rr_default COX_STUDY_TERM))"
+    [[ "${COX_STUDY_TERM}" == "${_st_primary}" ]] \
+        || { echo "REFUSED: COX_STUDY_TERM=${COX_STUDY_TERM}, but this study's main survival model has the study term ${_st_primary} (${GS_FILE:-the built-in default}): run it with a RUN_LABEL, so the primary results are not overwritten (the other form is fitted for the lead SNPs in every launch anyway: gwas/<trait>/study_term_sensitivity.tsv)" >&2; exit 2; }
 fi
 # SAMPLE_SUBSET (decided 17 Nov 2026): a sub-cohort analysis (e.g. study_group=REDIAL, or an MRD arm)
 # must not overwrite the full-cohort results, so it needs its own RUN_LABEL (an ARM gives its label).
@@ -218,6 +227,17 @@ if [[ -n "${COX_EXTRA_COVARIATES}" ]]; then
     for c in "${_cx[@]}"; do
         [[ "$c" == "${COX_STRATA}" ]] && { echo "REFUSED: ${c} is both COX_STRATA and in COX_EXTRA_COVARIATES (stratify on it or adjust for it, not both)" >&2; exit 2; }
     done
+fi
+# The study term's column (STUDY_GROUP_COL) is in the survival model once, as the study term (COX_STUDY_TERM): not also
+# COX_STRATA or COX_EXTRA_COVARIATES (here) or COVARIATES (once resolved, below). FACTOR_COVARIATES may name it for the
+# binary and quantitative traits (arm.study_cohort): a survival task leaves it out, saying so (slurm/submit_gwas_array.sh).
+STUDY_TERM_ON=0
+[[ ${#SURV_TRAITS_RUN[@]} -gt 0 && "${COX_STUDY_TERM}" != none ]] && STUDY_TERM_ON=1
+if [[ ${STUDY_TERM_ON} == 1 ]]; then
+    [[ "${COX_STRATA}" != "${STUDY_GROUP_COL}" ]] \
+        || { echo "REFUSED: COX_STRATA=${COX_STRATA} is the study column, which COX_STUDY_TERM=${COX_STUDY_TERM} already puts in the survival model (set COX_STRATA=, or COX_STUDY_TERM=none)" >&2; exit 2; }
+    [[ ",${COX_EXTRA_COVARIATES}," != *",${STUDY_GROUP_COL},"* ]] \
+        || { echo "REFUSED: COX_EXTRA_COVARIATES names ${STUDY_GROUP_COL}, the study column, which COX_STUDY_TERM=${COX_STUDY_TERM} already puts in the survival model (leave it out, or set COX_STUDY_TERM=none)" >&2; exit 2; }
 fi
 
 # Steps 2b and 3-6 run only when asked for (their RUN_* are true / false: rr_check_domains above)
@@ -286,6 +306,7 @@ for trait in "${TRAITS[@]}"; do
         [[ "${TIME_ORIGIN}" == eoi ]] && need+=("${EOI_COL}")
         [[ -n "${COX_STRATA}" ]] && need+=("${COX_STRATA}")
         [[ -n "${COX_EXTRA_COVARIATES}" ]] && { IFS=',' read -ra _cx <<< "${COX_EXTRA_COVARIATES}"; need+=("${_cx[@]}"); }
+        [[ "${COX_STUDY_TERM}" != none ]] && need+=("${STUDY_GROUP_COL}")      # the study term's column (1 Dec 2026)
     else
         need=("$trait")
     fi
@@ -301,6 +322,49 @@ if [[ -n "${VARIANT_INCLUDE}" ]]; then
     VI="${VARIANT_INCLUDE}"; [[ "$VI" == /* ]] || VI="${REPO}/${VI}"
     [[ -n "$(grep -v '^#' "$VI" 2>/dev/null | tr -d '[:space:]')" ]] \
         || PHENO_PROBLEMS+=("VARIANT_INCLUDE=${VARIANT_INCLUDE}: ${VI} is missing or lists no variant (bin/mrmega_lead_snps.sh writes it)")
+fi
+# STUDY_PERIODS (relative: from the repo root), when the study term may read it: checked now, so a table that cannot
+# be read stops the launch, not each analysis that needs a merge (the adapter checks it again, bin/study_term.R).
+# The first problem is named: the header (study_group, enrol_start, enrol_end), a blank or repeated study group, a
+# value that is not a year / year-month / ISO date, a period ending before it starts, no row at all. A study group of
+# the phenotype file without a row is a WARNING only: it stops an analysis only if that one needs a merge.
+STUDY_PERIODS_NOTE=""
+if [[ ${STUDY_TERM_ON} == 1 && -n "${STUDY_PERIODS}" ]]; then
+    SP="${STUDY_PERIODS}"; [[ "$SP" == /* ]] || SP="${REPO}/${SP}"
+    if [[ ! -s "$SP" ]]; then
+        PHENO_PROBLEMS+=("STUDY_PERIODS=${STUDY_PERIODS}: ${SP} is missing or empty (start from config/study_periods.template.tsv)")
+    else
+        sp_problem="$(awk -F'\t' '
+            function trim(x) { gsub(/^[ \t\r]+|[ \t\r]+$/, "", x); return x }
+            function day(v, end,   m, d) {      # YYYYMMDD of the first (end: the last) day, or -1
+                if (v ~ /^[0-9][0-9][0-9][0-9]$/) return v * 10000 + (end ? 1231 : 101)
+                if (v ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]$/) { m = substr(v, 6, 2) + 0; if (m < 1 || m > 12) return -1; return substr(v, 1, 4) * 10000 + m * 100 + (end ? 31 : 1) }
+                if (v ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) { m = substr(v, 6, 2) + 0; d = substr(v, 9, 2) + 0
+                    if (m < 1 || m > 12 || d < 1 || d > 31) return -1; return substr(v, 1, 4) * 10000 + m * 100 + d }
+                return -1 }
+            /^[ \t]*#/ || /^[ \t\r]*$/ { next }
+            !h { h = 1; for (i = 1; i <= NF; i++) col[trim($i)] = i
+                 if (!("study_group" in col) || !("enrol_start" in col) || !("enrol_end" in col)) { print "line " NR ": the header needs the tab-separated columns study_group, enrol_start, enrol_end"; bad = 1; exit }
+                 next }
+            { g = trim($(col["study_group"])); s = trim($(col["enrol_start"])); e = trim($(col["enrol_end"])); n++
+              if (g == "") { print "line " NR ": no study_group"; bad = 1; exit }
+              if (g in seen) { print "line " NR ": " g " is listed twice (also line " seen[g] ")"; bad = 1; exit }
+              seen[g] = NR
+              if (day(s, 0) < 0 || day(e, 1) < 0) { print "line " NR ": " g ": enrol_start \"" s "\" / enrol_end \"" e "\": use a year (2004), a year and month (2004-06) or an ISO date (2004-06-30)"; bad = 1; exit }
+              if (day(e, 1) < day(s, 0)) { print "line " NR ": " g " ends (" e ") before it starts (" s ")"; bad = 1; exit } }
+            END { if (bad) exit; if (!h) print "no header line (study_group, enrol_start, enrol_end)"
+                  else if (!n) print "it lists no study group (a header only: copy config/study_periods.template.tsv and fill it in)" }' "$SP")"
+        if [[ -n "${sp_problem}" ]]; then
+            PHENO_PROBLEMS+=("STUDY_PERIODS=${STUDY_PERIODS}: ${SP} ${sp_problem}")
+        elif [[ -s "${PHENO_SOURCE}" ]]; then
+            sp_groups="$(awk -F'\t' '/^[ \t]*#/ || /^[ \t\r]*$/ {next} !h {h = 1; for (i = 1; i <= NF; i++) if ($i == "study_group") c = i; next} {print $c}' "$SP")"
+            ph_groups="$(awk -F'\t' -v col="${STUDY_GROUP_COL}" 'NR == 1 {for (i = 1; i <= NF; i++) if ($i == col) c = i; next} c && $c != "" && $c != "NA" {print $c}' "${PHENO_SOURCE}" | sort -u)"
+            for g in ${ph_groups}; do
+                grep -qxF -- "$g" <<< "${sp_groups}" \
+                    || STUDY_PERIODS_NOTE+="WARNING: STUDY_PERIODS=${STUDY_PERIODS} has no row for the study group ${g} (in ${PHENO_SOURCE}): an analysis with ${g} that needs a merge stops, naming it"$'\n'
+            done
+        fi
+    fi
 fi
 # LEAD_SNP_PRIMARY (the study-cohort sensitivity, arm.study_cohort): STEP 2 sets each lead SNP of that
 # run's whole-cohort fit beside this run's (bin/lead_snp_comparison.sh). Both are whole-cohort fits, so
@@ -376,6 +440,10 @@ if [[ -n "${COX_EXTRA_COVARIATES}" ]]; then
         [[ ",${COVARIATES}," == *",${c},"* ]] && { echo "REFUSED: ${c} is in both COVARIATES and COX_EXTRA_COVARIATES" >&2; exit 2; }
     done
 fi
+if [[ ${STUDY_TERM_ON} == 1 && ",${COVARIATES}," == *",${STUDY_GROUP_COL},"* ]]; then
+    echo "REFUSED: COVARIATES names ${STUDY_GROUP_COL}, the study column, which COX_STUDY_TERM=${COX_STUDY_TERM} puts in the survival model as the study term (leave it out of COVARIATES; FACTOR_COVARIATES=${STUDY_GROUP_COL}:@largest adjusts the binary and quantitative traits for it)" >&2
+    exit 2
+fi
 # FACTOR_COVARIATES' columns are in the model too (the adapter adds the ones COVARIATES does not name)
 FACTOR_COLS=""
 if [[ -n "${FACTOR_COVARIATES}" ]]; then FACTOR_COLS="$(tr ',' '\n' <<< "${FACTOR_COVARIATES}" | cut -d: -f1 | paste -sd, -)"; fi
@@ -433,6 +501,16 @@ if [[ ${#SURV_TRAITS_RUN[@]} -gt 0 ]]; then
         SURVIVAL_ANALYSIS="the sensitivity analysis: Cox mixed model (coxme) with a frailty on the GRM, every sample (relatives kept; needs coxme); ${_spa}, its CGF ignoring relatedness; no joint refit"
     fi
     RR_EXTRA_PARAMS+="$(printf '\nSURVIVAL_ANALYSIS\t%s\tderived' "${SURVIVAL_ANALYSIS}")"
+    # The study term (decided 1 Dec 2026), in words: what the main model and the sensitivity form fit
+    _st_lead="the lead SNPs (P_TOTAL or P_JOINT < ${LEAD_SNP_P}${VARIANT_INCLUDE:+; with VARIANT_INCLUDE every listed variant})"
+    case "${COX_STUDY_TERM}" in
+        strata)    SURVIVAL_STUDY_TERM="strata: the main model is Cox stratified on ${STUDY_GROUP_COL} (a baseline hazard per study group, one SNP effect); ${STUDY_GROUP_COL} as a factor covariate for ${_st_lead}, the sensitivity analysis" ;;
+        covariate) SURVIVAL_STUDY_TERM="covariate: the main model has ${STUDY_GROUP_COL} as a factor covariate (reference the largest group); Cox stratified on ${STUDY_GROUP_COL} for ${_st_lead}, the sensitivity analysis" ;;
+        *)         SURVIVAL_STUDY_TERM="none: no study term" ;;
+    esac
+    _sp_desc="${STUDY_PERIODS}"; [[ -n "${_sp_desc}" ]] || _sp_desc="not set: an analysis that needs a merge stops, naming what is missing"
+    [[ "${COX_STUDY_TERM}" == none ]] || SURVIVAL_STUDY_TERM+="; in each analysis a study group with fewer than ${MIN_EVENTS_PER_STUDY} events is merged with a neighbouring study period (STUDY_PERIODS=${_sp_desc})"
+    RR_EXTRA_PARAMS+="$(printf '\nSURVIVAL_STUDY_TERM\t%s\tderived' "${SURVIVAL_STUDY_TERM}")"
 fi
 
 DEFERRED=()
@@ -476,6 +554,11 @@ echo "Logs:      ${LOG_DIR}"
 echo "Results:   ${GWAS_RESULTS}${RUN_LABEL:+ (RUN_LABEL=${RUN_LABEL})}"
 echo "Settings:  ${GS_FILE:-none (built-in defaults; SETTINGS_FILE)}${ARM:+ (ARM=${ARM})}"
 [[ -z "${SURVIVAL_ANALYSIS}" ]] || echo "Survival:  SURVIVAL_RELATEDNESS=${SURVIVAL_RELATEDNESS}: ${SURVIVAL_ANALYSIS}"
+[[ -z "${SURVIVAL_ANALYSIS}" ]] || echo "Study term: COX_STUDY_TERM=${COX_STUDY_TERM}: ${SURVIVAL_STUDY_TERM}"
+if [[ ${STUDY_TERM_ON} == 1 && "${SAMPLE_SUBSET%%=*}" == "${STUDY_GROUP_COL}" && "${SAMPLE_SUBSET#*=}" != *,* ]]; then
+    echo "Study term: SAMPLE_SUBSET=${SAMPLE_SUBSET} keeps one study group, so the study term is a no-op in every analysis (each task's log and tables say so; nothing fails)"
+fi
+[[ -z "${STUDY_PERIODS_NOTE}" ]] || printf '%s' "${STUDY_PERIODS_NOTE}"
 if [[ $DRY_RUN == 1 ]]; then
     echo "Record:    ${GWAS_RUN_DIR} (dry run: not created)"
     # what params.tsv would hold, so two dry runs can be compared row by row
@@ -743,6 +826,38 @@ done
 echo "Lambda GC (${LAMBDA_TSV}):"; column -t -s $'\t' "${LAMBDA_TSV}" 2>/dev/null || cat "${LAMBDA_TSV}"
 if [[ -n "${GWAS_RUN_DIR:-}" ]]; then
     mkdir -p "${GWAS_RUN_DIR}/lambda_gc.d"; tail -n +2 "${LAMBDA_TSV}" > "${GWAS_RUN_DIR}/lambda_gc.d/${GWAS_TRAIT}.tsv"
+fi
+
+# 3c. The study term of a survival trait (COX_STUDY_TERM, decided 1 Dec 2026), one table each for the trait, every
+#     analysed stratum in it: study_groups.tsv (each study group, its events, the group it is in), study_merges.tsv
+#     (every merge: the stratum, the study merged, into which, the overlap or gap in years, the events before and
+#     after) and study_term_sensitivity.tsv (the lead SNPs under both forms of the term, side by side). The adapter
+#     writes the first two on every chromosome, the same (the '## study_groups=' check in 3 above confirms it), so
+#     chr1's are taken; the third from every chromosome. A trait without a study term has none of them.
+rm -f "${GWAS_DIR}/study_groups.tsv" "${GWAS_DIR}/study_merges.tsv" "${GWAS_DIR}/study_term_sensitivity.tsv"
+SG_FILES=(); SM_FILES=(); SS_FILES=(); SS_STRATA=()
+for stratum in ${ANALYSED[@]+"${ANALYSED[@]}"}; do
+    if [[ -s "${GWAS_DIR}/${stratum}/chr1.study_groups.tsv" ]]; then
+        SG_FILES+=("${GWAS_DIR}/${stratum}/chr1.study_groups.tsv"); SM_FILES+=("${GWAS_DIR}/${stratum}/chr1.study_merges.tsv")
+    fi
+    n_ss=0
+    for c in $(seq 1 22); do
+        if [[ -s "${GWAS_DIR}/${stratum}/chr${c}.study_term_sensitivity.tsv" ]]; then SS_FILES+=("${GWAS_DIR}/${stratum}/chr${c}.study_term_sensitivity.tsv"); n_ss=$((n_ss + 1)); fi
+    done
+    if [[ $n_ss -gt 0 ]]; then SS_STRATA+=("$stratum"); fi
+done
+if [[ ${#SG_FILES[@]} -gt 0 ]]; then
+    awk 'FNR == 1 && NR != 1 {next} {print}' "${SG_FILES[@]}" > "${GWAS_DIR}/study_groups.tsv"
+    awk 'FNR == 1 && NR != 1 {next} {print}' "${SM_FILES[@]}" > "${GWAS_DIR}/study_merges.tsv"
+    echo "Study term (COX_STUDY_TERM=${COX_STUDY_TERM:-$(rr_default COX_STUDY_TERM)}): $(( $(wc -l < "${GWAS_DIR}/study_merges.tsv") - 1 )) merge(s) in ${#SG_FILES[@]} stratum(s): ${GWAS_DIR}/study_merges.tsv; the groups: ${GWAS_DIR}/study_groups.tsv"
+fi
+if [[ ${#SS_FILES[@]} -gt 0 ]]; then
+    { printf '## table=the lead SNPs under both forms of the study term (COX_STUDY_TERM=%s: the main model first), side by side, every analysed stratum\n' "${COX_STUDY_TERM:-$(rr_default COX_STUDY_TERM)}"
+      printf '## trait=%s\n## strata=%s\n' "${GWAS_TRAIT}" "$(join "${SS_STRATA[@]}")"
+      awk '/^## (selection|columns)=/' "${SS_FILES[0]}"
+      printf '## per_stratum=each stratum'"'"'s models, study groups, n and events: the ## lines of <stratum>/chr<N>.study_term_sensitivity.tsv; the groups also in study_groups.tsv\n'
+      awk '/^##/ {next} !seen[FILENAME]++ {if (!h++) print; next} {print}' "${SS_FILES[@]}"; } > "${GWAS_DIR}/study_term_sensitivity.tsv"
+    echo "Study term sensitivity: $(grep -vc '^##' "${GWAS_DIR}/study_term_sensitivity.tsv" | awk '{print $1 - 1}') lead SNP(s) under both forms: ${GWAS_DIR}/study_term_sensitivity.tsv"
 fi
 
 # 4. Pool the analysed strata (the same ancestry background across strata). Descriptive: an IVW

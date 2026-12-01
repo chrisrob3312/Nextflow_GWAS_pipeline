@@ -39,7 +39,10 @@
 # Survival traits: TIME_ORIGIN=eoi counts time from the landmark in EOI_COL (time - EOI_COL; a
 # sample with its event or censoring at or before it is left out); COX_STRATA gives each level of a
 # column its own baseline hazard; COX_EXTRA_COVARIATES adds covariates for the survival traits only
-# (this study: mrd_level, one trend term, whole cohort). FACTOR_COVARIATES (column:reference) are
+# (this study: mrd_level, one trend term, whole cohort); COX_STUDY_TERM (this study: strata) puts the study
+# group (STUDY_GROUP_COL) into every survival model, as Cox strata or as a factor covariate, the other form
+# for the lead SNPs, small study groups merged per MIN_EVENTS_PER_STUDY and STUDY_PERIODS (decided 1 Dec 2026;
+# a FACTOR_COVARIATES entry on the same column is left out of a survival task). FACTOR_COVARIATES (column:reference) are
 # categorical covariates; SAMPLE_SUBSET (column=value[,value...]) restricts every trait to a
 # sub-cohort; VARIANT_INCLUDE tests only the listed variants. Values: the settings file
 # (config/gwas_settings.txt), else the environment the launcher exported (bin/run_record.sh).
@@ -193,6 +196,7 @@ CMD=(Rscript "${SCRIPT_DIR}/bin/tractor_genesis_adapter.R"
     --phenotype "${PHENO}"
     --trait "${TRAIT}"
     --model "${MODEL}")
+STUDY_PERIODS_IN=""        # the study term's enrolment periods, when this task passes them (an input of its run-record row)
 if [[ "${MODEL}" == "survival" ]]; then
     CMD+=(--time_col "$(trait_time_col "${TRAIT}")" --event_col "$(trait_event_col "${TRAIT}")")
     CMD+=(--time_origin "${TIME_ORIGIN:-$(rr_default TIME_ORIGIN)}" --eoi_col "${EOI_COL:-$(rr_default EOI_COL)}")
@@ -201,6 +205,31 @@ if [[ "${MODEL}" == "survival" ]]; then
     [[ -n "${COX_STRATA}" ]] && CMD+=(--cox_strata "${COX_STRATA}")
     COX_EXTRA_COVARIATES="${COX_EXTRA_COVARIATES-$(rr_default COX_EXTRA_COVARIATES)}"
     [[ -n "${COX_EXTRA_COVARIATES}" ]] && COVARIATES="${COVARIATES},${COX_EXTRA_COVARIATES}"
+    # The study term (decided 1 Dec 2026; COX_STUDY_TERM): strata = Cox stratified on the study group (the main
+    # model), covariate = the study group as a factor covariate; the adapter fits the other form for the lead SNPs
+    # (P below LEAD_SNP_P; with VARIANT_INCLUDE every listed variant) and merges a study group with fewer than
+    # MIN_EVENTS_PER_STUDY events into a neighbouring study period (STUDY_PERIODS), on the samples it analyses.
+    COX_STUDY_TERM="${COX_STUDY_TERM:-$(rr_default COX_STUDY_TERM)}"
+    if [[ "${COX_STUDY_TERM}" != none ]]; then
+        STUDY_COL="${STUDY_GROUP_COL:-$(rr_default STUDY_GROUP_COL)}"
+        CMD+=(--study_term "${COX_STUDY_TERM}" --study_col "${STUDY_COL}" --min_events_per_study "${MIN_EVENTS_PER_STUDY:-$(rr_default MIN_EVENTS_PER_STUDY)}"
+              --study_sensitivity_p "${LEAD_SNP_P:-$(rr_default LEAD_SNP_P)}")
+        STUDY_PERIODS="${STUDY_PERIODS-$(rr_default STUDY_PERIODS)}"
+        [[ -z "${STUDY_PERIODS}" || "${STUDY_PERIODS}" == /* ]] || STUDY_PERIODS="${SCRIPT_DIR}/${STUDY_PERIODS}"   # relative: from the repo root
+        [[ -n "${STUDY_PERIODS}" ]] && { CMD+=(--study_periods "${STUDY_PERIODS}"); STUDY_PERIODS_IN="${STUDY_PERIODS}"; }
+        # FACTOR_COVARIATES naming the study column as well (arm.study_cohort: study_group:@largest, for the binary
+        # and quantitative traits): for a survival trait the study term already carries it, so it is left out of
+        # this task's --factor_covariates, once, and said here (the adapter refuses the column twice)
+        _fc_keep=""; _fc_out=""
+        IFS=',' read -ra _fcs <<< "${FACTOR_COVARIATES}"
+        for f in ${_fcs[@]+"${_fcs[@]}"}; do
+            if [[ "${f%%:*}" == "${STUDY_COL}" ]]; then _fc_out="${f}"; else _fc_keep="${_fc_keep:+${_fc_keep},}${f}"; fi
+        done
+        if [[ -n "${_fc_out}" ]]; then
+            echo "Study term: ${STUDY_COL} is this survival trait's study term (COX_STUDY_TERM=${COX_STUDY_TERM}), so FACTOR_COVARIATES' ${_fc_out} is left out of its --factor_covariates (the binary and quantitative traits keep it)"
+            FACTOR_COVARIATES="${_fc_keep}"
+        fi
+    fi
 fi
 SAMPLE_SUBSET="${SAMPLE_SUBSET-$(rr_default SAMPLE_SUBSET)}"
 [[ -n "${SAMPLE_SUBSET}" ]] && CMD+=(--sample_subset "${SAMPLE_SUBSET}")
@@ -263,6 +292,7 @@ if [[ "${SURV_REL}" == unrelated ]]; then REL_INPUTS=("${UNREL_KEEP}" "${UNREL_K
 INPUTS=("${PHENO}" "${REL_INPUTS[@]}" "${ANC_FILE}" "${STRATA_FILE}" "${TRACTOR_PREFIX}".*)
 [[ -n "${SAMPLE_INCLUDE}" ]] && INPUTS+=("${SAMPLE_INCLUDE}")
 [[ -n "${VARIANT_INCLUDE}" ]] && INPUTS+=("${VARIANT_INCLUDE}")
+[[ -n "${STUDY_PERIODS_IN}" ]] && INPUTS+=("${STUDY_PERIODS_IN}")
 [[ -f "${ANC_INDEX_MAP}" ]] && INPUTS+=("${ANC_INDEX_MAP}")
 rr_args "$(print_cmd "${CMD[@]}")" "${INPUTS[@]}"
 rr_sidecar "${RESULTS_DIR}/chr${CHR}.run_counts.tsv"

@@ -334,5 +334,138 @@ check("as_kinship refuses the GRM's scale (diagonal ~1), an asymmetric matrix an
 check("kin_degree_label: 0.0884 = 2nd degree or closer, 0.0442 = 3rd degree or closer",
       kin_degree_label(0.0884) == "2nd degree or closer" && kin_degree_label(0.0442) == "3rd degree or closer")
 
+# --- the study term of the survival models (decided 1 Dec 2026; bin/study_term.R) -----------------------------
+source(file.path(here, "..", "bin", "qc_assert.R"))     # expand_factor_covariates (the covariate form's indicators)
+source(file.path(here, "..", "bin", "study_term.R"))
+err <- function(expr) tryCatch({ force(expr); "no error" }, error = function(e) conditionMessage(e))
+# enrolment periods: both ends included, so a year-only period 2000-2004 is five years
+check("parse_period: 2004 starts at 2004 and ends at 2005; 2004-06 is 2004 + 5/12 .. 2004 + 6/12; an ISO date is its own day (leap years counted)",
+      identical(parse_period(c("2004", "2004-06")), c(2004, 2004 + 5 / 12)) && identical(parse_period(c("2004", "2004-06"), end = TRUE), c(2005, 2004.5)) &&
+      abs(parse_period("2004-12-31", end = TRUE) - 2005) < 1e-12 && abs(parse_period("2003-12-31", end = TRUE) - 2004) < 1e-12 &&
+      abs(parse_period("2004-03-01") - (2004 + 60 / 366)) < 1e-12)
+check("parse_period: NA for 2004-13, 2003-02-30, 04, 2004/06/30 and text",
+      all(is.na(parse_period(c("2004-13", "2003-02-30", "04", "2004/06/30", "spring 2004")))))
+TP <- tempfile(fileext = ".tsv")
+writeLines(c("# enrolment periods (a comment)", "study_group\tenrol_start\tenrol_end\tnote", "COG_P9900\t1996\t2000\tP9900 series",
+             "", "SJ_TXV\t2000-01-01\t2007-12-31\t"), TP)
+pt <- read_study_periods(TP)
+check("read_study_periods: '#' comments and blank lines skipped, an extra column ignored, years and dates in one table",
+      identical(pt$study_group, c("COG_P9900", "SJ_TXV")) && identical(pt$start, c(1996, 2000)) && identical(pt$end, c(2001, 2008)) &&
+      identical(pt$start_txt, c("1996", "2000-01-01")) && identical(pt$line, c(3L, 5L)))
+writeLines(c("study_group\tenrol_start\tenrol_end", "A\t2000\t2004", "A\t2001\t2002", "B\t20080\t2012-02-30", "C\t2005\t2001"), TP)
+m_bad <- err(read_study_periods(TP))
+writeLines("study_group\tenrol_start", TP); m_col <- err(read_study_periods(TP))
+writeLines("study_group\tenrol_start\tenrol_end", TP); m_none <- err(read_study_periods(TP))
+check("read_study_periods refuses, naming the line: a value that is no year or date, a period ending before it starts, a group listed twice, a missing column, no row, no file",
+      grepl("line 4: enrol_start '20080' is not a year", m_bad) && grepl("line 4: enrol_end '2012-02-30' is not a year", m_bad) &&
+      grepl("line 5: C ends \\(2001\\) before it starts \\(2005\\)", m_bad) && grepl("A is listed twice \\(lines 2, 3\\)", m_bad) &&
+      grepl("no column enrol_end", m_col) && grepl("lists no study group", m_none) && grepl("does not exist", err(read_study_periods(tempfile()))))
+# the merge rule on synthetic study groups
+PER <- function(...) { x <- rbind(...)
+    data.frame(study_group = x[, 1], start = parse_period(x[, 2]), end = parse_period(x[, 3], end = TRUE), start_txt = x[, 2], end_txt = x[, 3], stringsAsFactors = FALSE) }
+mg <- merge_study_groups(c(A = 3L, B = 20L, C = 30L), c(A = 30L, B = 200L, C = 300L), PER(c("A", "2000", "2004"), c("B", "2003", "2010"), c("C", "2008", "2012")), 10)
+check("overlap: A (3 events, 2000-2004) goes into B, which it overlaps by 2 years (C, 2008-2012, not at all); the merged period is the span, 2000-2010",
+      identical(unname(mg$map), c("A+B", "A+B", "C")) && nrow(mg$log) == 1 && mg$log$into == "B" && mg$log$overlap_years == 2 && is.na(mg$log$gap_years) &&
+      mg$log$merged_events == 3 && mg$log$into_events == 20 && mg$log$new_events == 23 && mg$log$new_period == "2000 to 2010" &&
+      identical(mg$groups$events, c(23L, 30L)) && identical(mg$groups$n, c(230L, 300L)))
+mg <- merge_study_groups(c(A = 3L, B = 20L, C = 25L), NULL, PER(c("A", "2000", "2002"), c("B", "2005", "2008"), c("C", "2010", "2015")), 10)
+check("no overlap: A (2000-2002) goes to the nearest period in time, B (gap 2 years; C is 7 away); the log has the gap, no overlap",
+      mg$log$into == "B" && mg$log$gap_years == 2 && is.na(mg$log$overlap_years) && grepl("no overlap: the nearest in time \\(gap 2 years\\)", mg$log$rule))
+mg <- merge_study_groups(c(A = 4L, B = 4L, C = 30L), NULL, PER(c("A", "2000", "2005"), c("B", "2001", "2002"), c("C", "2000", "2010")), 10)
+check("a tie on the fewest events (A and B, 4 each): the shorter period (B, 2 years) goes first, into A (the closer midpoint of A and C, both overlapping it by 2 years)",
+      mg$log$merged[1] == "B" && mg$log$into[1] == "A" && grepl("tied with A: then the shorter period", mg$log$rule[1]) && grepl("tied with C: then the closer midpoint", mg$log$rule[1]))
+mg <- merge_study_groups(c(A = 4L, B = 30L, C = 20L), NULL, PER(c("A", "2005", "2005"), c("B", "2003", "2005"), c("C", "2005", "2007")), 10)
+mg2 <- merge_study_groups(c(A = 4L, C = 20L, B = 20L), NULL, PER(c("A", "2005", "2005"), c("B", "2003", "2005"), c("C", "2005", "2007")), 10)
+check("the same overlap and midpoint distance: the group with fewer events (C, 20 against 30); the same events too: the name (B)",
+      mg$log$into == "C" && grepl("then fewer events", mg$log$rule) && mg2$log$into == "B" && grepl("then the name", mg2$log$rule))
+mg <- merge_study_groups(c(A = 1L, B = 5L, C = 30L, D = 30L), NULL,
+                         PER(c("A", "2000", "2000"), c("B", "2000", "2008"), c("C", "2008", "2012"), c("D", "1995", "1999")), 10)
+check("a chain: A (1 event) into B; A+B (6 events) is still below 10 and goes on, with the span 2000-2008 overlapping C by a year (A's own year would have gone to D); the log keeps both steps",
+      nrow(mg$log) == 2 && mg$log$merged[2] == "A+B" && mg$log$merged_events[2] == 6 && mg$log$into[2] == "C" && mg$log$overlap_years[2] == 1 &&
+      mg$log$new_group[2] == "A+B+C" && mg$log$new_events[2] == 36 && identical(unname(mg$map), c("A+B+C", "A+B+C", "A+B+C", "D")))
+mg <- merge_study_groups(c(A = 0L, B = 15L, C = 12L), NULL, PER(c("A", "2005", "2006"), c("B", "2000", "2005"), c("C", "2006", "2010")), 10)
+check("a study group with 0 events goes first (into C: the same 1-year overlap as B, the closer midpoint)",
+      mg$log$merged == "A" && mg$log$merged_events == 0 && mg$log$into == "C" && nrow(mg$groups) == 2)
+mg <- merge_study_groups(c(A = 2L, B = 3L, C = 1L), NULL, PER(c("A", "2000", "2004"), c("B", "2003", "2010"), c("C", "2008", "2012")), 10)
+check("fewer events than the minimum in all: merged until one group is left (A+B+C, 6 events), and the merging stops there",
+      nrow(mg$groups) == 1 && mg$groups$events == 6 && nrow(mg$log) == 2)
+mg <- merge_study_groups(c(A = 12L, B = 20L), NULL, NULL, 10)
+mg1 <- merge_study_groups(c(REDIAL = 3L), NULL, NULL, 10)
+check("no group below the minimum, or one group only (below it): no merge, no enrolment period needed, an empty log",
+      !mg$needed && nrow(mg$log) == 0 && identical(unname(mg$map), c("A", "B")) && !mg1$needed && nrow(mg1$log) == 0 && mg1$groups$group == "REDIAL")
+check("the rule is deterministic: the same groups in another order give the same merges",
+      identical(merge_study_groups(c(C = 30L, A = 3L, B = 20L), NULL, PER(c("B", "2003", "2010"), c("C", "2008", "2012"), c("A", "2000", "2004")), 10)$log$new_group, "A+B"))
+# one analysis: events per study group among its samples; the periods read only when a merge is needed; refusals
+sg <- rep(c("COG_P9900", "SJ_TXV", "REDIAL"), times = c(60, 40, 20)); evs <- c(rep(c(1, 0), 30), rep(c(1, 0), 20), c(1, 1, rep(0, 18)))
+m_noper <- err(study_groups_for(sg, evs, 10, NULL))
+writeLines(c("study_group\tenrol_start\tenrol_end", "COG_P9900\t1996\t2000", "SJ_TXV\t2000\t2007"), TP); m_norow <- err(study_groups_for(sg, evs, 10, TP))
+check("a merge needed and no periods table: refused, naming the study group and its events, and saying the groups are never merged by another rule",
+      grepl("the study groups need merging \\(MIN_EVENTS_PER_STUDY 10: REDIAL has 2 event\\(s\\)\\), and no enrolment periods were given: set STUDY_PERIODS", m_noper) &&
+      grepl("never merged by another rule", m_noper))
+check("... and a periods table without a row for REDIAL: refused, naming REDIAL", grepl("has no row for REDIAL", m_norow) && grepl("never merged by another rule", m_norow))
+writeLines(c("study_group\tenrol_start\tenrol_end", "COG_P9900\t1996\t2000", "SJ_TXV\t2000\t2007", "REDIAL\t2006\t2012"), TP)
+st3 <- study_groups_for(sg, evs, 10, TP)
+check("with the periods: REDIAL (2 events) merged into SJ_TXV (2 years of overlap); each sample's group; samples and events per group",
+      identical(unname(st3$study_events[c("COG_P9900", "REDIAL", "SJ_TXV")]), c(30L, 2L, 20L)) && identical(table(st3$level)[["SJ_TXV+REDIAL"]], 60L) &&
+      identical(st3$groups$events, c(30L, 22L)) && st3$log$overlap_years == 2 && grepl("1 merge at MIN_EVENTS_PER_STUDY=10", study_groups_line(st3)))
+check("no merge needed: the periods table is not read (a missing file is no problem)",
+      nrow(study_groups_for(sg[1:100], evs[1:100], 10, "/nonexistent/periods.tsv")$log) == 0)
+TW <- tempfile(); write_study_tables(TW, st3, "AFR", "os", "strata")
+gt <- read.delim(paste0(TW, ".study_groups.tsv"), colClasses = "character"); lt <- read.delim(paste0(TW, ".study_merges.tsv"))
+check("the tables next to the results: one row per study group with its group, and one row per merge (stratum, trait, merged, into, overlap, events before and after)",
+      nrow(gt) == 3 && identical(gt$group[gt$study_group == "REDIAL"], "SJ_TXV+REDIAL") && identical(gt$enrol_start[gt$study_group == "REDIAL"], "2006") &&
+      nrow(lt) == 1 && identical(names(lt)[1:7], c("STRATUM", "TRAIT", "step", "merged", "merged_events", "merged_period", "into")) &&
+      lt$merged == "REDIAL" && lt$into == "SJ_TXV" && lt$overlap_years == 2 && lt$new_events == 22)
+# the design of each form; then a small synthetic Cox check: both forms run, and the strata form is survival::coxph(... + strata())
+set.seed(41); ns <- 300
+study <- sample(c("S1", "S2", "S3"), ns, TRUE, prob = c(0.5, 0.3, 0.2)); age_s <- runif(ns, 1, 18); g_s <- rbinom(ns, 2, 0.3)
+shape <- c(S1 = 0.7, S2 = 1, S3 = 1.6)[study]; scale <- c(S1 = 0.05, S2 = 0.12, S3 = 0.03)[study]      # baselines that are not proportional
+t_s <- (rexp(ns) / (scale * exp(0.4 * g_s + 0.02 * age_s)))^(1 / shape); c_s <- runif(ns, 0, 25); tm_s <- pmin(t_s, c_s); ev_s2 <- as.integer(t_s <= c_s)
+ds <- study_term_design(study, "strata", "study_group"); dc <- study_term_design(study, "covariate", "study_group")
+check("study_term_design: strata = the study groups (crossed with --cox_strata when given); covariate = 0/1 indicators against the largest group (S1); one group: nothing added",
+      identical(ds$strata, study) && is.null(ds$X) && identical(dc$names, c("study_group_S2", "study_group_S3")) && is.null(dc$strata) &&
+      grepl("^study_group:S1 \\(largest\\)", dc$header) && identical(study_term_design(study, "strata", cox_strata = rep(1:2, length.out = ns))$strata[1:2], paste(c(1, 2), study[1:2], sep = " x ")) &&
+      is.null(study_term_design(rep("S1", 10), "covariate")$X) && is.null(study_term_design(rep("S1", 10), "strata")$strata))
+Xa <- matrix(age_s, ncol = 1, dimnames = list(NULL, "age"))
+f0s <- coxph(Surv(tm_s, ev_s2) ~ age_s + strata(study), ties = "breslow")
+ops_st <- cox_ops(tm_s, ev_s2, as.numeric(f0s$linear.predictors), Xa, strata = ds$strata)
+r_st <- test_variant_tractor(list(), list(EUR = g_s), list(EUR = rep(2, ns)), ops_st, "EUR", "EUR", mac_min = 1)
+f1s <- coxph(Surv(tm_s, ev_s2) ~ age_s + g_s + strata(study), ties = "breslow", init = c(coef(f0s), 0), control = coxph.control(iter.max = 0))
+check(sprintf("strata form: the score statistic of the SNP (%.6f) is coxph(Surv ~ age + SNP + strata(study))'s (%.6f)", r_st$joint$stat, f1s$score),
+      abs(r_st$joint$stat - f1s$score) < 1e-6)
+Xc <- cbind(Xa, dc$X)
+f0c <- coxph(Surv(tm_s, ev_s2) ~ Xc, ties = "breslow")
+ops_cv <- cox_ops(tm_s, ev_s2, as.numeric(f0c$linear.predictors), Xc, strata = dc$strata)
+r_cv <- test_variant_tractor(list(), list(EUR = g_s), list(EUR = rep(2, ns)), ops_cv, "EUR", "EUR", mac_min = 1)
+f1c <- coxph(Surv(tm_s, ev_s2) ~ age_s + factor(study) + g_s, ties = "breslow", init = c(coef(f0c), 0), control = coxph.control(iter.max = 0))
+check(sprintf("covariate form: the score statistic (%.6f) is coxph(Surv ~ age + factor(study) + SNP)'s (%.6f); both forms give a finite p, and they differ (%.3g vs %.3g)",
+              r_cv$joint$stat, f1c$score, r_st$joint$p, r_cv$joint$p),
+      abs(r_cv$joint$stat - f1c$score) < 1e-6 && is.finite(r_st$joint$p) && is.finite(r_cv$joint$p) && abs(r_st$joint$stat - r_cv$joint$stat) > 1e-6)
+fit_st <- coxph(Surv(tm_s, ev_s2) ~ age_s + g_s + strata(study), ties = "breslow")
+check(sprintf("strata form: the one-step log HR of the SNP (%.4f) is close to coxph's fitted one with strata() (%.4f), the true 0.4 within 2 SE",
+              r_st$total$beta, coef(fit_st)[["g_s"]]),
+      abs(r_st$total$beta - coef(fit_st)[["g_s"]]) < 0.05 && abs(coef(fit_st)[["g_s"]] - 0.4) < 2 * sqrt(vcov(fit_st)["g_s", "g_s"]))
+jr_st <- joint_refit(list(type = "cox", time = tm_s, event = ev_s2, strata = ds$strata, X = Xa), NULL, cbind(g_s), firth = FALSE)
+lr_st <- 2 * (fit_st$loglik[2] - coxph(Surv(tm_s, ev_s2) ~ age_s + strata(study), ties = "breslow")$loglik[2])
+check(sprintf("strata form, the refit of top hits: the likelihood-ratio statistic (%.5f) is coxph's with strata() (%.5f)", jr_st$stat, lr_st),
+      jr_st$method == "lrt" && abs(jr_st$stat - lr_st) < 1e-6)
+ev_m <- ev_s2; ev_m[study == "S3"] <- c(1, 1, rep(0, sum(study == "S3") - 2))      # S3 down to 2 events: merged
+per_s <- PER(c("S1", "1996", "2002"), c("S2", "2000", "2006"), c("S3", "2005", "2010"))
+stm <- merge_study_groups(vapply(c("S1", "S2", "S3"), function(s) sum(ev_m[study == s] == 1L), 0L), NULL, per_s, 10)
+lev_m <- unname(stm$map[study])
+f0m <- coxph(Surv(tm_s, ev_m) ~ age_s + strata(lev_m), ties = "breslow")
+r_m <- test_variant_tractor(list(), list(EUR = g_s), list(EUR = rep(2, ns)), cox_ops(tm_s, ev_m, as.numeric(f0m$linear.predictors), Xa,
+                            strata = study_term_design(lev_m, "strata")$strata), "EUR", "EUR", mac_min = 1)
+f1m <- coxph(Surv(tm_s, ev_m) ~ age_s + g_s + strata(lev_m), ties = "breslow", init = c(coef(f0m), 0), control = coxph.control(iter.max = 0))
+check(sprintf("after a merge (S3, 2 events, into S2: 2 years of overlap): the strata form on the merged groups is coxph's with strata(merged) (%.6f vs %.6f)", r_m$joint$stat, f1m$score),
+      identical(stm$log$into, "S2") && abs(r_m$joint$stat - f1m$score) < 1e-6)
+sbs <- study_side_by_side(data.table::data.table(STRATUM = "AFR", CHR = "1", POS = 1:3, ID = c("a", "b", "c"), REF = "A", ALT = "G", N = 10L, MAC_STRATUM = 5, EAF = 0.1,
+                                                 BETA_TOTAL = c(0.2, -0.1, NA), SE_TOTAL = 0.1, P_TOTAL = c(1e-6, 0.3, NA), P_JOINT = 0.2, TESTABLE_TOTAL = 1L),
+                          data.table::data.table(ID = c("a", "b", "c"), BETA_TOTAL = c(0.25, 0.05, NA), SE_TOTAL = 0.1, P_TOTAL = c(1e-5, 0.6, NA), P_JOINT = 0.3), "strata")
+check("study_side_by_side: the main form's columns first (_STUDY_STRATA), then the other's (_STUDY_COVARIATE); SAME_DIRECTION yes / no / NA",
+      identical(names(sbs)[10:17], c("BETA_TOTAL_STUDY_STRATA", "SE_TOTAL_STUDY_STRATA", "P_TOTAL_STUDY_STRATA", "P_JOINT_STUDY_STRATA",
+                                     "BETA_TOTAL_STUDY_COVARIATE", "SE_TOTAL_STUDY_COVARIATE", "P_TOTAL_STUDY_COVARIATE", "P_JOINT_STUDY_COVARIATE")) &&
+      identical(sbs$SAME_DIRECTION, c("yes", "no", NA)))
+
 cat(sprintf("\npassed %d, failed %d\n", pass, fail))
 quit(status = as.integer(fail > 0))

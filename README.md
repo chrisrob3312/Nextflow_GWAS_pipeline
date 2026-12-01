@@ -206,6 +206,16 @@ pipeline"); the run record is described in [docs/WORKFLOW.md](docs/WORKFLOW.md),
    analysis should be considered as primary. `ARM=survival_frailty` runs the sensitivity analysis, coxme with a
    frailty on the GRM on every sample (it needs coxme), under `results/survival_frailty/`. Binary and
    quantitative traits keep the GRM either way ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 3).
+   **Study in EFS and OS** (decided 1 Dec 2026): `COX_STUDY_TERM=strata` makes the main survival model a Cox model
+   stratified on the study group (`study_group`): one SNP hazard ratio from all children, each study its own baseline
+   hazard. Study as a factor covariate (`covariate`, which assumes the gap between two studies is the same at every
+   follow-up time) is fitted beside it for the lead SNPs, as the sensitivity analysis
+   (`results/gwas/<trait>/study_term_sensitivity.tsv`). In each analysis a study group with fewer than
+   `MIN_EVENTS_PER_STUDY` (10) events is merged with the study period its enrolment overlaps most (else the nearest),
+   from the enrolment-period table `STUDY_PERIODS` you provide (template `config/study_periods.template.tsv`); without
+   it a merge is refused, never made by another rule; every merge is in `results/gwas/<trait>/study_merges.tsv`. With one
+   study (e.g. `SAMPLE_SUBSET=study_group=REDIAL`) the term is a no-op. Binary and quantitative traits are unchanged
+   ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 3, "The study term").
 4. **Ancestries per stratum.** Each stratum needs `data/tractor/<stratum>/ancestries.txt`, the
    ancestry labels its Tractor files carry; GxG's pooled task and PRS read the cohort-wide
    `data/tractor/ancestries.txt` ([docs/HANDOFF_CONTRACT.md](docs/HANDOFF_CONTRACT.md)). Tractor
@@ -227,7 +237,7 @@ pipeline"); the run record is described in [docs/WORKFLOW.md](docs/WORKFLOW.md),
    ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 9).
 7. **QC gates.** Steps file QC verdicts and per-join sample counts into the run record's `qc/`;
    each GWAS task requires the structure step's `pcair_pc_merge` (a survival task with the unrelated set also
-   step 1a's `unrelated_set`), the combine job the adapter's join checks. A failed **or missing** verdict stops the job (exit 3);
+   step 1a's `unrelated_set`), the combine job the adapter's join checks (and `adapter_study_term`, the study term). A failed **or missing** verdict stops the job (exit 3);
    `QC_GATE_OVERRIDE=<id>` proceeds on purpose and is recorded
    ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 10).
 
