@@ -62,6 +62,24 @@ if trait_is_survival "${TRAIT}"; then
 fi
 SAMPLE_SUBSET="${SAMPLE_SUBSET-$(rr_default SAMPLE_SUBSET)}"
 [[ -n "${SAMPLE_SUBSET}" ]] && SURV_ARGS+=(--sample_subset "${SAMPLE_SUBSET}")
+# The survival GWAS's children (RL-3, decided 1 Dec 2026): the validation of a survival trait keeps the children of the
+# primary survival model of the whole-cohort analysis (POOLED in step 1a's decision table): its unrelated set where
+# that model is Cox on it, everyone where it is the frailty model (the validation has no kinship model, and says so)
+REL_IN=()
+if trait_is_survival "${TRAIT}"; then
+    SURV_REL="${SURVIVAL_RELATEDNESS:-$(rr_default SURVIVAL_RELATEDNESS)}"
+    SURV_ARGS+=(--survival_relatedness "${SURV_REL}")
+    if [[ "${SURV_REL}" != frailty ]]; then
+        REL_DECISION="${GWAS_RESULTS}/relatedness/unrelated.counts.tsv"
+        [[ -s "${REL_DECISION}" ]] || { echo "ERROR: ${REL_DECISION} is missing (step 1a writes it; SURVIVAL_RELATEDNESS=${SURV_REL})" >&2; exit 1; }
+        SURV_ARGS+=(--relatedness_decision "${REL_DECISION}" --relatedness_analysis POOLED); REL_IN=("${REL_DECISION}")
+    fi
+fi
+# Heterozygosity outliers (QC-3): left out of the validation as of the GWAS (HET_OUTLIERS=exclude)
+HET_OUTLIERS="${HET_OUTLIERS:-$(rr_default HET_OUTLIERS)}"
+HET_FLAGS="${HANDOFF_DIR:-${SCRIPT_DIR}/data/handoff}/qc/heterozygosity_flags.tsv"
+if [[ "${HET_OUTLIERS}" == exclude ]]; then SURV_ARGS+=(--het_flags "${HET_FLAGS}" --het_exclude outliers); REL_IN+=("${HET_FLAGS}")
+elif [[ -s "${HET_FLAGS}" ]]; then SURV_ARGS+=(--het_flags "${HET_FLAGS}" --het_exclude none); fi
 
 echo "=============================================="
 echo "Trait: ${TRAIT}"
@@ -102,7 +120,7 @@ fi
 ANC_INDEX_MAP="${ANC_INDEX_MAP:-${DATA_DIR}/tractor/flare_index_map.tsv}"
 
 # Run PRS calculation
-rr_args "${TRAIT} ${METHOD} ancestries=${PRS_ANCESTRIES} props=${PRS_ANCESTRY_PROPS}" "${PHENO}" "${ANC_FILE}"
+rr_args "${TRAIT} ${METHOD} ancestries=${PRS_ANCESTRIES} props=${PRS_ANCESTRY_PROPS}" "${PHENO}" "${ANC_FILE}" ${REL_IN[@]+"${REL_IN[@]}"}
 Rscript "${SCRIPT_DIR}/bin/calculate_prs_admixed.R" \
     --method "${METHOD}" \
     --sumstats_dir "${SUMSTATS_DIR}" \

@@ -116,6 +116,18 @@ option_list <- list(
                 help = "column=value[,value...]: validate in these samples only, as the GWAS did (SAMPLE_SUBSET)"),
     make_option(c("--validate"), action = "store_true", default = FALSE,
                 help = "Run validation analysis"),
+    # The survival GWAS's children (RL-3, decided 1 Dec 2026) and the heterozygosity outliers (QC-3), as the GWAS
+    make_option(c("--survival_relatedness"), type = "character", default = NULL,
+                help = paste("Survival validation: the GWAS's SURVIVAL_RELATEDNESS. auto / unrelated: --relatedness_decision names the",
+                             "analysis's primary model (step 1a): unrelated = its unrelated set only; frailty = everyone (the validation's",
+                             "Cox model has no kinship model, said so). frailty: everyone, said so")),
+    make_option(c("--relatedness_decision"), type = "character", default = NULL,
+                help = "Step 1a's decision table (<results>/relatedness/unrelated.counts.tsv)"),
+    make_option(c("--relatedness_analysis"), type = "character", default = "POOLED",
+                help = "The analysis's row in --relatedness_decision: the validation is a whole-cohort analysis [default: POOLED]"),
+    make_option(c("--het_flags"), type = "character", default = NULL, help = "The bundle's qc/heterozygosity_flags.tsv"),
+    make_option(c("--het_exclude"), type = "character", default = "none",
+                help = "outliers: the |z| > 4 outliers are left out of the validation (HET_OUTLIERS=exclude); none: everyone [default: none]"),
 
     # Ancestry stratification for validation
     make_option(c("--ancestry_col"), type = "character", default = NULL,
@@ -153,6 +165,7 @@ source(file.path(.prs_dir, "tractor_io.R"))
 source(file.path(.prs_dir, "landmark.R"))      # landmark_eoi (--time_origin eoi), parse_sample_subset, as in the GWAS
 source(file.path(.prs_dir, "qc_assert.R"))     # qc_account (sample accounting)
 source(file.path(.prs_dir, "sumstats_io.R"))   # sumstats_meta, sumstats_p_joint_is_fisher (the --weights table's '##' lines)
+source(file.path(.prs_dir, "unrelated_set.R")) # read_relatedness_decision, read_kept (the survival GWAS's children)
 
 # run_checked(cmd, what, ...): run a shell command and stop when it exits non-zero (30 Nov 2026: the
 # exit status of system() was not checked, so a failed external tool let the script go on, reading
@@ -847,6 +860,17 @@ if (opt$validate && !is.null(opt$phenotype) && !is.null(opt$trait)) {
     if (is.na(id_col)) {
         stop("No ID column found in phenotype file")
     }
+    # Heterozygosity outliers (QC-3, 1 Dec 2026): left out as in the GWAS (--het_exclude outliers), counted
+    if (!opt$het_exclude %in% c("outliers", "none")) stop("--het_exclude must be outliers or none")
+    if (opt$het_exclude == "outliers" && is.null(opt$het_flags)) stop("--het_exclude outliers needs --het_flags")
+    if (!is.null(opt$het_flags)) {
+        hx <- het_exclusion(as.character(pheno[[id_col]]), read_het_flags(opt$het_flags), opt$het_exclude, opt$het_flags)
+        n0 <- nrow(pheno)
+        pheno <- pheno[!as.character(get(id_col)) %in% hx$drop]
+        qc_account("prs_validation_het_outliers", n0, nrow(pheno), paste0("PRS validation ", opt$trait, ": ", hx$note))
+        cat("Heterozygosity:", hx$note, "\n")
+        validation_info$heterozygosity <- hx$note
+    }
 
     # Get trait column (a survival trait is its time and event columns, e.g. efs_time / efs_event)
     if (!opt$trait %in% names(pheno) && is.null(opt$time_col)) {
@@ -907,6 +931,35 @@ if (opt$validate && !is.null(opt$phenotype) && !is.null(opt$trait)) {
             validation_info$time_origin <- paste0("end_of_induction (", tc, " - ", opt$eoi_col, "; left out: ", note, ")")
         } else if (opt$time_origin != "diagnosis") stop("--time_origin must be diagnosis or eoi")
     }
+    # The survival GWAS's children (RL-3, decided 1 Dec 2026): the validation of a survival trait keeps the children of
+    # the primary survival model of its analysis (POOLED: the validation is whole-cohort, its rows per ancestry group
+    # subsets of it): step 1a's unrelated set where that model is Cox on it, everyone where it is the frailty model (the
+    # validation's coxph has no kinship model: the relatives are treated as independent, said so). Binary and
+    # quantitative traits are unchanged.
+    if (is_survival && !is.null(opt$survival_relatedness)) {
+        if (!opt$survival_relatedness %in% c("auto", "unrelated", "frailty")) stop("--survival_relatedness must be auto, unrelated or frailty")
+        no_kin <- "everyone, relatives kept: the validation's Cox model (C-index, hazard ratio) has no kinship model, so it treats them as independent"
+        if (opt$survival_relatedness == "frailty") {
+            validation_info$relatedness <- paste0("frailty (SURVIVAL_RELATEDNESS=frailty): ", no_kin)
+        } else {
+            if (is.null(opt$relatedness_decision)) stop("--survival_relatedness ", opt$survival_relatedness, " needs --relatedness_decision (step 1a's unrelated.counts.tsv)")
+            dec <- read_relatedness_decision(opt$relatedness_decision, opt$relatedness_analysis)
+            mism <- decision_matches(dec, opt$sample_subset, opt$het_exclude)
+            if (!is.null(mism)) stop(basename(opt$relatedness_decision), " was chosen for another analysis than this validation's (", mism, ")")
+            why <- sub(": the primary model is .*$", "", dec$reason)
+            if (dec$primary == "unrelated") {
+                keep <- read_kept(dec$kept_file, allow_empty = dec$n_candidates == 0)
+                n0 <- nrow(pheno)
+                pheno <- pheno[as.character(get(id_col)) %in% keep]
+                qc_account("prs_validation_unrelated_set", n0, nrow(pheno),
+                           paste0("PRS validation ", opt$trait, ": the survival GWAS's unrelated set of ", opt$relatedness_analysis, " (", basename(dec$kept_file), ")"))
+                validation_info$relatedness <- sprintf("unrelated (%s): the unrelated set of %s, %s, as the survival GWAS", why, opt$relatedness_analysis, basename(dec$kept_file))
+            } else {
+                validation_info$relatedness <- sprintf("frailty (%s): %s", why, no_kin)
+            }
+        }
+        cat("Relatives:", validation_info$relatedness, "\n")
+    }
     validation_info$n_phenotype_rows <- nrow(pheno)
 
     # Determine trait type
@@ -941,7 +994,9 @@ if (opt$validate && !is.null(opt$phenotype) && !is.null(opt$trait)) {
 
         # Merge with phenotype
         merged <- merge(pheno, scores, by.x = id_col, by.y = "#IID")
-        merged <- merged[!is.na(get(opt$trait))]
+        # a survival trait is its time and event columns (os_time / os_event): there is no column named after it, so
+        # the complete cases are those two (1 Dec 2026: get(opt$trait) stopped every survival validation here)
+        merged <- if (is_survival) merged[!is.na(merged[[time_col[1]]]) & !is.na(merged[[event_col[1]]])] else merged[!is.na(get(opt$trait))]
 
         if (nrow(merged) < 10) {
             cat("  Skipping - too few samples\n")

@@ -36,12 +36,15 @@ R/Bioconductor package optimized for:
 - Related individuals (with kinship matrix)
 - Heterogeneous ancestry
 
-Relatives on the SLURM path (decided 30 Nov 2026): binary and quantitative traits keep the GRM in the GENESIS
-null. Survival traits are, in the primary analysis, a standard Cox model on one cohort-wide unrelated set (one of
-each pair above kinship 0.0884, 2nd degree or closer, removed before any fit), because a Cox model assumes
-independent people and, with few relatives, that costs little power and keeps the saddlepoint correction and the
-joint-test refit valid; the Cox frailty model on everyone (coxme, the GRM) is the sensitivity analysis
-(`ARM=survival_frailty`). See "Running on SLURM without Nextflow", step 3.
+Relatives on the SLURM path (decided 30 Nov and 1 Dec 2026): binary and quantitative traits keep the GRM in the
+GENESIS null. For the survival traits an unrelated set is chosen within each analysis (each ancestry stratum of a
+launch, and POOLED; one of each pair above kinship 0.0884, 2nd degree or closer, removed before any fit, ties broken
+by the call rate and then a seeded random pick), and per analysis the primary model is a standard Cox model on that
+set when at most 5 % of its people leave it, because a Cox model assumes independent people and, with few relatives,
+that costs little power and keeps the saddlepoint correction and the joint-test refit valid; above 5 % it is the Cox
+frailty model on everyone (coxme, the GRM). The other model is the sensitivity analysis (`ARM=survival_frailty`,
+`ARM=survival_unrelated`). The bundle's heterozygosity outliers (|z| > 4) are left out of every analysis
+(`HET_OUTLIERS`; `ARM=het_keep_all` keeps them). See "Running on SLURM without Nextflow", step 3.
 
 ### SAIGE
 Optimized for:
@@ -196,16 +199,22 @@ pipeline"); the run record is described in [docs/WORKFLOW.md](docs/WORKFLOW.md),
    count an ancestry's dose term needs (default 10; the handoff contract says 20, still open).
    `ASSOC_MODEL` picks the association model (`tractor`, the default, or `standard`: total dose and
    covariates only); `SPA_METHOD`, `JOINT_REFIT_P`, `FIRTH_EVENTS_MIN` and `VALID_*` set the small-sample
-   corrections and the validity flags ([docs/methods/SPA_CORRECTION.md](docs/methods/SPA_CORRECTION.md)).
-   **Relatives in EFS and OS** (decided 30 Nov 2026): `SURVIVAL_RELATEDNESS=unrelated` (the default, the primary
-   analysis) adds step 1a, which builds one cohort-wide unrelated set from the PC-Relate kinship before any survival
-   fit (one of each pair above `SURVIVAL_KIN_THRESH`, 0.0884 = 2nd degree or closer, removed: the person with the
-   most relatives first, ties to the lower call rate, then the ID; no phenotype is read); every stratum's survival
-   GWAS is then a Cox model on its members of that set, without the GRM. More than `SURVIVAL_REMOVED_WARN_SHARE`
-   (5 %) of the cohort removed: a warning in the log and the run record that relatives are not few, and the frailty
-   analysis should be considered as primary. `ARM=survival_frailty` runs the sensitivity analysis, coxme with a
-   frailty on the GRM on every sample (it needs coxme), under `results/survival_frailty/`. Binary and
-   quantitative traits keep the GRM either way ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 3).
+   corrections and the validity flags ([docs/methods/SPA_CORRECTION.md](docs/methods/SPA_CORRECTION.md)). Since
+   1 Dec 2026 a survival or binary variant counts as a hit or a lead SNP only through a test whose validity flag is 1
+   (each list says how many it left out), and the pooled file and MR-MEGA weight each stratum by `SE_P_*`, the SE that
+   agrees with its corrected p.
+   **Relatives in EFS and OS** (decided 30 Nov and 1 Dec 2026): `SURVIVAL_RELATEDNESS=auto` (this study's setting)
+   adds step 1a, which chooses an unrelated set within each analysis (each stratum, within its `SAMPLE_SUBSET`, and
+   POOLED) from the PC-Relate kinship before any survival fit (one of each pair above `SURVIVAL_KIN_THRESH`, 0.0884 =
+   2nd degree or closer, removed: the person with the most relatives first, ties to the lower call rate, then a seeded
+   random pick, `SURVIVAL_TIE_SEED`; no outcome is read). Per analysis, when at most `SURVIVAL_REMOVED_WARN_SHARE`
+   (5 %) of its candidates leave the set, its survival GWAS is a Cox model on the set, without the GRM; above it, the
+   Cox frailty model on everyone with the GRM (no joint-test refit; its saddlepoint ignores relatedness; it needs
+   coxme). Every table and the run record say which, and the share. `ARM=survival_frailty` and
+   `ARM=survival_unrelated` run the other model as the sensitivity analysis. Binary and quantitative traits keep the
+   GRM either way ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 3). **Heterozygosity outliers** (1 Dec 2026):
+   `HET_OUTLIERS=exclude` leaves the bundle's |z| > 4 outliers out of every analysis, counted; `ARM=het_keep_all`
+   keeps them.
    **Study in EFS and OS** (decided 1 Dec 2026): `COX_STUDY_TERM=strata` makes the main survival model a Cox model
    stratified on the study group (`study_group`): one SNP hazard ratio from all children, each study its own baseline
    hazard. Study as a factor covariate (`covariate`, which assumes the gap between two studies is the same at every
@@ -236,8 +245,8 @@ pipeline"); the run record is described in [docs/WORKFLOW.md](docs/WORKFLOW.md),
    writes a sensitivity arm under `results/<name>/`; `PC_SCALE` and `MIX_RETAIN` are two such arms
    ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 9).
 7. **QC gates.** Steps file QC verdicts and per-join sample counts into the run record's `qc/`;
-   each GWAS task requires the structure step's `pcair_pc_merge` (a survival task with the unrelated set also
-   step 1a's `unrelated_set`), the combine job the adapter's join checks (and `adapter_study_term`, the study term). A failed **or missing** verdict stops the job (exit 3);
+   each GWAS task requires the structure step's `pcair_pc_merge` (a survival task with `SURVIVAL_RELATEDNESS`
+   auto or unrelated also step 1a's `unrelated_set`), the combine job the adapter's join checks (and `adapter_study_term`, the study term). A failed **or missing** verdict stops the job (exit 3);
    `QC_GATE_OVERRIDE=<id>` proceeds on purpose and is recorded
    ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 10).
 
@@ -457,8 +466,8 @@ Saddlepoint approximation for Cox proportional hazards GWAS:
 - Efficient for large-scale survival analysis
 - Handles time-to-event outcomes (e.g., disease onset, death)
 - Accounts for censoring
-- Assumes unrelated people: on the SLURM path the primary survival analysis is run on one cohort-wide unrelated
-  set, the frailty model on everyone being the sensitivity analysis (above, GENESIS)
+- Assumes unrelated people: on the SLURM path each survival analysis is run on its own unrelated set unless more
+  than 5 % of its people are related, when the frailty model on everyone is primary (above, GENESIS)
 
 ### MR-MEGA Meta-Analysis
 Meta-regression of genetic association data:

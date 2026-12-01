@@ -3,8 +3,10 @@
 // ONE conditional score-test engine so results are comparable across traits:
 //   binary        (MRD)          : GENESIS logistic mixed-model null
 //   quantitative                 : GENESIS linear mixed-model null
-//   survival      (OS, relapse)  : Cox null (coxme frailty on kinship) +
-//                                  martingale-residual score test
+//   survival      (OS, relapse)  : Cox null + martingale-residual score test; per analysis (the
+//                                  Tractor group), as the SLURM path (RL-4, 1 Dec 2026): Cox on the
+//                                  group's unrelated set (UNRELATED_SET), or coxme frailty on the GRM
+//                                  when survival_relatedness = auto finds more than 5 % related
 // Thin wrapper - all logic lives in bin/tractor_genesis_adapter.R
 
 process TRACTOR_GENESIS {
@@ -17,7 +19,7 @@ process TRACTOR_GENESIS {
         'your-registry/tractor-genesis:latest' }"
 
     input:
-    tuple val(meta), path(ancestry_dosages), path(haplotype_counts), path(phenotype)
+    tuple val(meta), path(ancestry_dosages), path(haplotype_counts), path(phenotype), path(relatedness, stageAs: 'relatedness/*')
     path kinship_matrix
     val covariate_cols
 
@@ -44,7 +46,21 @@ process TRACTOR_GENESIS {
     model = meta.model ?: (meta.survival ? 'survival' : (meta.binary ? 'binary' : 'quantitative'))
     def surv_args    = model == 'survival' ? "--time_col ${meta.time_col} --event_col ${meta.event_col}" : ''
     def covar_arg    = covariate_cols ? "--covariates ${covariate_cols}" : ''
-    def kinship_arg  = kinship_matrix ? "--kinship ${kinship_matrix}" : ''
+    // Relatives in a survival trait (RL-4): UNRELATED_SET's decision table, the group's kept list and the kinship it
+    // was chosen on (relatedness/), as the SLURM path passes them; auto gets the GRM too (both inputs), unrelated none
+    def rel          = relatedness instanceof List ? relatedness : (relatedness ? [relatedness] : [])
+    def rel_counts   = rel.find { it.name.endsWith('.counts.tsv') }
+    def rel_kept     = rel.find { it.name.endsWith('.kept.txt') }
+    def rel_kin      = rel.find { it.name.endsWith('.rds') }
+    def surv_rel     = params.survival_relatedness ?: 'auto'
+    def rel_args     = ''
+    if (model == 'survival' && surv_rel == 'frailty') {
+        rel_args = '--survival_relatedness frailty'
+    } else if (model == 'survival' && rel_counts) {
+        rel_args = "--survival_relatedness ${surv_rel} --relatedness_decision relatedness/${rel_counts.name} --relatedness_analysis ${meta.tractor_group} " +
+                   "--unrelated_keep relatedness/${rel_kept.name} --unrelated_kinship relatedness/${rel_kin.name} --unrelated_kin_thresh ${params.survival_kin_thresh}"
+    }
+    def kinship_arg  = (kinship_matrix && !(model == 'survival' && surv_rel == 'unrelated' && rel_counts)) ? "--kinship ${kinship_matrix}" : ''
     def ref_arg      = meta.ref_ancestry ? "--ref_ancestry ${meta.ref_ancestry}" : ''
     // TRACTOR_EXTRACT_TRACTS writes <id>.ancdose.<k>.tsv.gz / <id>.hapcount.<k>.tsv.gz, numbered in
     // the order of meta.tractor_pops (declared as the RFMix coding order). The adapter no longer
@@ -65,6 +81,7 @@ process TRACTOR_GENESIS {
         ${ref_arg} \\
         ${covar_arg} \\
         ${kinship_arg} \\
+        ${rel_args} \\
         --mac_min ${params.tractor_mac_min ?: 10} \\
         --min_stratum_n ${params.min_stratum_n ?: 50} \\
         --output_prefix ${prefix} \\

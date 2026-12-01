@@ -169,21 +169,37 @@ option_list <- list(
     make_option(c("--allow_unrelated_cox"), action = "store_true", default = FALSE,
                 help = "With --kinship but no coxme installed, fit the Cox null without the GRM instead of stopping (not with --survival_relatedness)"),
 
-    # Relatives in a survival trait (decision GW-11, 30 Nov 2026; SURVIVAL_RELATEDNESS on the SLURM path)
+    # Relatives in a survival trait (decision GW-11, 30 Nov 2026; RL-1 and auto, 1 Dec 2026; SURVIVAL_RELATEDNESS on the SLURM path)
     make_option(c("--survival_relatedness"), type = "character", default = NULL,
-                help = paste("Survival only. unrelated: the primary analysis, a Cox model (coxph) on the samples of --unrelated_keep",
-                             "(one cohort-wide unrelated set, chosen before any fit without the phenotypes: bin/unrelated_set.R), no GRM",
-                             "(--kinship refused), so the saddlepoint and the joint-test refit apply; frailty: the sensitivity analysis,",
-                             "a Cox mixed model (coxme) with a frailty on the --kinship GRM, every sample; stops if coxme is not installed",
+                help = paste("Survival only. unrelated: a Cox model (coxph) on the samples of --unrelated_keep (this analysis's",
+                             "unrelated set, chosen before any fit without the phenotypes: bin/unrelated_set.R), no GRM (--kinship",
+                             "refused), so the saddlepoint and the joint-test refit apply; frailty: a Cox mixed model (coxme) with a",
+                             "frailty on the --kinship GRM, every sample; auto: the one --relatedness_decision names for this analysis",
+                             "(step 1a: unrelated when at most SURVIVAL_REMOVED_WARN_SHARE of its candidates left the set, else frailty),",
+                             "so it needs --unrelated_kinship and --kinship (the GRM) both. coxme routes stop if coxme is not installed",
                              "(no fallback). Not given: as before (the GRM, coxme, when --kinship is given). Written as '## relatedness='")),
+    make_option(c("--relatedness_decision"), type = "character", default = NULL,
+                help = paste("Step 1a's decision table (<results>/relatedness/unrelated.counts.tsv): each analysis's candidates, share",
+                             "removed, primary model and why; required by --survival_relatedness auto, read by unrelated for the share")),
+    make_option(c("--relatedness_analysis"), type = "character", default = NULL,
+                help = "The analysis's row in --relatedness_decision [default: --stratum]"),
     make_option(c("--unrelated_keep"), type = "character", default = NULL,
-                help = paste("With --survival_relatedness unrelated: the unrelated set, one sample ID per line",
-                             "(<results>/relatedness/unrelated.kept.txt); missing or empty: adapter_relatedness FAIL, stop")),
+                help = paste("With --survival_relatedness unrelated / auto: this analysis's unrelated set, one sample ID per line",
+                             "(<results>/relatedness/unrelated.<analysis>.kept.txt; default with --relatedness_decision: the table's",
+                             "kept_file); missing or empty: adapter_relatedness FAIL, stop")),
     make_option(c("--unrelated_kinship"), type = "character", default = NULL,
                 help = paste("With --survival_relatedness unrelated: the kinship matrix (scaleKin = 1; results/pcair/cohort.pcrelate.kinship.rds)",
                              "the analysed samples are re-checked against: a pair above --unrelated_kin_thresh is a FAIL and stops the task")),
     make_option(c("--unrelated_kin_thresh"), type = "double", default = 0.0884,
-                help = "With --survival_relatedness unrelated: a pair above this kinship is related [default: 0.0884, 2nd degree or closer]"),
+                help = "With --survival_relatedness unrelated / auto: a pair above this kinship is related [default: 0.0884, 2nd degree or closer]"),
+
+    # Heterozygosity outliers (QC-3, decided 1 Dec 2026; HET_OUTLIERS on the SLURM path)
+    make_option(c("--het_flags"), type = "character", default = NULL,
+                help = "The bundle's qc/heterozygosity_flags.tsv (IID ... flag: outlier_high_F, outlier_low_F, review, none)"),
+    make_option(c("--het_exclude"), type = "character", default = "none",
+                help = paste("outliers: the outlier_high_F / outlier_low_F samples (robust |z| > 4) are left out and counted, the review",
+                             "group (3 < |z| <= 4) stays (HET_OUTLIERS=exclude); none: everyone (HET_OUTLIERS=keep; with --het_flags the",
+                             "outliers kept are counted). Written as '## heterozygosity=' [default: none]")),
     make_option(c("-v", "--verbose"), action = "store_true", default = FALSE,
                 help = "Verbose output"),
 
@@ -259,21 +275,31 @@ if (!is.null(opt$msp) || !is.null(opt$gds)) {
     stop("--msp / --gds (RFMix input) is not implemented: pass the Tractor files with --tractor_prefix")
 }
 # Relatives in a survival trait (decision GW-11): unrelated = a Cox model on the unrelated set, no GRM;
-# frailty = coxme on the GRM, every sample. Each refuses what would blur which one ran.
+# frailty = coxme on the GRM, every sample; auto = the one step 1a decided for this analysis (resolved below, once
+# the shared helpers are loaded). Each refuses what would blur which one ran.
+if (!opt$het_exclude %in% c("outliers", "none")) stop("--het_exclude must be outliers or none (got '", opt$het_exclude, "')")
+if (opt$het_exclude == "outliers" && is.null(opt$het_flags)) stop("--het_exclude outliers needs --het_flags (the bundle's qc/heterozygosity_flags.tsv)")
+relatedness_given <- opt$survival_relatedness       # as given (auto is resolved to unrelated or frailty below)
 if (!is.null(opt$survival_relatedness)) {
-    if (!opt$survival_relatedness %in% c("unrelated", "frailty")) stop("--survival_relatedness must be unrelated or frailty (got '", opt$survival_relatedness, "')")
+    if (!opt$survival_relatedness %in% c("unrelated", "frailty", "auto")) stop("--survival_relatedness must be auto, unrelated or frailty (got '", opt$survival_relatedness, "')")
     if (opt$model != "survival") stop("--survival_relatedness applies to --model survival only (binary and quantitative traits keep the GRM in the GENESIS null)")
     if (isTRUE(opt$allow_unrelated_cox)) stop("--allow_unrelated_cox with --survival_relatedness: unrelated fits no GRM anyway, and frailty never falls back to a Cox model without it")
-    if (opt$survival_relatedness == "unrelated") {
+    if (opt$survival_relatedness == "auto") {
+        if (is.null(opt$relatedness_decision)) stop("--survival_relatedness auto needs --relatedness_decision (step 1a's unrelated.counts.tsv: the model of each analysis)")
+        if (is.null(opt$unrelated_kinship)) stop("--survival_relatedness auto needs --unrelated_kinship (to re-check the unrelated set, should step 1a have chosen it)")
+        if (is.null(opt$kinship)) stop("--survival_relatedness auto needs --kinship, the GRM (should step 1a have chosen the frailty model): the task gets both inputs")
+        if (!is.finite(opt$unrelated_kin_thresh) || opt$unrelated_kin_thresh <= 0) stop("--unrelated_kin_thresh must be a number > 0")
+    } else if (opt$survival_relatedness == "unrelated") {
         if (!is.null(opt$kinship)) stop("--survival_relatedness unrelated fits no GRM: drop --kinship (the frailty sensitivity analysis is --survival_relatedness frailty)")
-        if (is.null(opt$unrelated_keep) || is.null(opt$unrelated_kinship)) stop("--survival_relatedness unrelated needs --unrelated_keep (the unrelated set) and --unrelated_kinship (to re-check it)")
+        if ((is.null(opt$unrelated_keep) && is.null(opt$relatedness_decision)) || is.null(opt$unrelated_kinship))
+            stop("--survival_relatedness unrelated needs --unrelated_keep (the unrelated set; or --relatedness_decision naming it) and --unrelated_kinship (to re-check it)")
         if (!is.finite(opt$unrelated_kin_thresh) || opt$unrelated_kin_thresh <= 0) stop("--unrelated_kin_thresh must be a number > 0")
     } else {
         if (is.null(opt$kinship)) stop("--survival_relatedness frailty needs --kinship (the GRM the frailty is on)")
         if (!is.null(opt$unrelated_keep)) stop("--survival_relatedness frailty is fitted on every sample: drop --unrelated_keep")
     }
-} else if (!is.null(opt$unrelated_keep) || !is.null(opt$unrelated_kinship)) {
-    stop("--unrelated_keep / --unrelated_kinship need --survival_relatedness unrelated")
+} else if (!is.null(opt$unrelated_keep) || !is.null(opt$unrelated_kinship) || !is.null(opt$relatedness_decision)) {
+    stop("--unrelated_keep / --unrelated_kinship / --relatedness_decision need --survival_relatedness auto or unrelated")
 }
 if (opt$model != "survival") suppressPackageStartupMessages({ library(GENESIS); library(GWASTools) })
 
@@ -324,14 +350,46 @@ source(file.path(.adapter_dir, "landmark.R"))      # landmark_eoi (--time_origin
 source(file.path(.adapter_dir, "unrelated_set.R")) # read_kept, check_unrelated (--survival_relatedness unrelated)
 source(file.path(.adapter_dir, "study_term.R"))    # the study term: merge rule, design, tables (--study_term)
 dir.create(dirname(opt$output_prefix), recursive = TRUE, showWarnings = FALSE)  # fwrite_sumstats: "## covariates=" above every table (CP-08)
-# The frailty sensitivity analysis needs coxme: checked before anything is read, and filed, so a missing
-# package stops the task here, named, instead of any fit without the GRM (decision GW-11: no fallback)
+# Step 1a's decision for this analysis (--relatedness_decision): with --survival_relatedness auto it names the model
+# (unrelated: Cox on the analysis's unrelated set; frailty: coxme on the GRM, everyone), and why (the share of its
+# candidates the unrelated set would remove); with unrelated it gives the share and the kept list. Read before
+# anything else: a missing table, a missing row, or a table chosen for another subset or heterozygosity rule than
+# this task's is a FAIL (adapter_relatedness), and the task stops.
+rel_decision <- NULL
+rel_where <- sprintf("%s / %s / chr%s", opt$trait, opt$stratum %||% "unnamed", opt$chromosome %||% "all")
+if (!is.null(opt$relatedness_decision)) {
+    rel_analysis <- opt$relatedness_analysis %||% opt$stratum
+    fail_dec <- function(msg) {
+        qc_assert("adapter_relatedness", FALSE, message = paste0(rel_where, ": survival, ", relatedness_given, ": ", msg))
+        stop(msg, call. = FALSE)
+    }
+    if (is.null(rel_analysis)) fail_dec("--relatedness_decision needs --relatedness_analysis or --stratum (the analysis's row)")
+    rel_decision <- tryCatch(read_relatedness_decision(opt$relatedness_decision, rel_analysis), error = function(e) fail_dec(conditionMessage(e)))
+    mism <- decision_matches(rel_decision, opt$sample_subset, opt$het_exclude, opt$unrelated_kin_thresh)
+    if (!is.null(mism)) fail_dec(paste0(basename(opt$relatedness_decision), " was chosen for another analysis than this task's (", mism,
+                                        "): rerun step 1a with this launch's settings"))
+    if (identical(relatedness_given, "unrelated") && identical(rel_decision$primary, "frailty"))
+        fail_dec(paste0(basename(opt$relatedness_decision), " says SURVIVAL_RELATEDNESS=auto chose the frailty model for ", rel_analysis,
+                        ", but this task was given --survival_relatedness unrelated: the table is from another launch"))
+    if (is.null(opt$unrelated_keep)) opt$unrelated_keep <- rel_decision$kept_file
+    if (identical(relatedness_given, "auto")) {
+        opt$survival_relatedness <- rel_decision$primary
+        if (rel_decision$primary == "unrelated") opt$kinship <- NULL else opt$unrelated_keep <- NULL
+    }
+    cat("Relatives (", basename(opt$relatedness_decision), ", analysis ", rel_analysis, "): --survival_relatedness ", relatedness_given,
+        if (identical(relatedness_given, "auto")) paste0(" -> ", rel_decision$primary) else "", ": ", rel_decision$reason, "\n", sep = "")
+}
+# The coxme routes (frailty, explicit or chosen by auto) need coxme: checked before anything is read, and filed, so a
+# missing package stops the task here, named, instead of any fit without the GRM (decision GW-11: no fallback)
 if (identical(opt$survival_relatedness, "frailty") && !requireNamespace("coxme", quietly = TRUE)) {
-    msg <- paste("--survival_relatedness frailty (SURVIVAL_RELATEDNESS=frailty, the sensitivity analysis: a Cox frailty model on the GRM,",
-                 "every sample) needs the R package coxme, which is not installed in this env: install it (envs/gwas-r.yml lists",
-                 "r-coxme), or run the primary analysis (SURVIVAL_RELATEDNESS=unrelated), which does not need it. Nothing is",
-                 "fitted without the GRM instead")
-    qc_assert("adapter_relatedness", FALSE, message = sprintf("%s / %s / chr%s: %s", opt$trait, opt$stratum %||% "unnamed", opt$chromosome %||% "all", msg))
+    msg <- paste0(if (identical(relatedness_given, "auto")) paste0("SURVIVAL_RELATEDNESS=auto chose the Cox frailty model on the GRM, everyone, for this analysis (",
+                                                                   rel_decision$reason, "); it") else
+                  "--survival_relatedness frailty (SURVIVAL_RELATEDNESS=frailty: a Cox frailty model on the GRM, every sample)",
+                  " needs the R package coxme, which is not installed in this env: install it (envs/gwas-r.yml lists r-coxme), or",
+                  if (identical(relatedness_given, "auto")) " decide otherwise (SURVIVAL_RELATEDNESS=unrelated with a RUN_LABEL fits Cox on the unrelated set, which does not need it)"
+                  else " fit Cox on the unrelated set (SURVIVAL_RELATEDNESS=unrelated or auto), which does not need it",
+                  ". Nothing is fitted without the GRM instead")
+    qc_assert("adapter_relatedness", FALSE, message = paste0(rel_where, ": ", msg))
     stop(msg, call. = FALSE)
 }
 
@@ -555,25 +613,43 @@ if (!is.null(opt$sample_subset)) {
     acct("sample_subset", n_j, length(joined), paste0("joined samples with ", ss$column, " in {", paste(ss$values, collapse = ","), "}"))
     cat("  Sample subset ", opt$sample_subset, ": ", n_j, " -> ", length(joined), " joined samples\n", sep = "")
 }
-# Relatives (decision GW-11, 30 Nov 2026). A survival trait with --survival_relatedness unrelated keeps the
-# joined samples of the cohort-wide unrelated set only (step 1a chose it on the kinship alone, before any fit)
-# and re-checks them against the kinship: adapter_relatedness FAILs, and the task stops, when the set is missing
-# or empty, or a pair of the samples kept here is above the threshold. Every other task files INFO, saying what
-# it does with relatives. The combine step's gate requires the verdict (QC_REQUIRE_GWAS).
+# Heterozygosity outliers (QC-3, decided 1 Dec 2026; bin/qc_assert.R, het_exclusion): with --het_exclude outliers the
+# bundle's outlier_high_F / outlier_low_F samples (robust |z| > 4) leave every trait here, counted (accounting step
+# het_outliers); the review group stays. With none they stay, and --het_flags lets the tables count them. Before the
+# unrelated set, which step 1a chose without them, so they never cost a relative a place.
+het_header <- NULL; het_n_excluded <- 0L
+if (!is.null(opt$het_flags)) {
+    hx <- tryCatch(het_exclusion(joined, read_het_flags(opt$het_flags), opt$het_exclude, opt$het_flags),
+                   error = function(e) stop("heterozygosity flags: ", conditionMessage(e), call. = FALSE))
+    n_j <- length(joined)
+    joined <- setdiff(joined, hx$drop); het_n_excluded <- length(hx$drop)
+    acct("het_outliers", n_j, length(joined), hx$note)
+    cat("  Heterozygosity (", basename(opt$het_flags), "): ", hx$note, "\n", sep = "")
+    het_header <- c(heterozygosity = hx$note)
+} else {
+    het_header <- c(heterozygosity = "not applied: no --het_flags (HET_OUTLIERS=keep, or a run by hand)")
+}
+# Relatives (decision GW-11, 30 Nov 2026; RL-1 and auto, 1 Dec 2026). A survival trait with --survival_relatedness
+# unrelated (given, or chosen by auto) keeps the joined samples of its analysis's unrelated set only (step 1a chose
+# it among this analysis's candidates, on the kinship alone, before any fit) and re-checks them against the kinship:
+# adapter_relatedness FAILs, and the task stops, when the set is missing or empty, or a pair of the samples kept
+# here is above the threshold. Every other task files INFO, saying what it does with relatives. The combine step's
+# gate requires the verdict (QC_REQUIRE_GWAS).
 relatedness_mode <- if (opt$model != "survival") "grm" else opt$survival_relatedness %||% "as_given"
 n_relatives_left_out <- NA_integer_
+rel_why <- if (!is.null(rel_decision)) rel_decision$reason else NULL
 if (relatedness_mode == "unrelated") {
     fail_rel <- function(msg) {
         qc_assert("adapter_relatedness", FALSE, n = length(joined), message = paste0(qc_where, ": survival, unrelated set: ", msg))
         stop(msg, call. = FALSE)
     }
-    keep_u <- tryCatch(read_kept(opt$unrelated_keep), error = function(e)
+    keep_u <- tryCatch(read_kept(opt$unrelated_keep, allow_empty = isTRUE(rel_decision$n_candidates == 0)), error = function(e)
         fail_rel(paste0(conditionMessage(e), " (step 1a, slurm/submit_unrelated_set.sh, writes it before any survival fit)")))
     n_j <- length(joined)
     joined <- intersect(joined, keep_u)
     n_relatives_left_out <- n_j - length(joined)
     acct("unrelated_set", n_j, length(joined),
-         sprintf("joined samples in the cohort-wide unrelated set %s (of each pair with kinship > %s one sample was removed, before any fit)",
+         sprintf("joined samples in this analysis's unrelated set %s (of each pair with kinship > %s one sample was removed, before any fit)",
                  basename(opt$unrelated_keep), format(opt$unrelated_kin_thresh)))
     if (!file.exists(opt$unrelated_kinship)) fail_rel(paste("--unrelated_kinship", opt$unrelated_kinship, "does not exist (step 0 links the PC-Relate kinship there)"))
     kin_u <- tryCatch(as_kinship(readRDS(opt$unrelated_kinship), basename(opt$unrelated_kinship)), error = function(e) fail_rel(conditionMessage(e)))
@@ -581,17 +657,24 @@ if (relatedness_mode == "unrelated") {
     rm(kin_u)
     if (!chk_u$ok) fail_rel(sprintf("%s, against %s: %s", basename(opt$unrelated_keep), basename(opt$unrelated_kinship), chk_u$message))
     qc_assert("adapter_relatedness", TRUE, n = length(joined),
-              message = sprintf("%s: survival, unrelated set %s (kinship > %s, %s): %d of %d joined samples left out as relatives; %s in %s; no GRM in the null",
+              message = sprintf("%s: survival, unrelated set %s (kinship > %s, %s): %d of %d joined samples left out as relatives; %s in %s; no GRM in the null%s",
                                 qc_where, basename(opt$unrelated_keep), format(opt$unrelated_kin_thresh), kin_degree_label(opt$unrelated_kin_thresh),
-                                n_relatives_left_out, n_j, chk_u$message, basename(opt$unrelated_kinship)))
+                                n_relatives_left_out, n_j, chk_u$message, basename(opt$unrelated_kinship), if (is.null(rel_why)) "" else paste0("; ", rel_why)))
     cat("  Unrelated set ", basename(opt$unrelated_keep), " (kinship > ", format(opt$unrelated_kin_thresh), "): ", n_j, " -> ", length(joined),
         " joined samples (", n_relatives_left_out, " left out as relatives); no pair above the threshold among them\n", sep = "")
 } else {
     qc_assert("adapter_relatedness", verdict = "INFO", n = length(joined), message = paste0(qc_where, ": ", switch(relatedness_mode,
         grm = paste0(opt$model, " trait: ", if (is.null(kinship)) "no --kinship: every sample, no GRM" else "the GRM in the GENESIS null, every sample"),
-        frailty = "survival, frailty (sensitivity analysis): coxme frailty on the GRM, every sample, relatives kept",
+        frailty = paste0("survival, frailty: coxme frailty on the GRM, every sample, relatives kept; no joint-test refit, the saddlepoint's CGF ignores the relatedness",
+                         if (is.null(rel_why)) " (SURVIVAL_RELATEDNESS=frailty)" else paste0(" (", rel_why, ")")),
         as_given = paste0("survival, --survival_relatedness not given: ", if (!is.null(kinship)) "the GRM (coxme frailty, or --allow_unrelated_cox), every sample" else
                           "no GRM and no unrelated set: every sample as given"))))
+    # The frailty route, said plainly in the log: what it lacks next to Cox on the unrelated set
+    if (relatedness_mode == "frailty")
+        cat("  NOTE (relatives): the Cox frailty model on the GRM, everyone", if (is.null(rel_why)) "" else paste0(" (", rel_why, ")"),
+            ". It has no joint-test refit (P_JOINT stays the score test), and its saddlepoint's CGF ignores the relatedness",
+            " (it enters through the null only); SPAGRM (PMID 39915470) is the published saddlepoint for related samples, if many",
+            " relatives must stay in the primary analysis\n", sep = "")
 }
 if (!is.null(kinship)) {
     # The GRM is keyed by the .fam IID (docs/HANDOFF_CONTRACT.md rule 1): a joined sample missing
@@ -652,7 +735,10 @@ acct("min_stratum_n", n_null, if (n_null < opt$min_stratum_n) 0 else n_null, pas
 run_counts <- list(status = "ok", stratum = opt$stratum %||% NA, stratum_check = stratum_check$status,
                    min_stratum_n = opt$min_stratum_n, n_null = n_null, n_variants = NA,
                    n_pass_mac = NA, n_tested = NA, n_failed = NA,
-                   relatedness = relatedness_mode, n_relatives_left_out = n_relatives_left_out)
+                   relatedness = relatedness_mode, n_relatives_left_out = n_relatives_left_out,
+                   relatedness_given = relatedness_given %||% NA_character_,
+                   relatedness_share = if (!is.null(rel_decision)) rel_decision$share else NA_real_,
+                   het_exclude = opt$het_exclude, n_het_outliers_excluded = het_n_excluded)
 if (n_null < opt$min_stratum_n) {
     run_counts$status <- "skipped_below_min_stratum_n"
     write_run_counts(opt$output_prefix, run_counts)
@@ -1145,13 +1231,20 @@ run_counts$study_term     <- if (!study_active) "none" else if (study_k <= 1) pa
 run_counts$n_study_groups <- if (study_active) study_k else NA_integer_
 run_counts$n_study_merges <- if (study_active) nrow(study$log) else NA_integer_
 
-# How a survival table handled relatives (decision GW-11), named with the threshold: '## relatedness='. No
-# counts in it, so every chromosome and every stratum carries the same line (the counts are in the run record)
+# How a survival table handled relatives (decisions GW-11, RL-1, auto), which model and why: '## relatedness='. The
+# share is the analysis's (step 1a's decision table), the same on every chromosome of a stratum; the pooled file keeps
+# one line per stratum when they differ. The frailty route says what it lacks (no refit; the CGF ignores relatedness).
+frailty_lacks <- "no joint-test refit, and the saddlepoint's CGF ignores the relatedness (SPAGRM, PMID 39915470, is the published route if many relatives must stay)"
+rel_seed <- if (!is.null(rel_decision)) rel_decision$meta[["seed"]] %||% NA_character_ else NA_character_
+rel_why_short <- if (is.null(rel_why)) NULL else sub(": the primary model is .*$", "", rel_why)      # the share; the model follows
 relatedness_header <- if (opt$model == "survival") c(relatedness = switch(relatedness_mode,
-    unrelated = sprintf(paste("unrelated (the primary analysis, decision GW-11): Cox (coxph) on the cohort-wide unrelated set %s: of each pair",
-                              "with kinship > %s (%s) one sample was removed before any fit, without the phenotypes; no GRM in the null"),
-                        basename(opt$unrelated_keep), format(opt$unrelated_kin_thresh), kin_degree_label(opt$unrelated_kin_thresh)),
-    frailty = "frailty (the sensitivity analysis, decision GW-11): Cox mixed model (coxme) with a frailty on the GRM, every sample, relatives kept",
+    unrelated = sprintf(paste("unrelated (%s): Cox (coxph) on this analysis's unrelated set %s: of each pair with kinship > %s (%s) one sample was",
+                              "removed before any fit, among this analysis's candidates, without the phenotypes%s; no GRM in the null"),
+                        if (is.null(rel_why_short)) "SURVIVAL_RELATEDNESS=unrelated" else rel_why_short,
+                        basename(opt$unrelated_keep), format(opt$unrelated_kin_thresh), kin_degree_label(opt$unrelated_kin_thresh),
+                        if (is.na(rel_seed)) "" else paste0(" (ties: the lower call rate, then the seeded random pick, seed ", rel_seed, ")")),
+    frailty = sprintf("frailty (%s): Cox mixed model (coxme) with a frailty on the GRM, every sample, relatives kept; %s",
+                      if (is.null(rel_why_short)) "SURVIVAL_RELATEDNESS=frailty" else rel_why_short, frailty_lacks),
     as_given = if (has_grm) "frailty on the GRM (coxme), every sample, relatives kept (--survival_relatedness not given)"
                else if (!is.null(kinship)) "none: every sample, relatives kept, Cox WITHOUT the GRM (--allow_unrelated_cox, coxme not installed; --survival_relatedness not given)"
                else "none: every sample as given, no GRM and no unrelated set (--survival_relatedness not given)"))
@@ -1166,6 +1259,7 @@ sumstats_header <- c(stratum = opt$stratum %||% "none", trait = opt$trait, model
                          paste0("end_of_induction (", opt$time_col, " - ", opt$eoi_col, "; left out: ", landmark_note, ")") else "diagnosis"),
                      if (length(null_warnings)) c(null_warnings = paste(null_warnings, collapse = " | ")),
                      if (!is.null(opt$sample_subset)) c(sample_subset = opt$sample_subset),
+                     het_header,            # every table (QC-3, 1 Dec 2026): the heterozygosity outliers left out, or kept
                      if (!is.null(variant_keep)) c(variant_include = paste0(basename(opt$variant_include), " (", length(variant_keep), " listed)")),
                      sumstats_header,
                      if (!is.null(factor_header)) c(factor_covariates = factor_header),
@@ -1214,8 +1308,15 @@ run_chunk <- function(ch) {
     # --study_sensitivity_p in the main model; with --variant_include, every listed variant) tested again with the
     # other form's null, the same way, and set side by side (bin/study_term.R, study_side_by_side)
     if (study_has_sens && nrow(r$dt) > 0) {
-        p_lead <- if (opt$assoc_model == "tractor") pmin(r$dt$P_TOTAL, r$dt$P_JOINT, na.rm = TRUE) else r$dt$P_TOTAL
-        sel <- if (!is.null(variant_keep)) seq_len(nrow(r$dt)) else which(p_lead < opt$study_sensitivity_p)
+        # a lead SNP counts only through a testable test (SP-3, 1 Dec 2026): P_TOTAL below the threshold with
+        # TESTABLE_TOTAL = 1, or P_JOINT below it with TESTABLE_JOINT = 1; the others are counted, not refitted
+        lead_by <- function(pc, fc) !is.na(r$dt[[pc]]) & r$dt[[pc]] < opt$study_sensitivity_p
+        tst <- function(fc) !is.na(r$dt[[fc]]) & r$dt[[fc]] == 1L
+        tractor_m <- opt$assoc_model == "tractor"
+        below <- lead_by("P_TOTAL") | (if (tractor_m) lead_by("P_JOINT") else FALSE)
+        lead_ok <- (lead_by("P_TOTAL") & tst("TESTABLE_TOTAL")) | (if (tractor_m) lead_by("P_JOINT") & tst("TESTABLE_JOINT") else FALSE)
+        r$n_lead_untestable <- if (is.null(variant_keep)) sum(below & !lead_ok) else 0L
+        sel <- if (!is.null(variant_keep)) seq_len(nrow(r$dt)) else which(lead_ok)
         if (length(sel)) {
             rs <- test_chunk(slice_chunk(ch, sel), sens_fit$null_ops, ancestries, ref_anc, opt$mac_min, opt$stratum, assoc_opts_sens)
             r$sens <- study_side_by_side(r$dt[sel], rs$dt, study_form, opt$assoc_model)
@@ -1316,7 +1417,9 @@ if (study_has_sens && ncol(results) > 0) {
         sensitivity_model = if (study_sens_form == "covariate") sprintf("%s as a factor covariate (%s)", opt$study_col, study_sens$header) else
             sprintf("Cox stratified on %s, a baseline hazard per study group", opt$study_col),
         selection = if (!is.null(variant_keep)) sprintf("every variant of --variant_include %s, whatever its P", basename(opt$variant_include)) else
-            sprintf("%s < %s in the main model (LEAD_SNP_P)", if (opt$assoc_model == "tractor") "P_TOTAL or P_JOINT" else "P_TOTAL", format(opt$study_sensitivity_p)),
+            sprintf("%s < %s in the main model (LEAD_SNP_P), through a testable test (TESTABLE_TOTAL / TESTABLE_JOINT = 1; SP-3, 1 Dec 2026)",
+                    if (opt$assoc_model == "tractor") "P_TOTAL or P_JOINT" else "P_TOTAL", format(opt$study_sensitivity_p)),
+        n_excluded_untestable = sum(vapply(out, function(o) o$n_lead_untestable %||% 0L, 0L)),
         study_groups = study_groups_line(study),
         covariates = sumstats_header[["covariates"]],
         covariates_sensitivity = if (length(colnames(cov_mat_sens))) paste(colnames(cov_mat_sens), collapse = ",") else "none",
@@ -1338,25 +1441,44 @@ top_file <- paste0(opt$output_prefix, ".tractor_genesis.top_hits.tsv")
 fwrite_sumstats(results_pval[seq_len(n_top)], top_file, sumstats_header)
 cat("  Top", n_top, "hits:", top_file, "\n")
 
+# The validity floor in the lists (decision SP-3, 1 Dec 2026): variants are tested from MAC_MIN, but a survival or binary
+# variant enters a list of hits only through a test whose TESTABLE flag is 1 (P_TOTAL: TESTABLE_TOTAL, P_<anc>:
+# TESTABLE_<anc>, P_JOINT: TESTABLE_JOINT); how many were left out is said in each list's '##' lines, the log and the
+# run counts. Quantitative traits keep the normal approximation and are not filtered. top_hits.tsv stays the top 1000
+# by P, with the flags.
+floor_applies <- opt$model %in% c("survival", "binary")
+flag_of <- function(pc) sub("^P_", "TESTABLE_", pc)
+hit_by <- function(dt, pc, thr) { x <- dt[[pc]]; !is.na(x) & x < thr }
+hit_ok <- function(dt, pc, thr) hit_by(dt, pc, thr) & (!floor_applies | (!is.na(dt[[flag_of(pc)]]) & dt[[flag_of(pc)]] == 1L))
+floor_line <- function(n_out, what) c(validity_floor_filter = if (floor_applies)
+    sprintf("%s trait: a variant is listed only through a test whose TESTABLE flag is 1 (P_TOTAL: TESTABLE_TOTAL, P_<anc>: TESTABLE_<anc>, P_JOINT: TESTABLE_JOINT); %d %s left out as untestable",
+            opt$model, n_out, what) else sprintf("%s trait: not applied (the validity floor concerns the saddlepoint of survival and binary traits)", opt$model))
+n_floor_out <- c(significant = 0L, heterogeneous = 0L, ancestry_specific = 0L)
+
 # Significant hits (P_JOINT < 1e-5 OR any P_{anc} < 1e-5) - sorted by P_JOINT
 sig_cols <- if (opt$assoc_model == "standard") "P_TOTAL" else c("P_JOINT", paste0("P_", ancestries))
-is_sig <- if (nrow(results_pval) > 0) apply(results_pval[, ..sig_cols], 1, function(x) any(x < 1e-5, na.rm = TRUE)) else logical(0)
+is_sig_any <- Reduce(`|`, lapply(sig_cols, function(pc) hit_by(results_pval, pc, 1e-5)), rep(FALSE, nrow(results_pval)))
+is_sig <- Reduce(`|`, lapply(sig_cols, function(pc) hit_ok(results_pval, pc, 1e-5)), rep(FALSE, nrow(results_pval)))
+n_floor_out[["significant"]] <- sum(is_sig_any & !is_sig)
+if (floor_applies && n_floor_out[["significant"]] > 0)
+    cat("  Validity floor: ", n_floor_out[["significant"]], " variant(s) with P < 1e-5 only through an untestable test left out of the significant list\n", sep = "")
 if (sum(is_sig) > 0) {
     sig_results <- results_pval[is_sig]
     setorderv(sig_results, p_main, na.last = TRUE)
     sig_file <- paste0(opt$output_prefix, ".tractor_genesis.significant.tsv")
-    fwrite_sumstats(sig_results, sig_file, sumstats_header)
+    fwrite_sumstats(sig_results, sig_file, c(sumstats_header, floor_line(n_floor_out[["significant"]], "variant(s) with P < 1e-5")))
     cat("  Significant hits (P < 1e-5, sorted):", sig_file, "(", sum(is_sig), "variants)\n")
 }
 
-# Heterogeneous effects (P_HET < 0.05 AND P_JOINT < 1e-5) - sorted by P_HET
-is_het <- if (opt$assoc_model == "standard") rep(FALSE, nrow(results_pval)) else results_pval$P_HET < 0.05 & results_pval$P_JOINT < 1e-5
-is_het[is.na(is_het)] <- FALSE
+# Heterogeneous effects (P_HET < 0.05 AND P_JOINT < 1e-5, the joint test testable) - sorted by P_HET
+is_het_any <- if (opt$assoc_model == "standard") rep(FALSE, nrow(results_pval)) else !is.na(results_pval$P_HET) & results_pval$P_HET < 0.05 & hit_by(results_pval, "P_JOINT", 1e-5)
+is_het <- if (opt$assoc_model == "standard") is_het_any else is_het_any & hit_ok(results_pval, "P_JOINT", 1e-5)
+n_floor_out[["heterogeneous"]] <- sum(is_het_any & !is_het)
 if (sum(is_het) > 0) {
     het_results <- results_pval[is_het]
     setorder(het_results, P_HET, na.last = TRUE)
     het_file <- paste0(opt$output_prefix, ".tractor_genesis.heterogeneous.tsv")
-    fwrite_sumstats(het_results, het_file, sumstats_header)
+    fwrite_sumstats(het_results, het_file, c(sumstats_header, floor_line(n_floor_out[["heterogeneous"]], "heterogeneous variant(s)")))
     cat("  Heterogeneous effects (sorted by P_HET):", het_file, "(", sum(is_het), "variants)\n")
 }
 
@@ -1366,8 +1488,9 @@ for (anc in if (opt$assoc_model == "standard") character() else ancestries) {
     p_col <- paste0("P_", anc)
     other_p_cols <- paste0("P_", setdiff(ancestries, anc))
 
-    # Significant in this ancestry (P < 5e-8) but not others (P > 0.05)
-    is_anc_specific <- results_pval[[p_col]] < 5e-8
+    # Significant in this ancestry (P < 5e-8, its test testable) but not others (P > 0.05)
+    n_floor_out[["ancestry_specific"]] <- n_floor_out[["ancestry_specific"]] + sum(hit_by(results_pval, p_col, 5e-8) & !hit_ok(results_pval, p_col, 5e-8))
+    is_anc_specific <- hit_ok(results_pval, p_col, 5e-8)
     for (other_col in other_p_cols) {
         is_anc_specific <- is_anc_specific & (results_pval[[other_col]] > 0.05 | is.na(results_pval[[other_col]]))
     }
@@ -1377,7 +1500,7 @@ for (anc in if (opt$assoc_model == "standard") character() else ancestries) {
         anc_results <- results_pval[is_anc_specific]
         setorder(anc_results, get(p_col), na.last = TRUE)
         anc_file <- paste0(opt$output_prefix, ".tractor_genesis.", anc, "_specific.tsv")
-        fwrite_sumstats(anc_results, anc_file, sumstats_header)
+        fwrite_sumstats(anc_results, anc_file, c(sumstats_header, floor_line(sum(hit_by(results_pval, p_col, 5e-8) & !hit_ok(results_pval, p_col, 5e-8)), paste0(anc, "-significant variant(s)"))))
         cat("    ", anc, "-specific effects:", sum(is_anc_specific), "variants →", anc_file, "\n")
     }
 }
@@ -1447,6 +1570,9 @@ run_counts$n_spa_failed <- corr_counts[["spa_failed"]]   # ... that fell back to
 run_counts$n_joint_refit <- corr_counts[["refit"]]       # P_JOINT from the likelihood-ratio refit (of which Firth:)
 run_counts$n_joint_firth <- corr_counts[["firth"]]
 run_counts$n_testable_total <- sum(results$TESTABLE_TOTAL == 1, na.rm = TRUE)
+run_counts$n_significant_untestable <- n_floor_out[["significant"]]           # SP-3: left out of the significant list
+run_counts$n_se_p_model <- sum(!is.na(results$SE_P_TOTAL) & results$SE_P_TOTAL == results$SE_TOTAL &
+                               !is.na(results$P_TOTAL) & (results$P_TOTAL >= 1 | results$P_TOTAL <= 0 | results$BETA_TOTAL == 0))   # SP-4: no p-consistent SE
 run_counts$n_failed   <- n_status[["error"]]
 cat("  Counts:", write_run_counts(opt$output_prefix, run_counts), "\n")
 

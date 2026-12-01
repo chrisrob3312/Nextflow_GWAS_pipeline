@@ -171,6 +171,55 @@ expand_factor_covariates <- function(d, spec, source = "the phenotype file") {
     list(data = d, indicators = indicators, header = paste(hdr, collapse = "; "), note = paste(note, collapse = "; "))
 }
 
+# --- heterozygosity outliers (QC-3, decided 1 Dec 2026) -------------------------------------
+# The handoff bundle's qc/heterozygosity_flags.tsv (docs/HANDOFF_CONTRACT.md): one row per .fam IID, columns
+# IID ... flag, flag one of outlier_high_F (too few heterozygotes), outlier_low_F (too many) -- robust |z| > 4
+# within the GrafAnc group --, review (3 < |z| <= 4) or none. Upstream flags, never removes. Here the outliers
+# leave the primary analyses (HET_OUTLIERS=exclude, --het_exclude outliers); the review group stays; the
+# sensitivity arm keeps everyone (HET_OUTLIERS=keep, --het_exclude none). Shared by the GWAS adapter, the
+# unrelated-set step, GxG and PRS validation, so all of them leave out the same people.
+HET_FLAG_VALUES <- c("outlier_high_F", "outlier_low_F", "review", "none")
+HET_OUTLIER_FLAGS <- c("outlier_high_F", "outlier_low_F")
+
+# read_het_flags(file): named character vector IID -> flag; stops, naming the problem, when the file is
+# missing, lacks the IID / flag columns, lists an IID twice or holds a flag outside HET_FLAG_VALUES
+read_het_flags <- function(file) {
+    if (is.null(file) || !nzchar(file) || !file.exists(file))
+        stop("heterozygosity flags ", file %||% "(none given)", " do not exist (the bundle's qc/heterozygosity_flags.tsv)", call. = FALSE)
+    d <- utils::read.delim(file, colClasses = "character", check.names = FALSE, comment.char = "", quote = "")
+    if (!all(c("IID", "flag") %in% names(d)))
+        stop(file, ": needs the columns IID and flag (docs/HANDOFF_CONTRACT.md: IID grafanc_group n_snps observed_het expected_het F z z_reference flag)", call. = FALSE)
+    d$IID <- trimws(d$IID); d$flag <- trimws(d$flag)
+    if (anyDuplicated(d$IID)) stop(file, ": sample ", d$IID[anyDuplicated(d$IID)], " is listed twice", call. = FALSE)
+    bad <- setdiff(unique(d$flag), HET_FLAG_VALUES)
+    if (length(bad)) stop(file, ": flag '", bad[1], "' is not one of ", paste(HET_FLAG_VALUES, collapse = ", "), call. = FALSE)
+    setNames(d$flag, d$IID)
+}
+
+# het_exclusion(ids, flags, mode): which of ids leave the analysis. mode "outliers" (the primary analysis):
+# the outlier_high_F / outlier_low_F samples; "none" (the sensitivity arm): nobody. A sample of ids without a
+# row in the flags is a broken input when the outliers are to be left out (stop, naming it).
+# Value: list(drop = IDs left out, n_high, n_low, n_review (kept), n_flagged_kept (outliers kept, mode none),
+#             note = the counts in words, for the '## heterozygosity=' line and the accounting row)
+het_exclusion <- function(ids, flags, mode = c("outliers", "none"), file = "qc/heterozygosity_flags.tsv") {
+    mode <- match.arg(mode)
+    f <- flags[ids]
+    if (mode == "outliers" && anyNA(f)) {
+        miss <- ids[is.na(f)]
+        stop(length(miss), " analysed sample(s) have no row in ", basename(file), ", e.g. ", paste(utils::head(miss, 3), collapse = ", "),
+             " (one row per .fam IID is the contract): the outliers cannot be told apart", call. = FALSE)
+    }
+    n_high <- sum(f == "outlier_high_F", na.rm = TRUE); n_low <- sum(f == "outlier_low_F", na.rm = TRUE)
+    n_review <- sum(f == "review", na.rm = TRUE)
+    drop <- if (mode == "outliers") ids[!is.na(f) & f %in% HET_OUTLIER_FLAGS] else character()
+    note <- if (mode == "outliers")
+        sprintf("outliers excluded (robust |z| > 4 within the GrafAnc group): %d of %d (%d outlier_high_F, %d outlier_low_F); the review group (3 < |z| <= 4) kept: %d; %s",
+                length(drop), length(ids), n_high, n_low, n_review, basename(file))
+    else sprintf("everyone kept (HET_OUTLIERS=keep, the sensitivity arm): %d outlier(s) (%d outlier_high_F, %d outlier_low_F) and %d in the review group among the %d are in; %s",
+                 n_high + n_low, n_high, n_low, n_review, length(ids), basename(file))
+    list(drop = drop, n_high = n_high, n_low = n_low, n_review = n_review, note = note, mode = mode)
+}
+
 # --- command line --------------------------------------------------------------------------
 if (any(grepl("^--file=.*qc_assert\\.R$", commandArgs(FALSE)))) {
     a <- commandArgs(trailingOnly = TRUE)

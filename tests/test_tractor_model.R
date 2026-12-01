@@ -278,8 +278,8 @@ check("the floor uses EXPECTED events among carriers (carriers x D / N), not the
 # --- --assoc_model standard: the total dose only, the same test as P_TOTAL of the tractor model ----------
 r_std <- tv2(modifyList(o_base, list(assoc_model = "standard")))
 row_std <- result_row(list(CHR = "22", POS = 1L, ID = "22:1:A:G", REF = "A", ALT = "G"), r_std, c("AFR", "EUR"), "LAT1", "standard")
-check("standard model: P_TOTAL identical to the tractor model's P_TOTAL; columns end ... P_TOTAL P_TOTAL_NORMAL EV_CARRIER_TOTAL TESTABLE_TOTAL",
-      identical(r_std$total$p, r_on$total$p) && identical(tail(names(row_std), 4), c("P_TOTAL", "P_TOTAL_NORMAL", "EV_CARRIER_TOTAL", "TESTABLE_TOTAL")) &&
+check("standard model: P_TOTAL identical to the tractor model's P_TOTAL; columns end ... P_TOTAL P_TOTAL_NORMAL EV_CARRIER_TOTAL TESTABLE_TOTAL SE_P_TOTAL",
+      identical(r_std$total$p, r_on$total$p) && identical(tail(names(row_std), 5), c("P_TOTAL", "P_TOTAL_NORMAL", "EV_CARRIER_TOTAL", "TESTABLE_TOTAL", "SE_P_TOTAL")) &&
       !any(c("P_JOINT", "P_AFR", "BETA_EUR", "P_HET") %in% names(row_std)))
 row_tr <- result_row(list(CHR = "22", POS = 1L, ID = "22:1:A:G", REF = "A", ALT = "G"), r_on, c("AFR", "EUR"), "LAT1")
 check("tractor row: the columns before 30 Nov keep their order; the correction columns follow I2",
@@ -287,7 +287,31 @@ check("tractor row: the columns before 30 Nov keep their order; the correction c
       identical(names(row_tr)[which(names(row_tr) == "I2") + 1:4], c("P_JOINT_SCORE", "P_JOINT_METHOD", "P_JOINT_ACAT", "P_TOTAL_NORMAL")) &&
       all(c("P_AFR_NORMAL", "EV_CARRIER_AFR", "TESTABLE_EUR") %in% names(row_tr)))
 
-# --- the cohort-wide unrelated set of the survival traits (decision GW-11; bin/unrelated_set.R) ----------
+# --- the p-consistent SE (decision SP-4, 1 Dec 2026) and the joint test's validity flag (SP-3) ---------------------
+check("se_from_p: |BETA| / qnorm(1 - p/2) (0.2 at p 0.05: 0.2 / 1.959964; -0.5 at p 1e-8: 0.5 / 5.730729)",
+      abs(se_from_p(0.2, 0.05, 9) - 0.2 / qnorm(0.975)) < 1e-12 && abs(se_from_p(-0.5, 1e-8, 9) - 0.5 / qnorm(1 - 0.5e-8)) < 1e-9)
+check("se_from_p keeps its precision at p 1e-300 (qnorm(1 - p/2) would be Inf): 0.3 / 37.0471...",
+      abs(se_from_p(0.3, 1e-300, 9) - 0.3 / qnorm(0.5e-300, lower.tail = FALSE)) < 1e-12 && is.finite(se_from_p(0.3, 1e-300, 9)))
+check("se_from_p where no p-consistent SE exists keeps the model SE: BETA 0, p 1, p 0; NA in, NA out",
+      se_from_p(0, 0.3, 0.11) == 0.11 && se_from_p(0.2, 1, 0.12) == 0.12 && se_from_p(0.2, 0, 0.13) == 0.13 &&
+      is.na(se_from_p(NA, 0.3, 0.1)) && is.na(se_from_p(0.2, NA, 0.1)) &&
+      identical(se_from_p(c(0.2, 0, NA), c(0.05, 0.5, 0.5), c(1, 2, 3)), c(0.2 / qnorm(0.975), 2, NA)))
+check("se_from_p reproduces the reported p: 2 Phi(-|BETA| / SE_p) == p for p from 1e-12 to 0.9",
+      all(vapply(c(1e-12, 1e-6, 0.01, 0.3, 0.9), function(pp) abs(2 * pnorm(-0.7 / se_from_p(0.7, pp, 1)) - pp) / pp < 1e-10, NA)))
+check("result_row: SE_P_TOTAL and SE_P_<anc> after the flags, and each one agrees with its P (the corrected p), not with the model's P_NORMAL",
+      all(c("TESTABLE_JOINT", "SE_P_TOTAL", "SE_P_AFR", "SE_P_EUR") %in% names(row_tr)) &&
+      which(names(row_tr) == "SE_P_TOTAL") > which(names(row_tr) == "TESTABLE_JOINT") &&
+      abs(row_tr$SE_P_TOTAL - se_from_p(row_tr$BETA_TOTAL, row_tr$P_TOTAL, row_tr$SE_TOTAL)) < 1e-15 &&
+      (is.na(row_tr$P_EUR) || abs(2 * pnorm(-abs(row_tr$BETA_EUR) / row_tr$SE_P_EUR) - row_tr$P_EUR) < 1e-8 * max(row_tr$P_EUR, 1e-300)))
+j_all <- tv2(modifyList(o_base, list(floor_mac = 1))); j_none <- tv2(modifyList(o_base, list(floor_mac = 1e6)))
+j_mix <- tv2(modifyList(o_base, list(floor_mac = max(r_on$mac))))        # only the background with the larger MAC passes
+check(sprintf("TESTABLE_JOINT: 1 when every dose term is testable, 0 when one is not (MAC_AFR %g, MAC_EUR %g, floor at the larger: one testable, the joint not), 0 when none; NA without the floor",
+              r_on$mac[["AFR"]], r_on$mac[["EUR"]]),
+      r_on$mac[["AFR"]] != r_on$mac[["EUR"]] && identical(j_all$joint$testable, 1L) && identical(j_none$joint$testable, 0L) &&
+      identical(j_mix$joint$testable, 0L) && sum(c(j_mix$marginal$AFR$testable, j_mix$marginal$EUR$testable)) == 1L &&
+      is.na(tv2(NULL)$joint$testable))
+
+# --- the unrelated set of the survival traits (GW-11; per analysis, seeded tie-break, auto: 1 Dec 2026; bin/unrelated_set.R)
 source(file.path(here, "..", "bin", "unrelated_set.R"))
 # A toy kinship (scaleKin = 1): a trio (parents F1, M1, child C1), a sib pair (S1, S2), an unrelated person
 # (U1), first cousins (K1, K2: 3rd degree, 0.0625) and a pair exactly at the threshold (B1, B2: 0.0884); the
@@ -298,30 +322,77 @@ rel <- function(a, b, v) { kin_u[a, b] <<- v; kin_u[b, a] <<- v }
 rel("F1", "C1", 0.25); rel("M1", "C1", 0.25); rel("S1", "S2", 0.25); rel("K1", "K2", 0.0625); rel("B1", "B2", 0.0884)
 kin_u <- as_kinship(kin_u)
 su <- select_unrelated(kin_u, 0.0884)
+sib_out <- su$removed$iid[2]
 check("unrelated set (0.0884): the child of the trio goes first (two relatives), then one of the sib pair; the parents, cousins, U1 and the pair AT 0.0884 stay",
-      identical(su$kept, c("B1", "B2", "F1", "K1", "K2", "M1", "S1", "U1")) && identical(su$removed$iid, c("C1", "S2")) && su$n_pairs == 3L)
-check("... the removed table names the relatives and kinships that removed each, and the rule: C1 by F1,M1 (0.25 each), S2 by S1 (a tie: the later ID goes)",
+      su$removed$iid[1] == "C1" && sib_out %in% c("S1", "S2") && nrow(su$removed) == 2L && su$n_pairs == 3L &&
+      identical(su$kept, sort(setdiff(ids_u, c("C1", sib_out)), method = "radix")))
+check("... the removed table names the relatives and kinships that removed each, and the rule: C1 by F1,M1 (0.25 each); the sib tie by the seeded random pick, with both draws",
       su$removed$relatives[1] == "F1,M1" && su$removed$kinship[1] == "0.2500,0.2500" && su$removed$n_relatives[1] == 2L &&
-      grepl("^the most relatives above 0.0884 still in the set \\(2\\)$", su$removed$rule[1]) &&
-      su$removed$relatives[2] == "S1" && grepl("tied at 1 relative\\(s\\) .* with S1; call rate not available: the later ID \\(byte order\\) goes", su$removed$rule[2]))
+      grepl("^the most relatives above 0.0884 still in the set \\(2\\)$", su$removed$rule[1]) && is.na(su$removed$draw[1]) &&
+      su$removed$relatives[2] == setdiff(c("S1", "S2"), sib_out) &&
+      grepl("call rate not available: the seeded random pick \\(seed 20261201\\) removes the lowest draw \\(S[12] 0\\.[0-9]{4}, S[12] 0\\.[0-9]{4}\\)", su$removed$rule[2]) &&
+      !is.na(su$removed$draw[2]))
+dr <- tie_draws(ids_u, 20261201)
+check("the seeded pick: the tied person with the lower draw leaves (one uniform draw per sample of the kinship matrix, from the seed)",
+      sib_out == c("S1", "S2")[which.min(dr[c("S1", "S2")])] && abs(su$removed$draw[2] - dr[[sib_out]]) < 1e-12)
+set.seed(99); r_before <- runif(3); set.seed(99); invisible(tie_draws(ids_u, 5)); r_after <- runif(3)
+check("tie_draws leaves the caller's random numbers alone (set.seed(99) then runif gives the same draws around it)", identical(r_before, r_after))
 cr_u <- c(S1 = 0.95, S2 = 0.99, C1 = 0.90, F1 = 1, M1 = 1)
 su_cr <- select_unrelated(kin_u, 0.0884, call_rate = cr_u)
-check("a tie with call rates: the lower call rate goes (S1, 0.95 against 0.99), whatever the ID order",
-      identical(su_cr$removed$iid, c("C1", "S1")) && "S2" %in% su_cr$kept && grepl("the lowest call rate goes \\(0.9500; the others 0.9900\\)", su_cr$removed$rule[2]))
-check("equal call rates: back to the ID order (S2 goes)",
-      identical(select_unrelated(kin_u, 0.0884, call_rate = c(S1 = 0.99, S2 = 0.99))$removed$iid, c("C1", "S2")))
+check("a tie with call rates: the lower call rate goes (S1, 0.95 against 0.99), whatever the seed",
+      identical(su_cr$removed$iid, c("C1", "S1")) && "S2" %in% su_cr$kept && grepl("the lowest call rate goes \\(0.9500; the others 0.9900\\)", su_cr$removed$rule[2]) &&
+      all(vapply(1:20, function(sd) identical(select_unrelated(kin_u, 0.0884, call_rate = cr_u, seed = sd)$removed$iid, c("C1", "S1")), NA)))
+check("equal call rates: the seeded random pick decides (not the ID), and says so",
+      grepl("equal call rate \\(0.9900\\): the seeded random pick", select_unrelated(kin_u, 0.0884, call_rate = c(S1 = 0.99, S2 = 0.99))$removed$rule[2]))
 perm <- c(7, 3, 10, 1, 5, 9, 2, 8, 4, 6)
-check("deterministic: the same set and table from another row / column order, and again on a second run",
+check("deterministic for a fixed seed: the same set and table from another row / column order, and again on a second run",
       identical(select_unrelated(kin_u[perm, perm], 0.0884), su) && identical(select_unrelated(kin_u, 0.0884), su) &&
       identical(select_unrelated(kin_u[perm, perm], 0.0884, call_rate = cr_u[c(5, 2, 4, 1, 3)]), su_cr))
+# Ten independent sib pairs: every pair is a tie, so the seed alone decides which member of each goes
+ids_p <- sprintf("P%02d%s", rep(1:10, each = 2), c("a", "b"))
+kin_p <- diag(0.5, 20); dimnames(kin_p) <- list(ids_p, ids_p)
+for (i in 1:10) { kin_p[2 * i - 1, 2 * i] <- kin_p[2 * i, 2 * i - 1] <- 0.25 }
+gone <- function(sd) select_unrelated(kin_p, 0.0884, seed = sd)$removed$iid
+g1 <- gone(1)
+check("ten sib pairs, seed 1: one of each pair goes; seed 1 again: the same ten; seeds 2..6: a different set each time",
+      length(g1) == 10L && identical(gone(1), g1) && all(vapply(2:6, function(sd) !identical(sort(gone(sd)), sort(g1)), NA)))
+second <- vapply(1:200, function(sd) sum(grepl("b$", gone(sd))), 0)
+check(sprintf("not the ID: over 200 seeds the later ID ('b') of a pair goes %.1f %% of the time (about half; the rule before 1 Dec 2026 always took it)",
+              100 * mean(second) / 10), abs(mean(second) / 10 - 0.5) < 0.05)
+ids_rn <- sub("^P", "Z_", ids_p); kin_rn <- kin_p; dimnames(kin_rn) <- list(ids_rn, ids_rn)
+check("the draws follow the samples, not their names: renaming every ID (same byte order) removes the same positions",
+      identical(match(gone(7), ids_p), match(select_unrelated(kin_rn, 0.0884, seed = 7)$removed$iid, ids_rn)))
 su3 <- select_unrelated(kin_u, 0.0442)
-check("threshold 0.0442 (3rd degree or closer): the cousins lose one too (K2), and so does the 0.0884 pair (B2); U1 stays",
-      identical(su3$removed$iid, c("C1", "S2", "K2", "B2")) && identical(su3$kept, c("B1", "F1", "K1", "M1", "S1", "U1")))
-check("candidates: a sample left out beforehand (step 0's duplicates, here S1) is not chosen from, and frees its relative (S2 stays)",
+check("threshold 0.0442 (3rd degree or closer): the cousins lose one too, and so does the 0.0884 pair; U1 stays",
+      su3$removed$iid[1] == "C1" && nrow(su3$removed) == 4L &&
+      sum(su3$removed$iid %in% c("K1", "K2")) == 1 && sum(su3$removed$iid %in% c("B1", "B2")) == 1 && sum(su3$removed$iid %in% c("S1", "S2")) == 1 &&
+      "U1" %in% su3$kept && length(su3$kept) == 6L)
+check("candidates (RL-1): a sample not in the analysis (here S1) is not chosen from, and costs its relative nothing (S2 stays)",
       identical(select_unrelated(kin_u, 0.0884, candidates = setdiff(ids_u, "S1"))$removed$iid, "C1"))
-check("the rule never sees a phenotype: select_unrelated takes the kinship, the call rates and the candidates only",
-      identical(names(formals(select_unrelated)), c("kin", "thresh", "call_rate", "candidates")))
-ok_k <- check_unrelated(kin_u, su$kept, 0.0884); bad_k <- check_unrelated(kin_u, c(su$kept, "S2"), 0.0884); off_k <- check_unrelated(kin_u, c(su$kept, "ZZ9"), 0.0884)
+check("the rule never sees a phenotype: select_unrelated takes the kinship, the call rates, the candidates and the seed only",
+      identical(names(formals(select_unrelated)), c("kin", "thresh", "call_rate", "candidates", "seed")))
+check("the auto switch: 5 of 100 removed (5 %, at most SURVIVAL_REMOVED_WARN_SHARE 0.05) -> unrelated; 6 of 100 -> frailty; 3 of 60 (5 % again) -> unrelated",
+      relatedness_primary(5, 100, 0.05, "auto") == "unrelated" && relatedness_primary(6, 100, 0.05, "auto") == "frailty" &&
+      relatedness_primary(3, 60, 0.05, "auto") == "unrelated" && relatedness_primary(4, 60, 0.05, "auto") == "frailty")
+check("... unrelated (explicit) stays unrelated whatever the share; an analysis with no candidate is unrelated (nothing is fitted)",
+      relatedness_primary(60, 100, 0.05, "unrelated") == "unrelated" && relatedness_primary(0, 0, 0.05, "auto") == "unrelated")
+check("... the reason says the share and the rule: '6 of 100 candidates (6.00 %) would leave ..., more than SURVIVAL_REMOVED_WARN_SHARE 0.05 (5.00 %)'",
+      grepl("^SURVIVAL_RELATEDNESS=auto: 6 of 100 candidates \\(6.00 %\\) would leave the unrelated set at kinship > 0.0884, more than SURVIVAL_REMOVED_WARN_SHARE 0.05 \\(5.00 %\\): the primary model is the Cox frailty model",
+            relatedness_reason("auto", "frailty", 6, 100, 0.05, 0.0884)) &&
+      grepl("5 of 100 candidates \\(5.00 %\\) leave the unrelated set at kinship > 0.0884, at most SURVIVAL_REMOVED_WARN_SHARE 0.05", relatedness_reason("auto", "unrelated", 5, 100, 0.05, 0.0884)))
+dec_f <- tempfile(fileext = ".tsv")
+writeLines(c("## seed=20261201", "## sample_subset=none", "## het_exclude=outliers", "## threshold=0.0884",
+             "analysis\tn_candidates\tn_removed\tn_kept\tshare_removed\tprimary\tkept_file\treason",
+             "EUR\t100\t2\t98\t0.02\tunrelated\tunrelated.EUR.kept.txt\tSURVIVAL_RELATEDNESS=auto: 2 of 100",
+             "AFR\t50\t5\t45\t0.1\tfrailty\tunrelated.AFR.kept.txt\tSURVIVAL_RELATEDNESS=auto: 5 of 50"), dec_f)
+de <- read_relatedness_decision(dec_f, "EUR"); da <- read_relatedness_decision(dec_f, "AFR")
+check("read_relatedness_decision: the analysis's row (EUR unrelated, AFR frailty, share, kept list next to the table) and the table's '##' values",
+      de$primary == "unrelated" && da$primary == "frailty" && da$share == 0.1 && de$kept_file == file.path(dirname(dec_f), "unrelated.EUR.kept.txt") &&
+      de$meta[["seed"]] == "20261201" && inherits(try(read_relatedness_decision(dec_f, "AMR"), silent = TRUE), "try-error"))
+check("decision_matches: the same subset, heterozygosity rule and threshold -> NULL; another subset or rule -> what differs",
+      is.null(decision_matches(de, NULL, "outliers", 0.0884)) && grepl("SAMPLE_SUBSET none there, mrd=1 here", decision_matches(de, "mrd=1", "outliers")) &&
+      grepl("heterozygosity outliers 'outliers' there, 'none' here", decision_matches(de, NULL, "none")))
+ok_k <- check_unrelated(kin_u, su$kept, 0.0884); bad_k <- check_unrelated(kin_u, c(su$kept, setdiff(c("S1", "S2"), su$kept)), 0.0884); off_k <- check_unrelated(kin_u, c(su$kept, "ZZ9"), 0.0884)
 check("check_unrelated: PASS on the kept set; FAIL naming the pair when a related sample is added back (S1-S2, 0.25); FAIL on a sample not in the kinship",
       ok_k$ok && !bad_k$ok && grepl("S1-S2 \\(0.2500\\)", bad_k$message) && !off_k$ok && grepl("not in the kinship matrix, e.g. ZZ9", off_k$message))
 check("pairs_by_degree: three 1st-degree pairs (0.25), one at 0.0884 (2nd), the cousins (3rd)",
@@ -333,6 +404,9 @@ check("as_kinship refuses the GRM's scale (diagonal ~1), an asymmetric matrix an
       inherits(try(as_kinship({ x <- kin_u; x["S1", "S2"] <- x["S2", "S1"] <- NA; x }), silent = TRUE), "try-error"))
 check("kin_degree_label: 0.0884 = 2nd degree or closer, 0.0442 = 3rd degree or closer",
       kin_degree_label(0.0884) == "2nd degree or closer" && kin_degree_label(0.0442) == "3rd degree or closer")
+check("read_kept: '#' lines skipped; an empty list is refused unless the analysis had no candidate",
+      { f <- tempfile(); writeLines(c("# header", "A", "B"), f); identical(read_kept(f), c("A", "B")) } &&
+      { f2 <- tempfile(); writeLines("# no candidate", f2); inherits(try(read_kept(f2), silent = TRUE), "try-error") && identical(read_kept(f2, allow_empty = TRUE), character(0)) })
 
 # --- the study term of the survival models (decided 1 Dec 2026; bin/study_term.R) -----------------------------
 source(file.path(here, "..", "bin", "qc_assert.R"))     # expand_factor_covariates (the covariate form's indicators)

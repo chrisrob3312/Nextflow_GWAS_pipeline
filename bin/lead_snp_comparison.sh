@@ -20,7 +20,12 @@
 # P_TOTAL < 0.05 (strictly: P = 0.05 does not hold). A lead SNP missing from the comparison
 # model, or untested there (NA), never holds; its note says which, and the count and a warning
 # name it.
-# Columns are found by name, never by position: ID, BETA_TOTAL, SE_TOTAL, P_TOTAL (CHR, POS when
+# The validity floor (decision SP-3, 1 Dec 2026): variants are tested from MAC_MIN, but for a survival or binary
+# trait ('## model=') a lead SNP whose primary test is untestable (TESTABLE_TOTAL 0: below VALID_MAC_MIN or
+# VALID_EVENTS_MIN) is left out of the table, counted (## n_excluded_untestable=) and named in the log; one testable in
+# the primary but not in the comparison model is listed with note untestable_in_comparison and never holds. A
+# quantitative trait is not filtered; a table without TESTABLE_TOTAL is not either, and the '##' lines say so.
+# Columns are found by name, never by position: ID, BETA_TOTAL, SE_TOTAL, P_TOTAL (CHR, POS, TESTABLE_TOTAL when
 # present), the total-dose 1-df test, one effect per ALT allele (docs/SUMSTATS_SCHEMA.md). The
 # two models are joined on ID (chr:pos:ref:alt), so a row names the same effect allele in both.
 # Writes FILE: '##' lines (the two rules, both inputs with their n, covariates, factor
@@ -30,7 +35,7 @@
 #   same_direction holds note
 # one row per lead SNP, smallest p_primary first. same_direction: yes / no / NA; holds: yes / no;
 # note: holds, p_not_below_0.05, opposite_direction, no_direction (a BETA_TOTAL is 0, or NA in
-# the primary), untested_in_comparison, missing_from_comparison.
+# the primary), untested_in_comparison, untestable_in_comparison, missing_from_comparison.
 # No lead SNP: the '##' lines with a '## note=' saying so, and the column header; exit 0.
 # Exit 1: an input missing or unreadable, a column missing, an ID twice in one input, or the two
 # inputs naming different traits ('## trait='); exit 2: usage.
@@ -72,8 +77,12 @@ awk -v lead="$P" -v all="$ALL" -v hold="$HOLD_P" -v fp="$PRIMARY" -v fc="$COMPAR
     # (factor_covariates, variant_include), "not stated" for relatedness (written above survival tables since
     # 1 Dec 2026), "unknown" for what it always writes (n, covariates, trait)
     function m(w, k) { return ((w, k) in meta) ? meta[w, k] : ((k == "factor_covariates" || k == "variant_include") ? "none" : \
-                       ((k == "relatedness" || k == "study_term" || k == "study_groups") ? "not stated (a binary or quantitative table, or one written before 1 Dec 2026)" : "unknown")) }
+                       ((k == "relatedness" || k == "study_term" || k == "study_groups") ? "not stated (a binary or quantitative table, or one written before 1 Dec 2026)" : \
+                       ((k == "heterozygosity") ? "not stated (a table written before 1 Dec 2026)" : "unknown"))) }
+    function word1(x,   w) { split(x, w, " "); return w[1] }
     function fail(msg) { print "ERROR: " msg > "/dev/stderr"; err = 1; exit }
+    # the validity floor applies to a survival or binary trait (the primary model'"'"'s ## model= line)
+    function floor_on() { return (("p", "model") in meta) && (meta["p", "model"] == "survival" || meta["p", "model"] == "binary") }
     # the names in list a (comma-separated) that list b lacks; "unknown" when either is not known
     function only_in(a, b,    xa, xb, inb, na_, nb_, i, out) {
         if (a == "none" && b == "none") return "none"
@@ -103,6 +112,7 @@ awk -v lead="$P" -v all="$ALL" -v hold="$HOLD_P" -v fp="$PRIMARY" -v fc="$COMPAR
         id = $(col["c", "ID"])
         if (id in cb) fail("ID " id " appears twice in " fc)
         cb[id] = $(col["c", "BETA_TOTAL"]); cs[id] = $(col["c", "SE_TOTAL"]); cp[id] = $(col["c", "P_TOTAL"])
+        if (("c", "TESTABLE_TOTAL") in col) ct[id] = $(col["c", "TESTABLE_TOTAL"])
         n_comp++; next
     }
     which == "p" {
@@ -120,6 +130,8 @@ awk -v lead="$P" -v all="$ALL" -v hold="$HOLD_P" -v fp="$PRIMARY" -v fc="$COMPAR
         }
         n_prim++
         if (all + 0 != 1 && !(pp + 0 < lead + 0)) next
+        # the validity floor (SP-3): an untestable primary test is no lead SNP of a survival or binary trait
+        if (floor_on() && (("p", "TESTABLE_TOTAL") in col) && $(col["p", "TESTABLE_TOTAL"]) == "0") { n_xu++; xu = xu " " id; next }
         n_lead++
         pb = $(col["p", "BETA_TOTAL"]); ps = $(col["p", "SE_TOTAL"])
         if (!(id in cb)) {
@@ -128,6 +140,7 @@ awk -v lead="$P" -v all="$ALL" -v hold="$HOLD_P" -v fp="$PRIMARY" -v fc="$COMPAR
         } else {
             bc = cb[id]; sc = cs[id]; pc = cp[id]
             if (!isnum(bc) || !isnum(pc))                        { sd = "NA";  h = "no";  note = "untested_in_comparison"; n_unt++ }
+            else if (floor_on() && (id in ct) && ct[id] == "0")  { sd = "NA";  h = "no";  note = "untestable_in_comparison"; n_utc++ }
             else if (!isnum(pb) || sgn(pb) == 0 || sgn(bc) == 0) { sd = "NA";  h = "no";  note = "no_direction"; n_no++ }
             else if (sgn(pb) != sgn(bc))                         { sd = "no";  h = "no";  note = "opposite_direction"; n_no++ }
             else if (!(pc + 0 < hold + 0))                       { sd = "yes"; h = "no";  note = "p_not_below_" hold; n_no++ }
@@ -140,11 +153,11 @@ awk -v lead="$P" -v all="$ALL" -v hold="$HOLD_P" -v fp="$PRIMARY" -v fc="$COMPAR
         printf "" > rows
         out = "## table=lead-SNP comparison: each lead SNP of the primary model beside its estimate in the comparison model\n"
         out = out (all + 0 == 1 ? "## lead_rule=every variant of the primary model (its VARIANT_INCLUDE list: the MR-MEGA leads), whatever its P (--all)\n" : "## lead_rule=P_TOTAL < " lead " in the primary model (LEAD_SNP_P)\n")
-        out = out "## holds_rule=same direction (BETA_TOTAL of the same sign, neither 0) AND P_TOTAL < " hold " in the comparison model (P = " hold " does not hold); a lead SNP missing from, or untested in, the comparison model does not hold\n"
+        out = out "## holds_rule=same direction (BETA_TOTAL of the same sign, neither 0) AND P_TOTAL < " hold " in the comparison model (P = " hold " does not hold); a lead SNP missing from, untested in, or (survival / binary) untestable in the comparison model does not hold\n"
         out = out "## effect=BETA_TOTAL / SE_TOTAL / P_TOTAL: the total-dose 1-df test, per ALT allele; the models joined on ID (chr:pos:ref:alt), so the effect allele is the same in both\n"
         out = out "## trait=" ((("p", "trait") in meta) ? meta["p", "trait"] : m("c", "trait")) "\n"
         out = out "## primary=" fp "\n## comparison=" fc "\n"
-        nk = split("n covariates factor_covariates variant_include relatedness study_term study_groups", keys, " ")
+        nk = split("n covariates factor_covariates variant_include heterozygosity relatedness study_term study_groups", keys, " ")
         for (w = 1; w <= 2; w++) { wh = (w == 1) ? "p" : "c"; lab = (w == 1) ? "primary" : "comparison"
             for (k = 1; k <= nk; k++) out = out "## " lab "_" keys[k] "=" m(wh, keys[k]) "\n" }
         cvp = m("p", "covariates"); cvc = m("c", "covariates")
@@ -154,6 +167,9 @@ awk -v lead="$P" -v all="$ALL" -v hold="$HOLD_P" -v fp="$PRIMARY" -v fc="$COMPAR
         out = out "## n_lead=" n_lead + 0 "\n## n_holds=" n_hold + 0 "\n## n_does_not_hold=" n_no + 0 "\n"
         if (all + 0 == 1) out = out "## n_untested_in_primary=" n_untp + 0 "\n"
         out = out "## n_missing_from_comparison=" n_miss + 0 "\n## n_untested_in_comparison=" n_unt + 0 "\n"
+        out = out "## validity_floor=" (floor_on() ? ((("p", "TESTABLE_TOTAL") in col) ? "applied (" meta["p", "model"] " trait, decision SP-3): a lead SNP whose primary TESTABLE_TOTAL is 0 is left out; one untestable in the comparison model does not hold" : \
+                  "not applied: the primary table has no TESTABLE_TOTAL (written before 30 Nov 2026)") : "not applied (model " m("p", "model") ": the floor concerns survival and binary traits)") "\n"
+        out = out "## n_excluded_untestable=" n_xu + 0 "\n## n_untestable_in_comparison=" n_utc + 0 "\n"
         rule_has  = (all + 0 == 1) ? "in the primary model (--all)" : "has P_TOTAL < " lead " in the primary model"
         rule_with = (all + 0 == 1) ? "in the primary model (--all)" : "with P_TOTAL < " lead " in the primary model"
         if (n_lead + 0 == 0)
@@ -162,13 +178,16 @@ awk -v lead="$P" -v all="$ALL" -v hold="$HOLD_P" -v fp="$PRIMARY" -v fc="$COMPAR
         if (n_lead + 0 == 0) {
             printf "Lead-SNP comparison: no variant %s, %s (%d with a P_TOTAL); header and note only\n", rule_has, fp, n_prim > summ
         } else {
-            printf "Lead-SNP comparison: %d lead SNP(s) %s, %s; in %s: %d hold (same direction, P_TOTAL < %s), %d do not, %d untested, %d missing%s\n", \
-                n_lead, rule_with, fp, fc, n_hold, hold, n_no, n_unt, n_miss, (all + 0 == 1 ? "; " n_untp + 0 " untested in the primary" : "") > summ
+            printf "Lead-SNP comparison: %d lead SNP(s) %s, %s; in %s: %d hold (same direction, P_TOTAL < %s), %d do not, %d untested, %d untestable, %d missing%s%s\n", \
+                n_lead, rule_with, fp, fc, n_hold, hold, n_no, n_unt, n_utc, n_miss, (all + 0 == 1 ? "; " n_untp + 0 " untested in the primary" : ""), \
+                (n_xu + 0 > 0 ? "; " n_xu " left out as untestable in the primary (the validity floor)" : "") > summ
         }
         if (n_miss + 0 > 0) printf "WARNING: %d lead SNP(s) not in the comparison model, counted as not holding:%s\n", n_miss, missing > "/dev/stderr"
+        if (n_xu + 0 > 0) printf "Validity floor: %d lead SNP(s) left out, their primary test untestable (TESTABLE_TOTAL 0):%s\n", n_xu, xu > "/dev/stderr"
         # two survival fits that handled relatives differently (decision GW-11: the unrelated set vs the frailty
-        # on everyone) differ in more than the study covariate: said, not refused
-        if ((("p", "relatedness") in meta) && (("c", "relatedness") in meta) && meta["p", "relatedness"] != meta["c", "relatedness"])
+        # on everyone) differ in more than the study covariate: said, not refused. The model is the first word of the line
+        # (unrelated, frailty, none); the share that follows it may differ without the model differing
+        if ((("p", "relatedness") in meta) && (("c", "relatedness") in meta) && word1(meta["p", "relatedness"]) != word1(meta["c", "relatedness"]))
             printf "WARNING: the two models handle relatives differently (primary: %s; comparison: %s): the comparison mixes that with the covariates\n", meta["p", "relatedness"], meta["c", "relatedness"] > "/dev/stderr"
     }' which=c "${TMP}/comparison.tsv" which=p "${TMP}/primary.tsv"
 

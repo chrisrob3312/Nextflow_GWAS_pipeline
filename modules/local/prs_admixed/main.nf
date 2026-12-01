@@ -134,6 +134,7 @@ process PRS_VALIDATE_STRATIFIED {
     input:
     tuple val(meta), path(score_files, stageAs: 'scores/*'), path(phenotype)
     val ancestry_col
+    path relatedness, stageAs: 'relatedness/*'   // survival traits: the POOLED decision table, kept list, kinship; or []
 
     output:
     tuple val(meta), path("${prefix}.validation.tsv"), emit: validation
@@ -146,6 +147,12 @@ process PRS_VALIDATE_STRATIFIED {
     prefix = task.ext.prefix ?: "${meta.trait}"
     def model = meta.survival ? 'survival' : (meta.binary ? 'binary' : 'quantitative')
     def surv = meta.survival ? "--time_col ${meta.time_col} --event_col ${meta.event_col}" : ''
+    // The survival GWAS's children (RL-3, RL-4): the POOLED analysis's decision from UNRELATED_SET (relatedness/)
+    def rel = relatedness instanceof List ? relatedness : (relatedness ? [relatedness] : [])
+    def rel_counts = rel.find { it.name.endsWith('.counts.tsv') }
+    def surv_rel = params.survival_relatedness ?: 'auto'
+    def rel_arg = !meta.survival ? '' : (surv_rel == 'frailty' ? '--survival_relatedness frailty' :
+        (rel_counts ? "--survival_relatedness ${surv_rel} --relatedness_decision relatedness/${rel_counts.name} --relatedness_analysis POOLED" : ''))
     """
     # the script looks for *.sscore in the working directory
     for f in scores/*.sscore scores/*.scores.tsv; do [ -e "\$f" ] && ln -sf "\$f" ./; done
@@ -156,6 +163,7 @@ process PRS_VALIDATE_STRATIFIED {
         --trait ${meta.trait} \\
         --trait_type ${model} \\
         ${surv} \\
+        ${rel_arg} \\
         --ancestry_col ${ancestry_col} \\
         --validate --stratify_validation \\
         --output_prefix ${prefix} \\

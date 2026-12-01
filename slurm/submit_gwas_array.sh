@@ -17,13 +17,17 @@
 #                              1 < 0.01%, 2 0.01-0.099%, 3 0.1-0.99%, 4 >= 1%, as a linear trend)
 #   efs       -> survival     (time-to-event; SURVIVAL_RELATEDNESS, below)
 #   os        -> survival
-# Relatives (decision GW-11, 30 Nov 2026): a binary or quantitative trait keeps the GRM in its GENESIS
-# null. A survival trait with SURVIVAL_RELATEDNESS=unrelated (the primary analysis, the default) gets no
-# GRM: a Cox model (coxph) on the cohort-wide unrelated set that step 1a wrote
-# (<results>/relatedness/unrelated.kept.txt, slurm/submit_unrelated_set.sh), which the adapter re-checks
-# against the PC-Relate kinship; its QC gate also requires that step's verdict (unrelated_set). With
-# SURVIVAL_RELATEDNESS=frailty (the sensitivity analysis, ARM=survival_frailty) it gets the GRM and a
-# coxme frailty on every sample, and stops if coxme is not installed.
+# Relatives (decisions GW-11, 30 Nov 2026; RL-1 and the auto switch, 1 Dec 2026): a binary or quantitative trait
+# keeps the GRM in its GENESIS null. A survival trait reads, when it runs, step 1a's decision for its analysis
+# (this stratum; <results>/relatedness/unrelated.counts.tsv, slurm/submit_unrelated_set.sh): with
+# SURVIVAL_RELATEDNESS=auto (this study) the task gets BOTH inputs, the analysis's unrelated set
+# (unrelated.<stratum>.kept.txt, re-checked against the PC-Relate kinship) and the GRM, and the adapter fits Cox
+# (coxph) on the set when at most SURVIVAL_REMOVED_WARN_SHARE of the analysis's candidates left it, else coxme on
+# the GRM, everyone; with unrelated, Cox on the set; its QC gate also requires step 1a's verdict (unrelated_set).
+# With SURVIVAL_RELATEDNESS=frailty (ARM=survival_frailty) it gets the GRM and a coxme frailty on every sample.
+# Either coxme route stops if coxme is not installed.
+# Heterozygosity outliers (QC-3, 1 Dec 2026): HET_OUTLIERS=exclude leaves the bundle's |z| > 4 outliers
+# (qc/heterozygosity_flags.tsv) out of every trait, the review group stays; keep (ARM=het_keep_all) keeps everyone.
 #
 # Usage (normally submitted by slurm/submit_full_pipeline.sh; by hand, from the repo root,
 # with the site arguments of docs/HPC_SITE.md "Submitting one script by hand"):
@@ -133,16 +137,21 @@ if [[ -z "${PHENO:-}" ]]; then
         exit 1
     fi
 fi
-# Relatives in a survival trait (decision GW-11; SURVIVAL_RELATEDNESS): unrelated (the primary analysis)
-# fits no GRM, so KINSHIP is not read; the unrelated set comes from step 1a. Every other task: the GRM.
+# Relatives in a survival trait (SURVIVAL_RELATEDNESS): unrelated fits no GRM, so KINSHIP is not read; auto passes
+# the GRM too (the adapter uses it when step 1a's decision for this analysis is the frailty model); the unrelated
+# set and the decision come from step 1a. Every other task: the GRM.
 SURV_REL=""
 if [[ "${MODEL}" == survival ]]; then SURV_REL="${SURVIVAL_RELATEDNESS:-$(rr_default SURVIVAL_RELATEDNESS)}"; fi
-if [[ "${SURV_REL}" == unrelated ]]; then
-    UNREL_KEEP="${GWAS_RESULTS}/relatedness/unrelated.kept.txt"      # step 1a (slurm/submit_unrelated_set.sh)
+if [[ "${SURV_REL}" == unrelated || "${SURV_REL}" == auto ]]; then
+    REL_DIR="${GWAS_RESULTS}/relatedness"                            # step 1a (slurm/submit_unrelated_set.sh)
+    REL_DECISION="${REL_DIR}/unrelated.counts.tsv"                    # each analysis's set, share and primary model
+    UNREL_KEEP="${REL_DIR}/unrelated.${STRATUM}.kept.txt"             # this analysis's unrelated set
     UNREL_KIN="${PCAIR_DIR}/cohort.pcrelate.kinship.rds"            # the kinship it was chosen on (scaleKin = 1)
     UNREL_THRESH="${SURVIVAL_KIN_THRESH:-$(rr_default SURVIVAL_KIN_THRESH)}"
+fi
+if [[ "${SURV_REL}" == unrelated ]]; then
     echo "Phenotype: ${PHENO}"
-    echo "Relatives: SURVIVAL_RELATEDNESS=unrelated (the primary analysis): no GRM; Cox on the unrelated set ${UNREL_KEEP} (kinship > ${UNREL_THRESH})"
+    echo "Relatives: SURVIVAL_RELATEDNESS=unrelated: no GRM; Cox on this analysis's unrelated set ${UNREL_KEEP} (kinship > ${UNREL_THRESH})"
 else
     if [[ -z "${KINSHIP:-}" ]]; then
         KINSHIP="${PCAIR_DIR}/cohort.pcrelate.grm.rds"
@@ -157,7 +166,15 @@ else
         else echo "ERROR: KINSHIP=${KINSHIP} is missing or unreadable (the GRM, e.g. ${PCAIR_DIR}/cohort.pcrelate.grm.rds)" >&2; exit 1; fi
     fi
     echo "Phenotype: ${PHENO}"; echo "GRM: ${KINSHIP}"
-    if [[ "${SURV_REL}" == frailty ]]; then echo "Relatives: SURVIVAL_RELATEDNESS=frailty (the sensitivity analysis): coxme frailty on the GRM, every sample"; fi
+    if [[ "${SURV_REL}" == frailty ]]; then echo "Relatives: SURVIVAL_RELATEDNESS=frailty: coxme frailty on the GRM, every sample"; fi
+    if [[ "${SURV_REL}" == auto ]]; then
+        echo "Relatives: SURVIVAL_RELATEDNESS=auto: decided when the adapter runs, from step 1a's ${REL_DECISION} (analysis ${STRATUM}):" \
+             "Cox on ${UNREL_KEEP} when at most SURVIVAL_REMOVED_WARN_SHARE=${SURVIVAL_REMOVED_WARN_SHARE:-$(rr_default SURVIVAL_REMOVED_WARN_SHARE)} of its candidates left it, else coxme on the GRM above, everyone"
+        if [[ "${DRY_RUN}" != 1 && -s "${REL_DECISION}" ]]; then
+            awk -F'\t' -v a="${STRATUM}" '/^##/ {next} !h {h = 1; for (i = 1; i <= NF; i++) c[$i] = i; next}
+                $c["analysis"] == a {print "Relatives: step 1a decided for " a ": " $c["primary"] " (" $c["reason"] ")"}' "${REL_DECISION}"
+        fi
+    fi
 fi
 TRACTOR_PREFIX="${DATA_DIR}/tractor/${STRATUM}/chr${CHR}"
 ANC_FILE="${DATA_DIR}/tractor/${STRATUM}/ancestries.txt"
@@ -251,11 +268,25 @@ ANC_INDEX_MAP="${ANC_INDEX_MAP:-${HANDOFF_DIR}/local_ancestry/flare_index_map.ts
 [[ -f "${ANC_INDEX_MAP}" ]] && CMD+=(--ancestry_index_map "${ANC_INDEX_MAP}")
 CMD+=(--ancestries "${STRATUM_ANCESTRIES}"
     --ref_ancestry "${REF_ANCESTRY}")
-if [[ "${SURV_REL}" == unrelated ]]; then
-    CMD+=(--survival_relatedness unrelated --unrelated_keep "${UNREL_KEEP}" --unrelated_kinship "${UNREL_KIN}" --unrelated_kin_thresh "${UNREL_THRESH}")
+if [[ "${SURV_REL}" == unrelated || "${SURV_REL}" == auto ]]; then
+    CMD+=(--survival_relatedness "${SURV_REL}" --relatedness_decision "${REL_DECISION}" --unrelated_keep "${UNREL_KEEP}"
+          --unrelated_kinship "${UNREL_KIN}" --unrelated_kin_thresh "${UNREL_THRESH}")
+    [[ "${SURV_REL}" == auto ]] && CMD+=(--kinship "${KINSHIP}")      # both inputs: the decision is read when the task runs
 else
     CMD+=(--kinship "${KINSHIP}")
     if [[ "${SURV_REL}" == frailty ]]; then CMD+=(--survival_relatedness frailty); fi
+fi
+# Heterozygosity outliers (QC-3): every trait. exclude: the bundle's |z| > 4 outliers leave the analysis; keep: they
+# stay, and the tables count them
+HET_OUTLIERS="${HET_OUTLIERS:-$(rr_default HET_OUTLIERS)}"
+HET_FLAGS="${HANDOFF_DIR}/qc/heterozygosity_flags.tsv"
+HET_IN=""
+if [[ "${HET_OUTLIERS}" == exclude ]]; then
+    CMD+=(--het_flags "${HET_FLAGS}" --het_exclude outliers); HET_IN="${HET_FLAGS}"
+elif [[ -s "${HET_FLAGS}" ]]; then
+    CMD+=(--het_flags "${HET_FLAGS}" --het_exclude none); HET_IN="${HET_FLAGS}"
+else
+    CMD+=(--het_exclude none)
 fi
 CMD+=(--covariates "${COVARIATES}"
     --stratum "${STRATUM}"
@@ -275,10 +306,10 @@ CMD+=(--covariates "${COVARIATES}"
     --threads "${SLURM_CPUS_PER_TASK:-1}"
     --verbose)
 
-# QC gate (CP-11): the structure step's verdicts must be there and must not have failed; an unrelated
-# survival task also needs step 1a's (unrelated_set: its kept list holds no pair above the threshold)
+# QC gate (CP-11): the structure step's verdicts must be there and must not have failed; a survival task with
+# SURVIVAL_RELATEDNESS auto or unrelated also needs step 1a's (unrelated_set: its kept lists hold no related pair)
 GATE="${QC_REQUIRE_STRUCTURE}"
-if [[ "${SURV_REL}" == unrelated ]]; then GATE="${GATE},${QC_REQUIRE_UNRELATED}"; fi
+if [[ "${SURV_REL}" == unrelated || "${SURV_REL}" == auto ]]; then GATE="${GATE},${QC_REQUIRE_UNRELATED}"; fi
 if [[ "${DRY_RUN}" == 1 ]]; then
     echo "[DRY-RUN] QC gate: bin/qc_gate.sh --require ${GATE} --dir ${GWAS_QC_DIR}"
     echo "[DRY-RUN] $(print_cmd "${CMD[@]}")"
@@ -288,11 +319,16 @@ qc_gate_or_exit "${GATE}" "GWAS ${TRAIT} / ${STRATUM} chr${CHR}"
 # Run record: the command line and inputs (phenotype, GRM or the unrelated set and its kinship, ancestry
 # list, strata, index map, this chromosome's Tractor files), and the adapter's counts file (read when the
 # task ends)
-if [[ "${SURV_REL}" == unrelated ]]; then REL_INPUTS=("${UNREL_KEEP}" "${UNREL_KIN}"); else REL_INPUTS=("${KINSHIP}"); fi
+case "${SURV_REL}" in
+    unrelated) REL_INPUTS=("${REL_DECISION}" "${UNREL_KEEP}" "${UNREL_KIN}") ;;
+    auto)      REL_INPUTS=("${REL_DECISION}" "${UNREL_KEEP}" "${UNREL_KIN}" "${KINSHIP}") ;;
+    *)         REL_INPUTS=("${KINSHIP}") ;;
+esac
 INPUTS=("${PHENO}" "${REL_INPUTS[@]}" "${ANC_FILE}" "${STRATA_FILE}" "${TRACTOR_PREFIX}".*)
 [[ -n "${SAMPLE_INCLUDE}" ]] && INPUTS+=("${SAMPLE_INCLUDE}")
 [[ -n "${VARIANT_INCLUDE}" ]] && INPUTS+=("${VARIANT_INCLUDE}")
 [[ -n "${STUDY_PERIODS_IN}" ]] && INPUTS+=("${STUDY_PERIODS_IN}")
+[[ -n "${HET_IN}" ]] && INPUTS+=("${HET_IN}")
 [[ -f "${ANC_INDEX_MAP}" ]] && INPUTS+=("${ANC_INDEX_MAP}")
 rr_args "$(print_cmd "${CMD[@]}")" "${INPUTS[@]}"
 rr_sidecar "${RESULTS_DIR}/chr${CHR}.run_counts.tsv"
