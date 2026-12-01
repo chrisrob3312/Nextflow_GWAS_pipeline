@@ -256,10 +256,18 @@ itself; the combine step keeps them once (and stops if two chromosomes disagree)
 `meta_analyze_strata.R` writes one `## covariates=` line when the strata agree, one
 `## covariates_<stratum>=` line each when they do not (`bin/sumstats_io.R`).
 
-The QQ and Manhattan plots and the hit filter (`bin/create_qq_plot.R`, `bin/create_manhattan_plot.R`,
-`bin/filter_gwas_results.py`) take `--p-col` (e.g. `--p-col P_EUR`); without it they use `P_JOINT`,
-then `P` / `PVALUE` / `P_VALUE`. The lambda GC shown is always that of the plotted column, written to
-`<prefix>.lambda.txt` by the QQ script; a `--lambda-gc` file is printed for comparison, never used.
+The QQ, Manhattan and regional plots (`bin/create_qq_plot.R`, `bin/create_manhattan_plot.R`,
+`bin/create_regional_plots.R`) and the Nextflow LAMBDA_GC and MIAMI_PLOT steps read any layout
+(Tractor-GENESIS, the pooled file, REGENIE, SAIGE, GENESIS, PLINK2, BOLT) through one reader,
+`bin/sumstats_utils.R` (`read_sumstats_std()`), which also chooses the P column; the hit filter
+(`bin/filter_gwas_results.py`) applies the same rule in Python. They take `--p-col` (e.g. `--p-col P_EUR`; the plots
+also accept `--p-column`); without it they use `P_JOINT`, then `P` / `PVAL` / `P_VALUE` / `PVALUE` /
+`p.value` / `Score.pval` / `P_META` / `P_BOLT_LMM`, then a -log10 column (`LOG10P`). The lambda GC shown is
+always that of the plotted column, and the title names both; the QQ script writes it to
+`<prefix>.lambda.txt` and `<prefix>.lambda.tsv` (with the column), LAMBDA_GC to its lambda file (with
+`p_col`); a `--lambda-gc` file is printed for comparison, never used. `--per-ancestry` adds a Manhattan
+panel, a QQ series or a regional row per ancestry-specific `P_<anc>` of a Tractor-GENESIS or pooled table
+(not with `--p-col`).
 The filter also writes a locus table (`--loci`, default `<prefix>.loci.tsv`): **distance-based, not
 LD-based**. Per stratum, the suggestive variant with the lowest P is an index variant and every
 unassigned suggestive variant within `--window-kb` (default 500) of it on its chromosome joins its

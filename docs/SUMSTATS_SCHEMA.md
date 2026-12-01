@@ -55,9 +55,10 @@ covariance (named apart from the adapter's covariance-aware `Q_HET` / `P_HET` / 
 (or a background) in fewer than two strata is not pooled: its estimates are `NA`. `##` lines:
 `strata`, `strata_skipped`, `backgrounds`, `method`, `sorted_on`, `P_JOINT`, `covariates`, and for a survival
 trait `relatedness` (one line when the strata agree, `relatedness_<stratum>` otherwise). A reader
-that picks a P column by default (the QQ / Manhattan plots, `bin/filter_gwas_results.py`, the
-local-ancestry PRS fallback, GxG hit selection, the Nextflow region, MAGMA and lambda steps) reads the
-`## P_JOINT=` line: on this file it takes `P_TOTAL` and refuses an explicit `P_JOINT` (30 Nov 2026).
+that picks a P column by default (the QQ / Manhattan / regional plots and the Nextflow lambda and Miami
+steps, all through `bin/sumstats_utils.R`; `bin/filter_gwas_results.py`, the local-ancestry PRS fallback,
+GxG hit selection, the Nextflow region and MAGMA steps) reads the `## P_JOINT=` line: on this file it takes
+`P_TOTAL` and refuses an explicit `P_JOINT` (30 Nov 2026).
 
 ## The MR-MEGA input (`bin/sumstats_to_mrmega.py`)
 
@@ -131,4 +132,5 @@ A table may start with lines `## key=value` (no tab in them) before its column h
 | `backgrounds` | `meta_analyze_strata.R` (pooled file) | the ancestry backgrounds pooled (from the `BETA_<anc>` columns) |
 
 `data.table::fread` skips these lines by itself; `bin/sumstats_io.R` reads them
-(`sumstats_meta()`) and writes them (`fwrite_sumstats()`); `bin/filter_gwas_results.py` skips them.
+(`sumstats_meta()`) and writes them (`fwrite_sumstats()`); `bin/sumstats_utils.R` (the plots' reader) and
+`bin/filter_gwas_results.py` skip them by count and read the `## P_JOINT=` line.

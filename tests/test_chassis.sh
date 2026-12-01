@@ -719,7 +719,8 @@ if command -v Rscript >/dev/null 2>&1 && Rscript -e 'quit(status = !requireNames
     out="$(Rscript -e 'for (f in commandArgs(TRUE)) invisible(parse(f)); cat("parsed\n")' \
            "$REPO"/bin/tractor_genesis_adapter.R "$REPO"/bin/calculate_prs_admixed.R "$REPO"/bin/run_gxg_interaction.R "$REPO"/bin/tractor_io.R \
            "$REPO"/bin/tractor_model.R "$REPO"/bin/sumstats_io.R "$REPO"/bin/qc_assert.R "$REPO"/bin/run_colocalization.R "$REPO"/bin/estimate_heritability.R \
-           "$REPO"/bin/harmonize_qtl.R "$REPO"/bin/create_qq_plot.R "$REPO"/bin/create_manhattan_plot.R "$REPO"/bin/unrelated_set.R "$REPO"/bin/meta_analyze_strata.R 2>&1)"
+           "$REPO"/bin/harmonize_qtl.R "$REPO"/bin/create_qq_plot.R "$REPO"/bin/create_manhattan_plot.R "$REPO"/bin/unrelated_set.R "$REPO"/bin/meta_analyze_strata.R \
+           "$REPO"/bin/sumstats_utils.R "$REPO"/bin/create_regional_plots.R 2>&1)"
     has "$out" parsed && ok "the changed R scripts parse" || bad "R parse: $out"
 else
     echo "  (R with data.table not available here: tractor_io.R checks skipped)"
@@ -1044,20 +1045,22 @@ else
 fi
 
 section "CP-14: --p-col with P_JOINT first in the plot and filter scripts; the QQ lambda is the plotted column's"
-QQ="${C}/bin/create_qq_plot.R"; MH="${C}/bin/create_manhattan_plot.R"
+QQ="${C}/bin/create_qq_plot.R"; MH="${C}/bin/create_manhattan_plot.R"; SU="${C}/bin/sumstats_utils.R"
 ! grep -q 'lambda_gc <- as.numeric(readLines(args$lambda_gc)' "$QQ" "$MH" && grep -q 'writeLines(format(lambda_gc, digits = 6), paste0(args$output_prefix, ".lambda.txt"))' "$QQ" \
     && ok "QQ: the computed lambda is never overwritten by --lambda-gc; it is written to <prefix>.lambda.txt (Manhattan: same lambda in the title)" || bad "lambda overwrite still there"
-[[ "$(grep -c 'fread(cmd = paste("zcat", shQuote(args$sumstats)))' "$QQ" "$MH" | awk -F: '{s += $2} END {print s}')" -eq 2 ]] && ok "plot scripts read .gz through zcat (path quoted)" || bad "zcat"
+grep -q 'fread(cmd = paste("zcat", shQuote(path)), skip = skip)' "$SU" \
+    && [[ "$(grep -c 'read_sumstats_std(args$sumstats, p_col = args$p_col)' "$QQ" "$MH" "${C}/bin/create_regional_plots.R" | awk -F: '{s += $2} END {print s}')" -eq 3 ]] \
+    && ok "plot scripts read through bin/sumstats_utils.R (read_sumstats_std with --p-col), which reads .gz through zcat (path quoted)" || bad "zcat / shared reader"
 if [[ -n "${REAL_RSCRIPT}" ]]; then
     out="$("${REAL_RSCRIPT}" -e '
         for (f in commandArgs(TRUE)) {
-            for (x in parse(f)) if (is.call(x) && identical(x[[1]], as.name("<-")) && identical(x[[2]], as.name("resolve_p_col"))) eval(x)
+            suppressPackageStartupMessages(source(f))
             nm <- c("CHROM", "POS", "ID", "P_EUR", "P_JOINT")
             r <- function(...) tryCatch(resolve_p_col(...), error = function(e) paste("ERR", conditionMessage(e)))
-            cat(basename(f), r(nm), r(nm, "P_EUR"), r(nm, "p_eur"), r(c("CHR", "P"), NULL), "|", r(nm, "P_AFR"), "|", r(c("CHR", "BETA")), "\n") }' "$QQ" "$MH" 2>&1)"
+            cat(basename(f), r(nm), r(nm, "P_EUR"), r(nm, "p_eur"), r(c("CHR", "P"), NULL), "|", r(nm, "P_AFR"), "|", r(c("CHR", "BETA")), "\n") }' "$SU" 2>&1)"
     want=" P_JOINT P_EUR P_EUR P | ERR --p-col P_AFR is not a column (P columns: P_EUR, P_JOINT) | ERR Could not detect the P-value column"
-    has "$out" "create_qq_plot.R${want}" && has "$out" "create_manhattan_plot.R${want}" \
-        && ok "resolve_p_col (both plot scripts): P_JOINT by default, --p-col P_EUR, unknown --p-col named with the P columns there are" || bad "resolver: $out"
+    has "$out" "sumstats_utils.R${want}" \
+        && ok "resolve_p_col (bin/sumstats_utils.R, every plot and LAMBDA_GC): P_JOINT by default, --p-col P_EUR, unknown --p-col named with the P columns there are" || bad "resolver: $out"
 fi
 if python3 -c 'import pandas' >/dev/null 2>&1 && [[ -n "${REAL_RSCRIPT}" ]]; then
     TD="${W}/cp14"; rm -rf "${TD:?}"; mkdir -p "$TD"
@@ -1091,19 +1094,19 @@ if python3 -c 'import pandas' >/dev/null 2>&1 && [[ -n "${REAL_RSCRIPT}" ]] && "
     has "$a" "P column: P_TOTAL (P_JOINT in this file is Fisher's combination, descriptive: not used)" && [[ "$(tail -n +2 "${TD}/a.sig.tsv" | wc -l)" -eq 3 ]] \
         && [[ $rcb -ne 0 ]] && has "$b" "--p-col P_JOINT: in this file P_JOINT is Fisher's combination of the strata's P_JOINT" && has "$c" "P column: P_JOINT" \
         && ok "filter_gwas_results.py: on the pooled file P_TOTAL (3 hits, not the 27 Fisher ones), --p-col P_JOINT refused; a stratum's file keeps P_JOINT" || bad "filter fisher: $a | $b | $c"
-    if "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("qqman", "ggplot2", "argparse"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
+    if "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "argparse"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
         q1="$("${REAL_RSCRIPT}" "${C}/bin/create_qq_plot.R" --sumstats "${TD}/pooled.sumstats.gz" --output-prefix "${TD}/q1" 2>&1)"
         q2="$("${REAL_RSCRIPT}" "${C}/bin/create_qq_plot.R" --sumstats "${TD}/pooled.sumstats.gz" --p-col P_JOINT --output-prefix "${TD}/q2" 2>&1)"; rq=$?
         m1="$("${REAL_RSCRIPT}" "${C}/bin/create_manhattan_plot.R" --sumstats "${TD}/pooled.sumstats.gz" --p-col P_JOINT --output-prefix "${TD}/m1" 2>&1)"; rmh=$?
         has "$q1" "P column: P_TOTAL" && [[ "$(cut -f1 "${TD}/q1.lambda.tsv" | tail -1)" == P_TOTAL ]] && [[ $rq -ne 0 && $rmh -ne 0 ]] && has "$q2" "in this file P_JOINT is Fisher's combination" && has "$m1" "in this file P_JOINT is Fisher's combination" \
             && ok "QQ / Manhattan scripts: P_TOTAL by default on the pooled file (lambda.tsv says so), --p-col P_JOINT refused" || bad "plots fisher: $q1 | $q2 | $m1"
     else
-        echo "  SKIP the QQ / Manhattan run on the pooled file: qqman, ggplot2 or argparse not installed"
+        echo "  SKIP the QQ / Manhattan run on the pooled file: argparse not installed"
     fi
-    out="$("${REAL_RSCRIPT}" -e 'for (f in commandArgs(TRUE)) { for (x in parse(f)) if (is.call(x) && identical(x[[1]], as.name("<-")) && identical(x[[2]], as.name("resolve_p_col"))) eval(x)
+    out="$("${REAL_RSCRIPT}" -e 'for (f in commandArgs(TRUE)) { suppressPackageStartupMessages(source(f))
             r <- function(...) tryCatch(resolve_p_col(...), error = function(e) "ERR"); nm <- c("P_JOINT", "P_TOTAL", "P_EUR")
-            cat(basename(f), r(nm, NULL, TRUE), r(nm, "P_JOINT", TRUE), r(nm, "P_EUR", TRUE), r(nm), r(c("P_JOINT", "X"), NULL, TRUE), "\n") }' "${C}/bin/create_qq_plot.R" "${C}/bin/create_manhattan_plot.R" 2>&1)"
-    has "$out" "create_qq_plot.R P_TOTAL ERR P_EUR P_JOINT ERR" && has "$out" "create_manhattan_plot.R P_TOTAL ERR P_EUR P_JOINT ERR" \
+            cat(basename(f), r(nm, NULL, TRUE), r(nm, "P_JOINT", TRUE), r(nm, "P_EUR", TRUE), r(nm), r(c("P_JOINT", "X"), NULL, TRUE), "\n") }' "${C}/bin/sumstats_utils.R" 2>&1)"
+    has "$out" "sumstats_utils.R P_TOTAL ERR P_EUR P_JOINT ERR" \
         && ok "resolve_p_col(fisher = TRUE): P_TOTAL by default, P_JOINT refused, another column allowed, no P_TOTAL refused; fisher = FALSE unchanged" || bad "resolver fisher: $out"
     if "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("optparse", "survival"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
         "${REAL_RSCRIPT}" "${C}/tests/toy/make_toy_tractor.R" "${TD}/all_chr" 60 30 AFR,EUR >/dev/null; mkdir -p "${TD}/prs"
@@ -1125,9 +1128,10 @@ if python3 -c 'import pandas' >/dev/null 2>&1 && [[ -n "${REAL_RSCRIPT}" ]] && "
     else
         bad "tests/toy/make_toy_plink.R failed: GxG Fisher check not run"
     fi
-    n=0; for m in fine_mapping_utils magma_annotate lambda_gc gxg_interaction; do
+    n=0; for m in fine_mapping_utils magma_annotate gxg_interaction; do
         grep -q 'grepl("^## \*P_JOINT=Fisher"' "${C}/modules/local/${m}/main.nf" && grep -q 'if (fisher) "P_TOTAL" else "P_JOINT"' "${C}/modules/local/${m}/main.nf" && n=$((n + 1)); done
-    [[ $n -eq 4 ]] && ok "Nextflow EXTRACT_REGIONS, MAGMA_ANNOTATE, LAMBDA_GC, GXG: P_TOTAL when the input's '## P_JOINT=' line says Fisher" || bad "nextflow fisher: $n of 4"
+    grep -q 'ss <- read_sumstats_std("${sumstats}")' "${C}/modules/local/lambda_gc/main.nf" && ! grep -q 'fread(' "${C}/modules/local/lambda_gc/main.nf" && n=$((n + 1))
+    [[ $n -eq 4 ]] && ok "Nextflow EXTRACT_REGIONS, MAGMA_ANNOTATE, GXG: P_TOTAL when the input's '## P_JOINT=' line says Fisher; LAMBDA_GC reads through bin/sumstats_utils.R, whose rule is tested above" || bad "nextflow fisher: $n of 4"
 else
     echo "  (pandas or real R with data.table not available: Fisher P_JOINT checks skipped)"
 fi
