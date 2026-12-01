@@ -104,6 +104,28 @@ FIRTH_EVENTS_MIN = 10
 VALID_MAC_MIN = 20
 VALID_EVENTS_MIN = 1
 
+## Relatives in the survival traits (decision GW-11, 30 Nov 2026) -------------------
+# A standard Cox model assumes the people are independent. With few relatives, leaving one of each related pair
+#   out costs little power and makes the saddlepoint correction and the joint-test refit valid (both assume
+#   unrelated people); the Cox frailty model on everyone is kept as the sensitivity analysis
+#   (docs/methods/SPA_CORRECTION.md, section 8 item 6; docs/WORKFLOW.md, section 3). Binary and quantitative traits
+#   keep the GRM in their GENESIS null either way.
+# SURVIVAL_RELATEDNESS: unrelated = the primary analysis: step 1a builds ONE cohort-wide unrelated set from the
+#   PC-Relate kinship before any survival fit (bin/unrelated_set.R: repeatedly the person with the most relatives
+#   above SURVIVAL_KIN_THRESH goes; ties: the lower call rate, then the later ID; no phenotype is read), and every
+#   stratum's survival GWAS is a Cox model (coxph) on its members of that set, without the GRM;
+#   frailty = the sensitivity analysis: a Cox mixed model (coxme) with a frailty on the GRM, every sample (needs
+#   coxme; stops without it). Run it next to the primary as ARM=survival_frailty (below).  [unrelated | frailty]
+SURVIVAL_RELATEDNESS = unrelated
+# SURVIVAL_KIN_THRESH: a pair whose PC-Relate kinship is above this is related. 0.0884 = 2nd degree or closer
+#   (parent-child, full sibs, half sibs, grandparent, avuncular); 0.0442 would also remove 3rd-degree pairs (first
+#   cousins). Not KIN_THRESH, which is the PC-AiR unrelated set of the structure comparator.  [a number > 0]
+SURVIVAL_KIN_THRESH = 0.0884
+# SURVIVAL_REMOVED_WARN_SHARE: when more than this share of the cohort leaves the unrelated set (0.05 = 5 %), the
+#   log and the run record (summary.md) say loudly that relatives are not few, and that the frailty analysis should
+#   be considered as primary (the condition of decision GW-11). A warning only: nothing stops.  [a number > 0]
+SURVIVAL_REMOVED_WARN_SHARE = 0.05
+
 ## Subset arms (overall, MRD-positive, MRD-negative) ----------------------------
 # The whole-cohort run (no ARM) adjusts EFS and OS for mrd_level. Each MRD arm runs EFS and OS
 # only, in one MRD group, without an MRD covariate:
@@ -138,6 +160,12 @@ arm.study_cohort = STRATA_LIST=POOLED VARIANT_INCLUDE=results/mrmega/lead_snps.t
 #   This study: the suggestive threshold 1e-5 rather than genome-wide 5e-8, so the study-cohort
 #   check also covers the nominally significant loci (18 Nov 2026).  [a number > 0]
 LEAD_SNP_P = 1e-5
+# The frailty sensitivity analysis of the survival traits (decision GW-11): EFS and OS on every sample with a coxme
+# frailty on the GRM, next to the primary (the unrelated set) without overwriting it. Not in ARM_ALL: run it when
+# wanted. Another arm's frailty version is a RUN_LABEL of its own, e.g.
+#     ARM=survival_frailty slurm/submit_full_pipeline.sh                                          # results/survival_frailty/
+#     ARM=mrd_pos SURVIVAL_RELATEDNESS=frailty RUN_LABEL=mrd_pos_frailty slurm/submit_full_pipeline.sh
+arm.survival_frailty = SURVIVAL_RELATEDNESS=frailty TRAITS_LIST=efs,os
 
 ## The bundle checker (bin/check_handoff_bundle.sh) ----------------------------
 # STUDY_GROUP_COL: the column naming each sample's study (the MR-MEGA study).  [a column name]

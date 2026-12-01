@@ -282,5 +282,52 @@ check("tractor row: the columns before 30 Nov keep their order; the correction c
       identical(names(row_tr)[which(names(row_tr) == "I2") + 1:4], c("P_JOINT_SCORE", "P_JOINT_METHOD", "P_JOINT_ACAT", "P_TOTAL_NORMAL")) &&
       all(c("P_AFR_NORMAL", "EV_CARRIER_AFR", "TESTABLE_EUR") %in% names(row_tr)))
 
+# --- the cohort-wide unrelated set of the survival traits (decision GW-11; bin/unrelated_set.R) ----------
+source(file.path(here, "..", "bin", "unrelated_set.R"))
+# A toy kinship (scaleKin = 1): a trio (parents F1, M1, child C1), a sib pair (S1, S2), an unrelated person
+# (U1), first cousins (K1, K2: 3rd degree, 0.0625) and a pair exactly at the threshold (B1, B2: 0.0884); the
+# rows in no particular order
+ids_u <- c("U1", "S2", "C1", "K1", "M1", "S1", "F1", "K2", "B1", "B2")
+kin_u <- diag(0.5, length(ids_u)); dimnames(kin_u) <- list(ids_u, ids_u)
+rel <- function(a, b, v) { kin_u[a, b] <<- v; kin_u[b, a] <<- v }
+rel("F1", "C1", 0.25); rel("M1", "C1", 0.25); rel("S1", "S2", 0.25); rel("K1", "K2", 0.0625); rel("B1", "B2", 0.0884)
+kin_u <- as_kinship(kin_u)
+su <- select_unrelated(kin_u, 0.0884)
+check("unrelated set (0.0884): the child of the trio goes first (two relatives), then one of the sib pair; the parents, cousins, U1 and the pair AT 0.0884 stay",
+      identical(su$kept, c("B1", "B2", "F1", "K1", "K2", "M1", "S1", "U1")) && identical(su$removed$iid, c("C1", "S2")) && su$n_pairs == 3L)
+check("... the removed table names the relatives and kinships that removed each, and the rule: C1 by F1,M1 (0.25 each), S2 by S1 (a tie: the later ID goes)",
+      su$removed$relatives[1] == "F1,M1" && su$removed$kinship[1] == "0.2500,0.2500" && su$removed$n_relatives[1] == 2L &&
+      grepl("^the most relatives above 0.0884 still in the set \\(2\\)$", su$removed$rule[1]) &&
+      su$removed$relatives[2] == "S1" && grepl("tied at 1 relative\\(s\\) .* with S1; call rate not available: the later ID \\(byte order\\) goes", su$removed$rule[2]))
+cr_u <- c(S1 = 0.95, S2 = 0.99, C1 = 0.90, F1 = 1, M1 = 1)
+su_cr <- select_unrelated(kin_u, 0.0884, call_rate = cr_u)
+check("a tie with call rates: the lower call rate goes (S1, 0.95 against 0.99), whatever the ID order",
+      identical(su_cr$removed$iid, c("C1", "S1")) && "S2" %in% su_cr$kept && grepl("the lowest call rate goes \\(0.9500; the others 0.9900\\)", su_cr$removed$rule[2]))
+check("equal call rates: back to the ID order (S2 goes)",
+      identical(select_unrelated(kin_u, 0.0884, call_rate = c(S1 = 0.99, S2 = 0.99))$removed$iid, c("C1", "S2")))
+perm <- c(7, 3, 10, 1, 5, 9, 2, 8, 4, 6)
+check("deterministic: the same set and table from another row / column order, and again on a second run",
+      identical(select_unrelated(kin_u[perm, perm], 0.0884), su) && identical(select_unrelated(kin_u, 0.0884), su) &&
+      identical(select_unrelated(kin_u[perm, perm], 0.0884, call_rate = cr_u[c(5, 2, 4, 1, 3)]), su_cr))
+su3 <- select_unrelated(kin_u, 0.0442)
+check("threshold 0.0442 (3rd degree or closer): the cousins lose one too (K2), and so does the 0.0884 pair (B2); U1 stays",
+      identical(su3$removed$iid, c("C1", "S2", "K2", "B2")) && identical(su3$kept, c("B1", "F1", "K1", "M1", "S1", "U1")))
+check("candidates: a sample left out beforehand (step 0's duplicates, here S1) is not chosen from, and frees its relative (S2 stays)",
+      identical(select_unrelated(kin_u, 0.0884, candidates = setdiff(ids_u, "S1"))$removed$iid, "C1"))
+check("the rule never sees a phenotype: select_unrelated takes the kinship, the call rates and the candidates only",
+      identical(names(formals(select_unrelated)), c("kin", "thresh", "call_rate", "candidates")))
+ok_k <- check_unrelated(kin_u, su$kept, 0.0884); bad_k <- check_unrelated(kin_u, c(su$kept, "S2"), 0.0884); off_k <- check_unrelated(kin_u, c(su$kept, "ZZ9"), 0.0884)
+check("check_unrelated: PASS on the kept set; FAIL naming the pair when a related sample is added back (S1-S2, 0.25); FAIL on a sample not in the kinship",
+      ok_k$ok && !bad_k$ok && grepl("S1-S2 \\(0.2500\\)", bad_k$message) && !off_k$ok && grepl("not in the kinship matrix, e.g. ZZ9", off_k$message))
+check("pairs_by_degree: three 1st-degree pairs (0.25), one at 0.0884 (2nd), the cousins (3rd)",
+      identical(unname(pairs_by_degree(kin_u)), c(0L, 3L, 1L, 1L)))
+k_grm <- kin_u * 2
+check("as_kinship refuses the GRM's scale (diagonal ~1), an asymmetric matrix and missing values",
+      inherits(try(as_kinship(k_grm), silent = TRUE), "try-error") &&
+      inherits(try(as_kinship({ x <- kin_u; x["S1", "S2"] <- 0.3; x }), silent = TRUE), "try-error") &&
+      inherits(try(as_kinship({ x <- kin_u; x["S1", "S2"] <- x["S2", "S1"] <- NA; x }), silent = TRUE), "try-error"))
+check("kin_degree_label: 0.0884 = 2nd degree or closer, 0.0442 = 3rd degree or closer",
+      kin_degree_label(0.0884) == "2nd degree or closer" && kin_degree_label(0.0442) == "3rd degree or closer")
+
 cat(sprintf("\npassed %d, failed %d\n", pass, fail))
 quit(status = as.integer(fail > 0))

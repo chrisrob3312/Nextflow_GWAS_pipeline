@@ -22,7 +22,8 @@
 #   meta_analyze_strata.R --input_dir results/gwas/OS --strata EUR,AAC,LAT1,LAT2,OTHER \
 #                         --output results/gwas/os/POOLED.ivw_descriptive.sumstats.gz
 # The output starts with "##" lines: strata= (pooled), strata_skipped= (below MIN_STRATUM_N, from
-# --strata_skipped), backgrounds= (the ancestry backgrounds pooled), method=, sorted_on=, covariates=.
+# --strata_skipped), backgrounds= (the ancestry backgrounds pooled), method=, sorted_on=, covariates=,
+# and, for a survival trait, relatedness= (how the strata handled relatives; per stratum when they differ).
 # ============================================================================
 
 suppressPackageStartupMessages({ library(data.table); library(optparse) })
@@ -56,11 +57,13 @@ cat("Method:", method_label, "\n\n")
 
 # Load strata. Each table carries its STRATUM column (the adapter's first column); it must name
 # the stratum the file is pooled as.
-dt_list <- list(); cov_by_stratum <- c()
+dt_list <- list(); cov_by_stratum <- c(); rel_by_stratum <- c()
 for (s in strata) {
     f <- file.path(opt$input_dir, gsub("\\{stratum\\}", s, opt$pattern))
     if (!file.exists(f)) { cat("  ", s, ": missing (", f, ")\n"); next }
-    cov_by_stratum[s] <- sumstats_meta_value(sumstats_meta(f), "covariates")
+    m_s <- sumstats_meta(f)
+    cov_by_stratum[s] <- sumstats_meta_value(m_s, "covariates")
+    rel_by_stratum[s] <- sumstats_meta_value(m_s, "relatedness")      # survival tables (decision GW-11)
     d <- fread(f)
     if ("STRATUM" %in% names(d)) {
         other <- setdiff(unique(as.character(d$STRATUM)), s)
@@ -215,11 +218,15 @@ if (length(bg) >= 1) local({
 # Fisher P_JOINT
 sort_col <- if (has_total) "P_TOTAL" else "P_JOINT"
 setorderv(pooled, sort_col, na.last = TRUE)
-# The strata's "## covariates=" lines (CP-08): one line when they agree, one per stratum otherwise
-cov_known <- cov_by_stratum[!is.na(cov_by_stratum)]
-meta <- if (length(cov_known) == 0) character() else if (length(unique(cov_known)) == 1 && length(cov_known) == length(cov_by_stratum)) {
-    c(covariates = unname(cov_known[1]))
-} else setNames(ifelse(is.na(cov_by_stratum), "unknown", cov_by_stratum), paste0("covariates_", names(cov_by_stratum)))
+# The strata's "## covariates=" lines (CP-08), and "## relatedness=" (a survival trait's handling of relatives,
+# decision GW-11): one line when the strata agree, one per stratum otherwise, none when no stratum has it
+carry_meta <- function(by_stratum, key) {
+    known <- by_stratum[!is.na(by_stratum)]
+    if (length(known) == 0) return(character())
+    if (length(unique(known)) == 1 && length(known) == length(by_stratum)) return(setNames(unname(known[1]), key))
+    setNames(ifelse(is.na(by_stratum), "unknown", by_stratum), paste0(key, "_", names(by_stratum)))
+}
+meta <- c(carry_meta(cov_by_stratum, "covariates"), carry_meta(rel_by_stratum, "relatedness"))
 # Scope (CP-22) and method (CP-23)
 meta <- c(strata = paste(names(dt_list), collapse = ","),
           strata_skipped = if (nzchar(opt$strata_skipped)) opt$strata_skipped else "none",

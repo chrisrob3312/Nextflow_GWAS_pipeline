@@ -15,8 +15,15 @@
 #   mrd       -> binary       (GENESIS logistic mixed model null; MRD >= 0.01% at end of induction)
 #   mrd_level -> quantitative (GENESIS linear mixed model null; the four end-of-induction MRD levels,
 #                              1 < 0.01%, 2 0.01-0.099%, 3 0.1-0.99%, 4 >= 1%, as a linear trend)
-#   efs       -> survival     (Cox null with kinship frailty, time-to-event)
+#   efs       -> survival     (time-to-event; SURVIVAL_RELATEDNESS, below)
 #   os        -> survival
+# Relatives (decision GW-11, 30 Nov 2026): a binary or quantitative trait keeps the GRM in its GENESIS
+# null. A survival trait with SURVIVAL_RELATEDNESS=unrelated (the primary analysis, the default) gets no
+# GRM: a Cox model (coxph) on the cohort-wide unrelated set that step 1a wrote
+# (<results>/relatedness/unrelated.kept.txt, slurm/submit_unrelated_set.sh), which the adapter re-checks
+# against the PC-Relate kinship; its QC gate also requires that step's verdict (unrelated_set). With
+# SURVIVAL_RELATEDNESS=frailty (the sensitivity analysis, ARM=survival_frailty) it gets the GRM and a
+# coxme frailty on every sample, and stops if coxme is not installed.
 #
 # Usage (normally submitted by slurm/submit_full_pipeline.sh; by hand, from the repo root,
 # with the site arguments of docs/HPC_SITE.md "Submitting one script by hand"):
@@ -123,19 +130,32 @@ if [[ -z "${PHENO:-}" ]]; then
         exit 1
     fi
 fi
-if [[ -z "${KINSHIP:-}" ]]; then
-    KINSHIP="${PCAIR_DIR}/cohort.pcrelate.grm.rds"
-    if [[ ! -e "${KINSHIP}" && "${DRY_RUN}" != 1 ]]; then
-        echo "ERROR: no GRM at ${KINSHIP} (run step 0, slurm/submit_pcair.sh, first)" >&2
-        exit 1
+# Relatives in a survival trait (decision GW-11; SURVIVAL_RELATEDNESS): unrelated (the primary analysis)
+# fits no GRM, so KINSHIP is not read; the unrelated set comes from step 1a. Every other task: the GRM.
+SURV_REL=""
+if [[ "${MODEL}" == survival ]]; then SURV_REL="${SURVIVAL_RELATEDNESS:-$(rr_default SURVIVAL_RELATEDNESS)}"; fi
+if [[ "${SURV_REL}" == unrelated ]]; then
+    UNREL_KEEP="${GWAS_RESULTS}/relatedness/unrelated.kept.txt"      # step 1a (slurm/submit_unrelated_set.sh)
+    UNREL_KIN="${PCAIR_DIR}/cohort.pcrelate.kinship.rds"            # the kinship it was chosen on (scaleKin = 1)
+    UNREL_THRESH="${SURVIVAL_KIN_THRESH:-$(rr_default SURVIVAL_KIN_THRESH)}"
+    echo "Phenotype: ${PHENO}"
+    echo "Relatives: SURVIVAL_RELATEDNESS=unrelated (the primary analysis): no GRM; Cox on the unrelated set ${UNREL_KEEP} (kinship > ${UNREL_THRESH})"
+else
+    if [[ -z "${KINSHIP:-}" ]]; then
+        KINSHIP="${PCAIR_DIR}/cohort.pcrelate.grm.rds"
+        if [[ ! -e "${KINSHIP}" && "${DRY_RUN}" != 1 ]]; then
+            echo "ERROR: no GRM at ${KINSHIP} (run step 0, slurm/submit_pcair.sh, first)" >&2
+            exit 1
+        fi
+    elif [[ ! -f "${KINSHIP}" || ! -r "${KINSHIP}" ]]; then
+        # A KINSHIP set explicitly that is missing or unreadable stops the task (30 Nov 2026): the
+        # adapter used to fit the null without the GRM, filed only as INFO. A dry run says so and goes on.
+        if [[ "${DRY_RUN}" == 1 ]]; then echo "WARNING: KINSHIP=${KINSHIP} is missing or unreadable (a task would stop)"
+        else echo "ERROR: KINSHIP=${KINSHIP} is missing or unreadable (the GRM, e.g. ${PCAIR_DIR}/cohort.pcrelate.grm.rds)" >&2; exit 1; fi
     fi
-elif [[ ! -f "${KINSHIP}" || ! -r "${KINSHIP}" ]]; then
-    # A KINSHIP set explicitly that is missing or unreadable stops the task (30 Nov 2026): the
-    # adapter used to fit the null without the GRM, filed only as INFO. A dry run says so and goes on.
-    if [[ "${DRY_RUN}" == 1 ]]; then echo "WARNING: KINSHIP=${KINSHIP} is missing or unreadable (a task would stop)"
-    else echo "ERROR: KINSHIP=${KINSHIP} is missing or unreadable (the GRM, e.g. ${PCAIR_DIR}/cohort.pcrelate.grm.rds)" >&2; exit 1; fi
+    echo "Phenotype: ${PHENO}"; echo "GRM: ${KINSHIP}"
+    if [[ "${SURV_REL}" == frailty ]]; then echo "Relatives: SURVIVAL_RELATEDNESS=frailty (the sensitivity analysis): coxme frailty on the GRM, every sample"; fi
 fi
-echo "Phenotype: ${PHENO}"; echo "GRM: ${KINSHIP}"
 TRACTOR_PREFIX="${DATA_DIR}/tractor/${STRATUM}/chr${CHR}"
 ANC_FILE="${DATA_DIR}/tractor/${STRATUM}/ancestries.txt"
 if [[ "${STRATUM}" == POOLED ]]; then     # the whole cohort: step 0b's files and the cohort's list
@@ -201,9 +221,14 @@ fi
 ANC_INDEX_MAP="${ANC_INDEX_MAP:-${HANDOFF_DIR}/local_ancestry/flare_index_map.tsv}"
 [[ -f "${ANC_INDEX_MAP}" ]] && CMD+=(--ancestry_index_map "${ANC_INDEX_MAP}")
 CMD+=(--ancestries "${STRATUM_ANCESTRIES}"
-    --ref_ancestry "${REF_ANCESTRY}"
-    --kinship "${KINSHIP}"
-    --covariates "${COVARIATES}"
+    --ref_ancestry "${REF_ANCESTRY}")
+if [[ "${SURV_REL}" == unrelated ]]; then
+    CMD+=(--survival_relatedness unrelated --unrelated_keep "${UNREL_KEEP}" --unrelated_kinship "${UNREL_KIN}" --unrelated_kin_thresh "${UNREL_THRESH}")
+else
+    CMD+=(--kinship "${KINSHIP}")
+    if [[ "${SURV_REL}" == frailty ]]; then CMD+=(--survival_relatedness frailty); fi
+fi
+CMD+=(--covariates "${COVARIATES}"
     --stratum "${STRATUM}"
     --min_stratum_n "${MIN_STRATUM_N:-$(rr_default MIN_STRATUM_N)}"
     --ancestry_config "${SCRIPT_DIR}/bin/ancestry_config.R"
@@ -221,16 +246,21 @@ CMD+=(--ancestries "${STRATUM_ANCESTRIES}"
     --threads "${SLURM_CPUS_PER_TASK:-1}"
     --verbose)
 
+# QC gate (CP-11): the structure step's verdicts must be there and must not have failed; an unrelated
+# survival task also needs step 1a's (unrelated_set: its kept list holds no pair above the threshold)
+GATE="${QC_REQUIRE_STRUCTURE}"
+if [[ "${SURV_REL}" == unrelated ]]; then GATE="${GATE},${QC_REQUIRE_UNRELATED}"; fi
 if [[ "${DRY_RUN}" == 1 ]]; then
-    echo "[DRY-RUN] QC gate: bin/qc_gate.sh --require ${QC_REQUIRE_STRUCTURE} --dir ${GWAS_QC_DIR}"
+    echo "[DRY-RUN] QC gate: bin/qc_gate.sh --require ${GATE} --dir ${GWAS_QC_DIR}"
     echo "[DRY-RUN] $(print_cmd "${CMD[@]}")"
     exit 0
 fi
-# QC gate (CP-11): the structure step's verdicts must be there and must not have failed
-qc_gate_or_exit "${QC_REQUIRE_STRUCTURE}" "GWAS ${TRAIT} / ${STRATUM} chr${CHR}"
-# Run record: the command line and inputs (phenotype, GRM, ancestry list, strata, index map, this
-# chromosome's Tractor files), and the adapter's counts file (read when the task ends)
-INPUTS=("${PHENO}" "${KINSHIP}" "${ANC_FILE}" "${STRATA_FILE}" "${TRACTOR_PREFIX}".*)
+qc_gate_or_exit "${GATE}" "GWAS ${TRAIT} / ${STRATUM} chr${CHR}"
+# Run record: the command line and inputs (phenotype, GRM or the unrelated set and its kinship, ancestry
+# list, strata, index map, this chromosome's Tractor files), and the adapter's counts file (read when the
+# task ends)
+if [[ "${SURV_REL}" == unrelated ]]; then REL_INPUTS=("${UNREL_KEEP}" "${UNREL_KIN}"); else REL_INPUTS=("${KINSHIP}"); fi
+INPUTS=("${PHENO}" "${REL_INPUTS[@]}" "${ANC_FILE}" "${STRATA_FILE}" "${TRACTOR_PREFIX}".*)
 [[ -n "${SAMPLE_INCLUDE}" ]] && INPUTS+=("${SAMPLE_INCLUDE}")
 [[ -n "${VARIANT_INCLUDE}" ]] && INPUTS+=("${VARIANT_INCLUDE}")
 [[ -f "${ANC_INDEX_MAP}" ]] && INPUTS+=("${ANC_INDEX_MAP}")

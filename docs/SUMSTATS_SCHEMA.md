@@ -12,7 +12,7 @@ Every effect is per **ALT** allele (`ALT` is the effect allele, `REF` the other)
 |---|---|
 | `STRATUM` | the stratum (`--stratum`); the first column |
 | `CHR`, `POS`, `ID`, `REF`, `ALT` | the variant, from the Tractor files (`ID` = `chr:pos:ref:alt`) |
-| `N` | samples in the test (complete cases; sporadic missing doses are mean-imputed) |
+| `N` | samples in the test (complete cases; sporadic missing doses are mean-imputed; for a survival trait of the primary analysis, members of the cohort-wide unrelated set only: `## relatedness=`) |
 | `MAC_STRATUM` | minor allele count in the stratum, `min(ALT, 2N - ALT)`; below `MAC_MIN` nothing is tested |
 | `EAF` | ALT allele frequency in the stratum, `ALT / 2N` |
 | `BETA_TOTAL`, `SE_TOTAL`, `P_TOTAL` | the **total-dose 1-df score test**: the summed ALT dose of all ancestries, no local-ancestry term, the same null model (CP-19). One effect per variant and stratum, the standard single-effect GWAS test; what MR-MEGA pools. With one ancestry it is the conditional test itself (`BETA_TOTAL` = `BETA_<anc>`) |
@@ -53,7 +53,8 @@ Per variant, over the strata that have it: `N` (summed), `N_STRATA`, `STRATA`; `
 `P_HET_NAIVE`, `I2_NAIVE`, a Cochran's Q across the pooled background estimates that ignores their
 covariance (named apart from the adapter's covariance-aware `Q_HET` / `P_HET` / `I2`). A variant
 (or a background) in fewer than two strata is not pooled: its estimates are `NA`. `##` lines:
-`strata`, `strata_skipped`, `backgrounds`, `method`, `sorted_on`, `P_JOINT`, `covariates`. A reader
+`strata`, `strata_skipped`, `backgrounds`, `method`, `sorted_on`, `P_JOINT`, `covariates`, and for a survival
+trait `relatedness` (one line when the strata agree, `relatedness_<stratum>` otherwise). A reader
 that picks a P column by default (the QQ / Manhattan plots, `bin/filter_gwas_results.py`, the
 local-ancestry PRS fallback, GxG hit selection, the Nextflow region, MAGMA and lambda steps) reads the
 `## P_JOINT=` line: on this file it takes `P_TOTAL` and refuses an explicit `P_JOINT` (30 Nov 2026).
@@ -122,6 +123,7 @@ A table may start with lines `## key=value` (no tab in them) before its column h
 | `p_joint` | the adapter, tractor tables | how `P_JOINT` is made: the score test, the refit threshold and method (coxph / glm, Firth rule), or why there is no refit |
 | `validity_floor` | the adapter, every table | the `TESTABLE_*` rule (MAC and events / cases among carriers) |
 | `null_warnings` | the adapter, only when the null fit warned | the fit's warnings, ` \| `-separated (e.g. coxph's "coefficient may be infinite", with the covariate named) |
+| `relatedness` | the adapter, every survival table (1 Dec 2026; decision GW-11), the last line; `meta_analyze_strata.R` (pooled file) | how relatives were handled, with the threshold: `unrelated (the primary analysis, decision GW-11): Cox (coxph) on the cohort-wide unrelated set unrelated.kept.txt: of each pair with kinship > 0.0884 (2nd degree or closer) one sample was removed before any fit, without the phenotypes; no GRM in the null` (`SURVIVAL_RELATEDNESS=unrelated`), or `frailty (the sensitivity analysis, decision GW-11): Cox mixed model (coxme) with a frailty on the GRM, every sample, relatives kept` (`=frailty`); without `--survival_relatedness` (the Nextflow path, a run by hand) `frailty on the GRM (coxme), every sample ...` or `none: ...`. No counts in it, so every chromosome and stratum carries the same line (the counts are in the run record and `<results>/relatedness/unrelated.counts.tsv`). Binary and quantitative tables have no such line (the GRM in the GENESIS null, unchanged) |
 | `covariates` | the adapter, every table; kept once by the combine step; `meta_analyze_strata.R` | the covariate list the null model used, global-ancestry columns included (`none` when there are none); `covariates_<stratum>` per stratum in the pooled file when the strata differ |
 | `strata` | `meta_analyze_strata.R` (pooled file) | the strata pooled |
 | `method`, `sorted_on`, `P_JOINT` | `meta_analyze_strata.R` (pooled file) | how it pooled (IVW fixed effect, or metafor REML random effects), the column it is sorted on, and what its `P_JOINT` is (Fisher's combination) |

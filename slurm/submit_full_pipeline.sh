@@ -7,6 +7,8 @@
 # Workflow:
 #   0. Structure: ingest the bundle's PCs and GRM (STRUCTURE_SOURCE=bundle, default), or
 #      compute them with PC-AiR / PC-Relate (=compute); skip with SKIP_PCAIR=true
+#   1a. Unrelated set: one cohort-wide set for the survival traits, from step 0's PC-Relate kinship
+#      (SURVIVAL_RELATEDNESS=unrelated, the default; decision GW-11); every survival GWAS waits on it
 #   1. GWAS: Run Tractor-GENESIS for each ancestry stratum (22 chr × 5 strata)
 #   2. Combine: Merge chromosomes, run meta-analysis for OTHER; with LEAD_SNP_PRIMARY (the
 #      study-cohort arm) also the lead-SNP comparison table (bin/lead_snp_comparison.sh)
@@ -82,6 +84,10 @@ export LOG_DIR
 #                                           whose event or censoring is at or before it
 #   COX_STRATA=<column>                     survival only: each level gets its own baseline hazard
 #   COX_EXTRA_COVARIATES=mrd_level          survival only: covariates added to COVARIATES
+#   SURVIVAL_RELATEDNESS=unrelated|frailty  survival only (decision GW-11): unrelated = Cox on one cohort-wide
+#                                           unrelated set (step 1a; SURVIVAL_KIN_THRESH, default 0.0884), no GRM,
+#                                           the primary analysis; frailty = coxme on the GRM, every sample, the
+#                                           sensitivity analysis (ARM=survival_frailty -> results/survival_frailty/)
 #   FACTOR_COVARIATES=cyto_risk:favorable   categorical covariates, column:reference level (or column:@largest)
 #   SAMPLE_SUBSET=study_group=REDIAL        restrict the GWAS, PRS validation and GxG to the rows whose
 #                                           column has one of the values; needs a RUN_LABEL
@@ -133,7 +139,7 @@ if [[ -n "${ARM}" && -z "${RUN_LABEL+x}" ]]; then RUN_LABEL="${ARM}"; fi
 if [[ -n "${RUN_LABEL:-}" ]]; then
     [[ "${RUN_LABEL}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { echo "REFUSED: RUN_LABEL=${RUN_LABEL}; use letters, digits, _ . - (one folder name)" >&2; exit 2; }
     case "${RUN_LABEL}" in
-        gwas|prs|coloc|gxg|pcair|strata|run_record|qc|mrmega)
+        gwas|prs|coloc|gxg|pcair|strata|run_record|qc|mrmega|relatedness)
             echo "REFUSED: RUN_LABEL=${RUN_LABEL} is the name of a results folder; choose another" >&2; exit 2 ;;
     esac
 fi
@@ -176,6 +182,18 @@ for trait in "${TRAITS[@]}"; do
         echo "REFUSED: trait ${trait} is in both SURVIVAL_TRAITS and QUANTITATIVE_TRAITS" >&2; exit 2
     fi
 done
+# Relatives in the survival traits (decision GW-11, 30 Nov 2026): SURVIVAL_RELATEDNESS=unrelated (the primary
+# analysis) runs step 1a, one cohort-wide unrelated set, and fits the survival traits on it without the GRM;
+# frailty (the sensitivity analysis) fits coxme on the GRM, every sample. A launch whose value is not the
+# settings file's (the study's primary analysis) writes a sensitivity analysis, so it needs its own RUN_LABEL
+# (ARM=survival_frailty gives one), or it would overwrite the primary results.
+SURV_TRAITS_RUN=()
+for trait in "${TRAITS[@]}"; do if trait_is_survival "$trait"; then SURV_TRAITS_RUN+=("$trait"); fi; done
+if [[ ${#SURV_TRAITS_RUN[@]} -gt 0 && -z "${RUN_LABEL:-}" ]]; then
+    _rel_primary="$(gs_value SURVIVAL_RELATEDNESS || (unset ARM; rr_default SURVIVAL_RELATEDNESS))"
+    [[ "${SURVIVAL_RELATEDNESS}" == "${_rel_primary}" ]] \
+        || { echo "REFUSED: SURVIVAL_RELATEDNESS=${SURVIVAL_RELATEDNESS}, but this study's primary analysis is ${_rel_primary} (${GS_FILE:-the built-in default}): run it as an arm (ARM=survival_frailty writes results/survival_frailty/) or with a RUN_LABEL, so the primary results are not overwritten" >&2; exit 2; }
+fi
 # SAMPLE_SUBSET (decided 17 Nov 2026): a sub-cohort analysis (e.g. study_group=REDIAL, or an MRD arm)
 # must not overwrite the full-cohort results, so it needs its own RUN_LABEL (an ARM gives its label).
 # The GWAS, PRS validation and GxG all apply it. A column that says what the subset selects on (the
@@ -320,6 +338,16 @@ if [[ ${#PHENO_PROBLEMS[@]} -gt 0 ]]; then
         exit 2
     fi
 fi
+# Step 1a reads step 0's kinship (results/pcair/cohort.pcrelate.kinship.rds): with SKIP_PCAIR=true it must be
+# there already (a dry run warns; a launch refuses)
+if [[ ${#SURV_TRAITS_RUN[@]} -gt 0 && "${SURVIVAL_RELATEDNESS}" == unrelated && "${SKIP_PCAIR}" == true ]]; then
+    for f in "${REPO}/results/pcair/cohort.pcrelate.kinship.rds" "${REPO}/results/pcair/cohort.removed_duplicates.tsv"; do
+        if [[ ! -e "$f" ]]; then
+            if [[ $DRY_RUN == 1 ]]; then echo "WARNING: missing ${f} (SKIP_PCAIR=true: step 1a, the unrelated set, reads it; a launch would refuse)"
+            else echo "REFUSED: missing ${f} (SKIP_PCAIR=true: step 1a, the unrelated set of the survival traits, reads it; run step 0 first)" >&2; exit 2; fi
+        fi
+    done
+fi
 # Step 0 ingests the bundle's structure (CP-07) unless STRUCTURE_SOURCE=compute: its files must be there
 if [[ "${STRUCTURE_SOURCE}" == bundle && "${SKIP_PCAIR}" != true ]]; then
     MISSING_STRUCT=()
@@ -394,6 +422,18 @@ RR_EXTRA_PARAMS="$(printf 'SURVIVAL_COLUMNS\t%s\tderived\nHANDOFF_DIR\t%s\tderiv
 if [[ ${#SURV_COLS[@]} -gt 0 && "${TIME_ORIGIN}" == eoi ]]; then
     RR_EXTRA_PARAMS+="$(printf '\nEOI_COLUMN\t%s\tderived' "${EOI_COL}")"
 fi
+# What the survival traits fit, in words (decision GW-11), for the run record and the launch log
+SURVIVAL_ANALYSIS=""
+if [[ ${#SURV_TRAITS_RUN[@]} -gt 0 ]]; then
+    _spa="1-df tests: $([[ "${SPA_METHOD}" == none ]] && echo "normal approximation" || echo "${SPA_METHOD} saddlepoint")"
+    if [[ "${SURVIVAL_RELATEDNESS}" == unrelated ]]; then
+        _joint="$([[ "${ASSOC_MODEL}" == standard ]] && echo "no joint test (ASSOC_MODEL=standard)" || { [[ "${JOINT_REFIT}" == true ]] && echo "joint test refitted below ${JOINT_REFIT_P}" || echo "joint test: score (JOINT_REFIT=false)"; })"
+        SURVIVAL_ANALYSIS="the primary analysis: Cox (coxph) on one cohort-wide unrelated set (step 1a: of each pair with kinship > ${SURVIVAL_KIN_THRESH} one sample removed before any fit, a warning if more than ${SURVIVAL_REMOVED_WARN_SHARE} of the cohort goes), no GRM; ${_spa}; ${_joint}"
+    else
+        SURVIVAL_ANALYSIS="the sensitivity analysis: Cox mixed model (coxme) with a frailty on the GRM, every sample (relatives kept; needs coxme); ${_spa}, its CGF ignoring relatedness; no joint refit"
+    fi
+    RR_EXTRA_PARAMS+="$(printf '\nSURVIVAL_ANALYSIS\t%s\tderived' "${SURVIVAL_ANALYSIS}")"
+fi
 
 DEFERRED=()
 for step in PRS COLOC VALIDATION GXG MRMEGA; do
@@ -435,6 +475,7 @@ echo "Account:   ${SLURM_ACCOUNT}"
 echo "Logs:      ${LOG_DIR}"
 echo "Results:   ${GWAS_RESULTS}${RUN_LABEL:+ (RUN_LABEL=${RUN_LABEL})}"
 echo "Settings:  ${GS_FILE:-none (built-in defaults; SETTINGS_FILE)}${ARM:+ (ARM=${ARM})}"
+[[ -z "${SURVIVAL_ANALYSIS}" ]] || echo "Survival:  SURVIVAL_RELATEDNESS=${SURVIVAL_RELATEDNESS}: ${SURVIVAL_ANALYSIS}"
 if [[ $DRY_RUN == 1 ]]; then
     echo "Record:    ${GWAS_RUN_DIR} (dry run: not created)"
     # what params.tsv would hold, so two dry runs can be compared row by row
@@ -534,11 +575,33 @@ if [[ "${RUN_TRACTOR_PREP}" == true ]]; then
 fi
 
 # ============================================================================
+# STEP 1a: one cohort-wide unrelated set for the survival traits          SURVIVAL_RELATEDNESS=unrelated
+# ============================================================================
+# Decision GW-11 (30 Nov 2026): the primary survival analysis is a Cox model on unrelated people. Once per
+# launch, after step 0 and before any survival fit, slurm/submit_unrelated_set.sh (bin/unrelated_set.R) removes
+# one of each pair whose PC-Relate kinship is above SURVIVAL_KIN_THRESH, without reading any phenotype; every
+# survival GWAS array waits on it and keeps only that set, in every stratum. Binary and quantitative traits do
+# not wait (they keep the GRM). With SURVIVAL_RELATEDNESS=frailty (the sensitivity analysis) there is no set.
+J_UNREL=""
+if [[ ${#SURV_TRAITS_RUN[@]} -gt 0 && "${SURVIVAL_RELATEDNESS}" == unrelated ]]; then
+    echo ""
+    echo "STEP 1a: Submitting the unrelated set for the survival traits (kinship > ${SURVIVAL_KIN_THRESH})..."
+    submit "unrelated set (survival traits)" ${DEPEND_PCAIR:+"$DEPEND_PCAIR"} \
+        --output="${LOG_DIR}/unrelated_set_%j.out" --error="${LOG_DIR}/unrelated_set_%j.err" \
+        "${SCRIPT_DIR}/submit_unrelated_set.sh"
+    J_UNREL="$JOB"
+elif [[ ${#SURV_TRAITS_RUN[@]} -gt 0 ]]; then
+    echo ""
+    echo "STEP 1a: no unrelated set (SURVIVAL_RELATEDNESS=frailty: the survival traits keep every sample, coxme on the GRM)"
+fi
+
+# ============================================================================
 # STEP 1: Tractor-GENESIS GWAS for every trait x stratum (array over chromosomes)
 # ============================================================================
 # ALL traits use the same adapter so they are comparable:
 #   mrd -> binary (logistic null), mrd_level -> quantitative (linear null, the four MRD levels as
-#   a trend), efs/os -> survival (Cox null + PC-Relate GRM; from the end of induction under
+#   a trend), efs/os -> survival (Cox null on the unrelated set of step 1a, no GRM; or, with
+#   SURVIVAL_RELATEDNESS=frailty, coxme on the PC-Relate GRM; from the end of induction under
 #   TIME_ORIGIN=eoi, baseline stratified on COX_STRATA)
 echo ""
 echo "STEP 1: Submitting Tractor-GENESIS GWAS jobs..."
@@ -546,8 +609,12 @@ declare -A GWAS_JOBS
 
 for trait in "${TRAITS[@]}"; do
     model=$(trait_model "$trait")
+    dep="${DEPEND_GWAS_IN}"       # a survival trait with SURVIVAL_RELATEDNESS=unrelated also waits on step 1a
+    if [[ "${model}" == survival && -n "${J_UNREL}" ]]; then
+        if [[ -n "${dep}" ]]; then dep="${dep}:${J_UNREL}"; else dep="--dependency=afterok:${J_UNREL}"; fi
+    fi
     for stratum in "${STRATA[@]}"; do
-        submit "GWAS ${trait} (${model}) / ${stratum}, 22 chromosomes" ${DEPEND_GWAS_IN:+"$DEPEND_GWAS_IN"} \
+        submit "GWAS ${trait} (${model}) / ${stratum}, 22 chromosomes" ${dep:+"$dep"} \
             --output="${LOG_DIR}/gwas_${trait}_${stratum}_%A_%a.out" \
             --error="${LOG_DIR}/gwas_${trait}_${stratum}_%A_%a.err" \
             "${SCRIPT_DIR}/submit_gwas_array.sh" "${stratum}" "${trait}" "${model}"
@@ -916,6 +983,7 @@ echo "=============================================="
 echo "Pipeline Submitted"
 echo "=============================================="
 echo "GWAS jobs: ${#TRAITS[@]} traits × ${#STRATA[@]} strata × 22 chromosomes"
+if [[ -n "${J_UNREL}" ]]; then echo "Unrelated set (survival traits): 1 job, before the ${#SURV_TRAITS_RUN[@]} survival trait(s)"; fi
 [[ "${RUN_PRS}" == true ]]   && echo "PRS jobs: ${#TRAITS[@]} traits × 6 methods"
 [[ "${RUN_COLOC}" == true ]] && echo "Colocalization: ${#TRAITS[@]} traits × ${#QTL_TYPES[@]} QTL types × 3 methods"
 [[ "${RUN_GXG}" == true ]]   && echo "GxG interaction: ${#TRAITS[@]} traits × (POOLED + ${#STRATA[@]} strata) (+ ancestry heterogeneity)"
