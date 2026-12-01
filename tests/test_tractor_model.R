@@ -221,6 +221,11 @@ rd_c <- list(type = "cox", time = tmf, event = evf, strata = NULL, X = Xf[, 1:2]
 jr <- joint_refit(rd_c, cbind(LA = la_f), cbind(dA_f, dE_f), firth = FALSE)
 lr_ref <- 2 * (coxph(Surv(tmf, evf) ~ Xf[, 1:2] + la_f + dA_f + dE_f, ties = "breslow")$loglik[2] - coxph(Surv(tmf, evf) ~ Xf[, 1:2] + la_f, ties = "breslow")$loglik[2])
 check(sprintf("joint_refit (Cox, ML): LR %.5f on 2 df equals coxph full vs reduced %.5f", jr$stat, lr_ref), jr$method == "lrt" && abs(jr$stat - lr_ref) < 1e-6 && jr$df == 2)
+jr_s <- joint_refit(modifyList(rd_c, list(strata = stf)), cbind(LA = la_f), cbind(dA_f, dE_f), firth = FALSE)
+lr_s <- 2 * (coxph(Surv(tmf, evf) ~ Xf[, 1:2] + la_f + dA_f + dE_f + strata(stf), ties = "breslow")$loglik[2] -
+             coxph(Surv(tmf, evf) ~ Xf[, 1:2] + la_f + strata(stf), ties = "breslow")$loglik[2])
+check(sprintf("joint_refit (Cox, ML) with Cox strata: LR %.5f equals coxph(... + strata()) %.5f (before 1 Dec 2026 the strata entered as factor covariates)", jr_s$stat, lr_s),
+      jr_s$method == "lrt" && abs(jr_s$stat - lr_s) < 1e-6)
 rd_b <- list(type = "binary", y = yf, X = Xf[, 1:2])
 jb <- joint_refit(rd_b, cbind(LA = la_f), cbind(dA_f, dE_f), firth = FALSE)
 dv <- deviance(glm(yf ~ Xf[, 1:2] + la_f, family = binomial())) - deviance(glm(yf ~ Xf[, 1:2] + la_f + dA_f + dE_f, family = binomial()))

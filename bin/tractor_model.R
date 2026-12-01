@@ -558,7 +558,12 @@ joint_refit <- function(rd, Z, G, firth = FALSE) {
         fit <- function(M) withCallingHandlers({
             if (rd$type == "cox") {
                 if (is.null(rd$strata)) survival::coxph(survival::Surv(rd$time, rd$event) ~ M, ties = "breslow")
-                else { s <- rd$strata; survival::coxph(survival::Surv(rd$time, rd$event) ~ M + survival::strata(s), ties = "breslow") }
+                else {
+                    # strata(s), the bare name: coxph treats a term as strata only when it is written strata(); written
+                    # survival::strata(s) it became factor covariates, so the refit was not stratified (fixed 1 Dec 2026)
+                    s <- rd$strata; strata <- survival::strata
+                    survival::coxph(survival::Surv(rd$time, rd$event) ~ M + strata(s), ties = "breslow")
+                }
             } else stats::glm(rd$y ~ M, family = stats::binomial())
         }, warning = function(cond) { w <<- c(w, conditionMessage(cond)); invokeRestart("muffleWarning") })
         f1 <- fit(A); f0 <- fit(A[, !fixed, drop = FALSE])
