@@ -94,6 +94,7 @@ process GXG_TEST {
     val covariates
     val ancestry_col
     val min_stratum_n
+    path relatedness, stageAs: 'relatedness/*'   // survival traits: the POOLED decision table, kept list, kinship; or []
 
     output:
     tuple val(meta), val(stratum), path("${prefix}.gxg.*.tsv"), emit: results
@@ -110,6 +111,12 @@ process GXG_TEST {
     def cov_arg = covariates ? "--covariates ${covariates}" : ''
     def known_arg = known_loci ? "--known_loci ${known_loci}" : ''
     def tractor_arg = tractor_files ? "--tractor_prefix tractor/${meta.tractor_prefix}" : ''
+    // The survival GWAS's children (RL-3, RL-4): the POOLED analysis's decision from UNRELATED_SET (relatedness/)
+    def rel = relatedness instanceof List ? relatedness : (relatedness ? [relatedness] : [])
+    def rel_counts = rel.find { it.name.endsWith('.counts.tsv') }
+    def surv_rel = params.survival_relatedness ?: 'auto'
+    def rel_arg = !meta.survival ? '' : (surv_rel == 'frailty' ? '--survival_relatedness frailty' :
+        (rel_counts ? "--survival_relatedness ${surv_rel} --relatedness_decision relatedness/${rel_counts.name} --relatedness_analysis POOLED" : ''))
     """
     run_gxg_interaction.R \\
         --snp_list ${snp_list} \\
@@ -119,6 +126,7 @@ process GXG_TEST {
         --trait ${meta.trait} \\
         --model ${model} \\
         ${surv_args} \\
+        ${rel_arg} \\
         ${cov_arg} \\
         --ancestry_col ${ancestry_col} \\
         --stratum ${stratum} \\
@@ -159,6 +167,7 @@ process GXG_ANCESTRY_HETEROGENEITY {
     val covariates
     val ancestry_col
     val min_stratum_n
+    path relatedness, stageAs: 'relatedness/*'   // survival traits: the POOLED decision table, kept list, kinship; or []
 
     output:
     tuple val(meta), path("${prefix}.gxg.ancestry_heterogeneity.tsv"), emit: heterogeneity, optional: true
@@ -174,6 +183,12 @@ process GXG_ANCESTRY_HETEROGENEITY {
     def surv_args = meta.survival ? "--time_col ${meta.time_col} --event_col ${meta.event_col}" : ''
     def cov_arg = covariates ? "--covariates ${covariates}" : ''
     def known_arg = known_loci ? "--known_loci ${known_loci}" : ''
+    // The survival GWAS's children (RL-3, RL-4): the POOLED analysis's decision from UNRELATED_SET (relatedness/)
+    def rel = relatedness instanceof List ? relatedness : (relatedness ? [relatedness] : [])
+    def rel_counts = rel.find { it.name.endsWith('.counts.tsv') }
+    def surv_rel = params.survival_relatedness ?: 'auto'
+    def rel_arg = !meta.survival ? '' : (surv_rel == 'frailty' ? '--survival_relatedness frailty' :
+        (rel_counts ? "--survival_relatedness ${surv_rel} --relatedness_decision relatedness/${rel_counts.name} --relatedness_analysis POOLED" : ''))
     """
     run_gxg_interaction.R \\
         --snp_list ${snp_list} \\
@@ -183,6 +198,7 @@ process GXG_ANCESTRY_HETEROGENEITY {
         --trait ${meta.trait} \\
         --model ${model} \\
         ${surv_args} \\
+        ${rel_arg} \\
         ${cov_arg} \\
         --ancestry_col ${ancestry_col} \\
         --min_stratum_n ${min_stratum_n} \\

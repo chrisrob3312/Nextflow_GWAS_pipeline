@@ -82,8 +82,8 @@ finite under monotone likelihood; penalized likelihood-ratio tests preferred ove
 |---|---|---|
 | SPACox (PMID 32589924) | skewed score, unrelated, one population | **Weak.** Assumes i.i.d. residuals; fails when hazard varies by ancestry (PMID 41102819) — exactly our case (Native American ancestry and relapse, PMID 21297632). Kept as `SPA_METHOD=empirical`. |
 | SPAmix / SPAmix_local (PMID 41102819) | skewed score in admixed samples; local-ancestry-specific tests; any trait via residuals | **Best fit; adopted** (`SPA_METHOD=retrospective`, default), made conditional on the allele counts (section 5). Our Tractor files give h and q per background directly. |
-| SPAGRM (PMID 39915470) | the retrospective approach with related samples (joint genotype distribution from the GRM) | Needed only if relatives stay in; the primary analysis is unrelated people (decided 30 Nov; built 1 Dec 2026, section 8 item 6). Not implemented. |
-| GATE (PMID 36114182) | frailty (GRM) Cox + SPA + variance ratio | The coxme path is our sensitivity analysis; its variance ratio needs the frailty model's attenuation term (supplement), not implemented. |
+| SPAGRM (PMID 39915470) | the retrospective approach with related samples (joint genotype distribution from the GRM) | Needed only if relatives stay in: an analysis is fitted on its unrelated people unless more than 5 % of its candidates are related, when `SURVIVAL_RELATEDNESS=auto` fits the frailty model instead (section 8 item 6). Not implemented: the published route if many relatives must stay. |
+| GATE (PMID 36114182) | frailty (GRM) Cox + SPA + variance ratio | The coxme path is the primary model only where more than 5 % of an analysis is related (`SURVIVAL_RELATEDNESS=auto`), else the sensitivity arm; its variance ratio needs the frailty model's attenuation term (supplement), not implemented. |
 | WtCoxG (PMID 40940456) | weighted Cox for case ascertainment, external MAFs, SPA | Not our problem: trial cohorts, no case ascertainment. |
 | GRAB (R package; listed by PMID 41102819) | implements SPACox, SPAmix, SPAGRM, WtCoxG | Owner's decision: no package call; its methods were read for correctness only. |
 | Firth / penalized LRT (PMIDs 11252585, 12210625, 23788246) | separation, few events, rare variants | **Adopted for the joint-test refit**; too slow genome-wide (SPACox reports Firth > 6,000× slower), so only below the score screen. |
@@ -129,8 +129,8 @@ the full model's information in both fits, as coxphf / logistf) when a tested ba
 `FIRTH_EVENTS_MIN` (10) events / cases among its minor-allele carriers, or the ML fit fails, warns of an
 infinite coefficient or does not converge. coxphf / logistf are not installable here, so both Firth fits are
 our own code; the unit tests check it against coxph, glm and brglm2 and the penalized score against the
-numerical gradient. With a GRM there is no refit (no coxme/GLMM likelihood comparison is attempted); the primary
-survival analysis has none (the unrelated set, section 8 item 6), so its joint test is refitted. The
+numerical gradient. With a GRM there is no refit (no coxme/GLMM likelihood comparison is attempted); a survival analysis
+fitted on its unrelated set has none (section 8 item 6), so its joint test is refitted. The
 score-screen-then-refit design is ours (Firth fallback screens are common practice, but not from these papers).
 
 ## 6. Validity floor
@@ -143,6 +143,17 @@ Defaults from section 7: `VALID_MAC_MIN = 20` (the survival saddlepoint holds to
 one from MAC 10; one setting, so the stricter value), `VALID_EVENTS_MIN = 1` (below about 0.5 expected events
 both are anti-conservative). This matches GATE's reported range (MAC ≥ 20, PMID 36114182) and the handoff
 contract's MAC 20 (the `MAC_MIN` gate, which decides what is *tested*, stays 10 until you decide).
+
+**Where the flags act (decision SP-3, 1 Dec 2026).** Variants are still tested from `MAC_MIN`, and every table keeps
+them with their flags; no p-value is changed. But for a survival or binary trait a variant counts as a hit or a lead SNP
+only through a test whose flag is 1: `P_TOTAL` through `TESTABLE_TOTAL`, `P_<anc>` through `TESTABLE_<anc>`, and
+`P_JOINT` through `TESTABLE_JOINT`, which is 1 only when every dose term the joint test tests is testable. That holds in
+the adapter's significant, heterogeneous and ancestry-specific tables, the study-term sensitivity's lead SNPs,
+`GWAS_FILTER` (`bin/filter_gwas_results.py`), the lead-SNP comparison (`bin/lead_snp_comparison.sh`), the MR-MEGA lead
+list (`bin/mrmega_lead_snps.sh`: every stratum estimate that entered the variant's meta-analysis must be testable, read
+from `<trait>.testable.tsv`) and STEP 2's counts (`lead_snps_floor.tsv`, the run record's `lead_snps.tsv` and
+`summary.md`); each says how many it left out. The pooled file's flags follow the same all-strata rule. `top_hits.tsv`
+stays the top 1000 by P, with the flags. Quantitative traits are not filtered (normal approximation, by design).
 
 ## 7. Null simulations (`tests/sim/`)
 
@@ -393,26 +404,37 @@ retrospective test lose the same amount.
 4. **Open residual — resolved 1 Dec 2026** (7.5): rerun ten times larger on two new cohorts, the total-dose test
    is 1.25× at 1e-4 overall (95 % CI 0.92–1.67) and 0.88× within the validity floor; the first run's 2.5× was
    chance plus variants below the floor. No extra restriction.
-5. **Effect sizes for meta-analysis.** SPA changes p, not `BETA`/`SE`; MR-MEGA and the pooled file use
-   `BETA_TOTAL`/`SE_TOTAL`. Options: a p-consistent SE for rare variants (`|BETA| / Φ⁻¹(1 − p/2)`), or a MAC
-   floor on what is meta-analysed.
-6. **Relatives — built 1 Dec 2026** (decision GW-11 of 30 Nov; the commit that adds `bin/unrelated_set.R`:
-   `git log --diff-filter=A -- bin/unrelated_set.R`). A standard Cox model assumes the people are independent; with
-   few relatives, leaving one of each related pair out costs little power and makes this saddlepoint (whose
-   retrospective CGF assumes unrelated genotypes) and the joint-test refit valid. So the primary survival analysis,
-   `SURVIVAL_RELATEDNESS=unrelated` (the default), is a Cox model (coxph) on one cohort-wide unrelated set, without
-   the GRM: step 1a (`bin/unrelated_set.R`) builds the set once per launch, before any survival fit, from the
-   PC-Relate kinship (a pair is related above `SURVIVAL_KIN_THRESH` = 0.0884, 2nd degree or closer; 0.0442 would also
-   drop 3rd-degree pairs), removing repeatedly the person with the most relatives still in the set (ties: the lower
-   call rate, then the ID), without reading any phenotype; each stratum's survival GWAS keeps its members of the set
-   and re-checks them (`unrelated_set`, `adapter_relatedness`), and every table says so (`## relatedness=unrelated
-   ...`; `P_JOINT_METHOD` shows the refit). When more than `SURVIVAL_REMOVED_WARN_SHARE` (5 %) of the cohort is
-   removed, the log and the run record warn that relatives are not few, and the frailty analysis should then be
-   considered as primary. The coxme frailty model on everyone is the sensitivity analysis (`ARM=survival_frailty`;
-   it stops without coxme): there the saddlepoint uses the frailty-model residuals and ignores relatedness in the
-   CGF, without GATE's variance ratio (needs its supplement's attenuation term) and without a refit; SPAGRM
-   (PMID 39915470) remains the published route if relatives must stay in a primary analysis
-   (`docs/WORKFLOW.md`, section 3).
+5. **Effect sizes for meta-analysis — built 1 Dec 2026** (decision SP-4). SPA changes p, not `BETA`/`SE`, so a
+   meta-analysis weighted by the model SE (`1 / SE²`) ignores the correction. Every 1-df test now also carries the
+   p-consistent SE, `SE_P_TOTAL` / `SE_P_<anc>` = |BETA| / Φ⁻¹(1 − p/2) (computed as |BETA| / `qnorm(p/2, lower.tail
+   = FALSE)`, so a small p keeps its precision): the SE for which 2Φ(−|BETA / SE_P|) is the reported p. The pooled file
+   (`bin/meta_analyze_strata.R`) and the MR-MEGA inputs (`bin/sumstats_to_mrmega.py`, also the K = 2 fixed-effect table)
+   weight each stratum by it, and say so (`## se_source=`); a stratum whose corrected p is larger than its normal p then
+   weighs less. The model SE stays in `SE_TOTAL` / `SE_<anc>`. Where no p-consistent SE exists, the model SE is kept:
+   BETA = 0 (0 / z), p = 1 (the corrected statistic exactly 0: the SE would be infinite and the stratum would drop out
+   of the pooled estimate instead of counting as a null effect) and p = 0 (below double precision, |z| > 37: an
+   infinite weight); the adapter counts those rows (`n_se_p_model`). A table written before 1 Dec 2026 has no `SE_P_*`:
+   the pooled file then weights every stratum by its model SE, and its header and log say so. The other option, a MAC
+   floor on what is meta-analysed, was not taken; the validity floor acts on the lead lists instead (section 6).
+6. **Relatives — built 1 Dec 2026** (decision GW-11 of 30 Nov; decisions RL-1, RL-2, the tie-break and the auto switch
+   of 1 Dec 2026). A standard Cox model assumes the people are independent; with few relatives, leaving one of each
+   related pair out costs little power and makes this saddlepoint (whose retrospective CGF assumes unrelated genotypes)
+   and the joint-test refit valid. Step 1a (`bin/unrelated_set.R`) chooses, before any fit and without reading any
+   phenotype, an unrelated set **within each analysis** (each ancestry stratum of a launch, within its `SAMPLE_SUBSET`
+   and without the heterozygosity outliers it leaves out; and POOLED, everyone), so nobody is dropped for a relative
+   who is not in that analysis: of each pair with PC-Relate kinship above `SURVIVAL_KIN_THRESH` = 0.0884 (2nd degree or
+   closer; 0.0442 would also drop 3rd-degree pairs), repeatedly the person with the most relatives still in the set
+   goes; ties: the lower call rate, then a **seeded random pick** (`SURVIVAL_TIE_SEED`, default 20261201: one uniform
+   draw per sample, the lowest draw goes; not the ID, which is formatted differently across the studies and may follow
+   enrolment, hence follow-up). With `SURVIVAL_RELATEDNESS=auto` (this study) each analysis's **primary model** follows
+   from the share its set removes: at most `SURVIVAL_REMOVED_WARN_SHARE` (5 %), Cox (coxph) on the set, without the
+   GRM (`## relatedness=unrelated ...`; `P_JOINT_METHOD` shows the refit); above it, the **Cox frailty model** (coxme)
+   on everyone with the GRM. That route has **no joint-test refit**, and **its saddlepoint ignores the relatedness**: the
+   frailty-model residuals are used, the CGF treats the people as independent, and GATE's variance ratio (it needs the
+   attenuation term of its supplement) is not applied; SPAGRM (PMID 39915470) remains the published route if many
+   relatives must stay in a primary analysis. Every table, the log and the run record say which model ran and why (the
+   share). The model auto did not choose is the sensitivity analysis (`ARM=survival_frailty`, `ARM=survival_unrelated`);
+   `SURVIVAL_RELATEDNESS=unrelated` / `frailty` choose one model for every analysis (`docs/WORKFLOW.md`, section 3).
 7. **Not corrected:** `P_HET` (χ², normal theory); quantitative traits (normal approximation, by design).
    Efficient resampling (PMID 26363037) of the final top hits would be an independent check.
 

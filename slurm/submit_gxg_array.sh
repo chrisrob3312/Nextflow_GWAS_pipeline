@@ -86,6 +86,27 @@ SAMPLE_SUBSET="${SAMPLE_SUBSET-$(rr_default SAMPLE_SUBSET)}"
 FACTOR_COVARIATES="${FACTOR_COVARIATES-$(rr_default FACTOR_COVARIATES)}"
 [[ -n "${SAMPLE_SUBSET}" ]] && SURV_ARGS+=" --sample_subset ${SAMPLE_SUBSET}"
 [[ -n "${FACTOR_COVARIATES}" ]] && SURV_ARGS+=" --factor_covariates ${FACTOR_COVARIATES}"
+# The survival GWAS's children (RL-3, decided 1 Dec 2026): GxG of a survival trait keeps the children of the primary
+# survival model of its analysis (this task's stratum, or POOLED): step 1a's unrelated set where that model is Cox on
+# it, everyone where it is the frailty model (GxG has no kinship model, and says so). Binary and quantitative traits
+# are unchanged. The heterogeneity job, all strata in one run, takes POOLED's.
+REL_ARGS=""; HET_REL_ARGS=""
+if [[ "${MODEL}" == "survival" ]]; then
+    SURV_REL="${SURVIVAL_RELATEDNESS:-$(rr_default SURVIVAL_RELATEDNESS)}"
+    REL_ARGS="--survival_relatedness ${SURV_REL}"; HET_REL_ARGS="${REL_ARGS}"
+    if [[ "${SURV_REL}" != frailty ]]; then
+        REL_DECISION="${GWAS_RESULTS}/relatedness/unrelated.counts.tsv"
+        [[ -s "${REL_DECISION}" ]] || { echo "ERROR: ${REL_DECISION} is missing (step 1a writes it; SURVIVAL_RELATEDNESS=${SURV_REL})" >&2; exit 1; }
+        REL_ARGS+=" --relatedness_decision ${REL_DECISION} --relatedness_analysis ${STRATUM}"
+        HET_REL_ARGS+=" --relatedness_decision ${REL_DECISION} --relatedness_analysis POOLED"
+    fi
+fi
+# Heterozygosity outliers (QC-3): left out of every trait, as in the GWAS (HET_OUTLIERS=exclude)
+HET_OUTLIERS="${HET_OUTLIERS:-$(rr_default HET_OUTLIERS)}"
+HET_FLAGS="${HANDOFF_DIR:-${SCRIPT_DIR}/data/handoff}/qc/heterozygosity_flags.tsv"
+HET_ARGS="--het_exclude none"
+if [[ "${HET_OUTLIERS}" == exclude ]]; then HET_ARGS="--het_flags ${HET_FLAGS} --het_exclude outliers"
+elif [[ -s "${HET_FLAGS}" ]]; then HET_ARGS="--het_flags ${HET_FLAGS} --het_exclude none"; fi
 
 # Genotypes: the handoff bundle's GWAS input, HANDOFF_DIR/genotypes/cohort.hardcall.maf01.{bed,bim,fam}, as
 # the rest of the pipeline resolves it (30 Nov 2026; this read data/genotypes/cohort before, which nothing
@@ -133,6 +154,8 @@ Rscript "${SCRIPT_DIR}/bin/run_gxg_interaction.R" \
     --trait "${TRAIT}" \
     --model "${MODEL}" \
     ${SURV_ARGS} \
+    ${REL_ARGS} \
+    ${HET_ARGS} \
     --covariates "${COVARIATES}" \
     --ancestry_col "${ANCESTRY_COL}" \
     --ancestry_config "${SCRIPT_DIR}/bin/ancestry_config.R" \
@@ -169,7 +192,7 @@ Rscript "${SCRIPT_DIR}/bin/run_gxg_interaction.R" \\
     ${LOCI_ARGS} --prune_mode ${PRUNE_MODE} --cond_p_threshold ${COND_P} \\
     --geno "${GXG_GENO}" \\
     --phenotype "${PHENO}" \\
-    --trait ${TRAIT} --model ${MODEL} ${SURV_ARGS} \\
+    --trait ${TRAIT} --model ${MODEL} ${SURV_ARGS} ${HET_REL_ARGS} ${HET_ARGS} \\
     --covariates ${COVARIATES} --ancestry_col ${ANCESTRY_COL} \\
     --ancestry_config "${SCRIPT_DIR}/bin/ancestry_config.R" --min_stratum_n ${MIN_STRATUM_N:-$(rr_default MIN_STRATUM_N)} \\
     --output_prefix "${RESULTS_DIR}/${TRAIT}.het" --threads 16

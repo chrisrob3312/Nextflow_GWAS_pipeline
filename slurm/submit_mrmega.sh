@@ -21,10 +21,12 @@
 # Usage (normally submitted by slurm/submit_full_pipeline.sh with RUN_MRMEGA=true):
 #   sbatch <site args> slurm/submit_mrmega.sh <trait>
 #   DRY_RUN=1 bash slurm/submit_mrmega.sh <trait>     logs K, pc_axes and the decision; runs nothing
-# The per-stratum MR-MEGA input (one effect per variant and stratum: BETA_TOTAL / SE_TOTAL) is
-# written by bin/sumstats_to_mrmega.py (CP-19), which also checks EA = ALT / NEA = REF against the
-# bundle's variant table. Results: results/gwas -> results/mrmega/<trait>/<trait>.mrmega.result.tsv
-# (K >= 3) or <trait>.fixed_effect.tsv (K = 2), each with "##" lines saying what it is.
+# The per-stratum MR-MEGA input (one effect per variant and stratum: BETA_TOTAL, with SE_P_TOTAL, the SE that agrees
+# with the corrected P_TOTAL, decision SP-4, 1 Dec 2026) is written by bin/sumstats_to_mrmega.py (CP-19), which also
+# checks EA = ALT / NEA = REF against the bundle's variant table. Results: results/gwas ->
+# results/mrmega/<trait>/<trait>.mrmega.result.tsv (K >= 3) or <trait>.fixed_effect.tsv (K = 2), each with "##" lines
+# saying what it is, and <trait>.testable.tsv (decision SP-3): per variant, the strata whose estimate is untestable
+# (TESTABLE_TOTAL 0), which bin/mrmega_lead_snps.sh reads to keep a lead only when every stratum behind it is testable.
 # ============================================================================
 set -euo pipefail
 
@@ -72,12 +74,30 @@ VAR_ARGS=(); [[ -s "${BIM}" ]] && VAR_ARGS=(--variants "${BIM}")
 SS_FILES=(); for s in "${PRESENT[@]}"; do SS_FILES+=("${GWAS_DIR}/${s}.sumstats.gz"); done
 rr_args "K=${K} pc_axes=${PC_AXES} mode=${MODE} strata=$(list "${PRESENT[@]}")" "${SS_FILES[@]}"
 source "${SCRIPT_DIR}/bin/activate_env.sh" gwas-py
-IN_FILES=()
+IN_FILES=(); TST_FILES=()
 for s in "${PRESENT[@]}"; do
     f="${OUT_DIR}/${s}.mrmega_in.tsv"
-    python3 "${CONVERT}" --input "${GWAS_DIR}/${s}.sumstats.gz" --output "$f" ${VAR_ARGS[@]+"${VAR_ARGS[@]}"}
-    IN_FILES+=("$f")
+    python3 "${CONVERT}" --input "${GWAS_DIR}/${s}.sumstats.gz" --output "$f" --testable_out "${OUT_DIR}/${s}.testable.tsv" ${VAR_ARGS[@]+"${VAR_ARGS[@]}"}
+    IN_FILES+=("$f"); TST_FILES+=("${OUT_DIR}/${s}.testable.tsv")
 done
+# The validity flags behind each meta-analysed variant (SP-3): <trait>.testable.tsv, one row per variant, TESTABLE = 1
+# only when every stratum estimate that entered it is testable; the strata's model (survival / binary / quantitative)
+# in its '##' lines, so the lead-SNP list knows whether the floor applies
+awk -F'\t' -v OFS='\t' -v trait="${TRAIT}" '
+    FNR == 1 { s = FILENAME; sub(/.*\//, "", s); sub(/\.testable\.tsv$/, "", s); h = 0 }
+    /^## model=/ { m = substr($0, 10); models[m] = 1; next }
+    /^##/ { next }
+    !h { h = 1; next }
+    { if (!($1 in n)) order[++k] = $1; n[$1]++
+      if ($2 != "1") { u[$1]++; us[$1] = us[$1] (us[$1] == "" ? "" : ",") s } }
+    END { mm = ""; for (x in models) mm = mm (mm == "" ? "" : ",") x
+          print "## model=" (mm == "" ? "unknown" : mm)
+          print "## rule=TESTABLE = 1 when every stratum estimate of the variant (TESTABLE_TOTAL of its total-dose test) is testable; the strata that are not in UNTESTABLE_STRATA (decision SP-3, 1 Dec 2026)"
+          print "## trait=" trait
+          print "MARKERNAME", "N_STRATA", "N_UNTESTABLE", "UNTESTABLE_STRATA", "TESTABLE"
+          for (i = 1; i <= k; i++) { v = order[i]; print v, n[v], u[v] + 0, (us[v] == "" ? "none" : us[v]), (u[v] + 0 == 0 ? 1 : 0) } }' \
+    "${TST_FILES[@]}" > "${OUT_DIR}/${TRAIT}.testable.tsv"
+echo "MR-MEGA ${TRAIT}: validity flags of $(( $(grep -vc '^##' "${OUT_DIR}/${TRAIT}.testable.tsv") - 1 )) variant(s), $(awk -F'\t' '!/^##/ && NR > 1 && $5 == 0' "${OUT_DIR}/${TRAIT}.testable.tsv" | wc -l) with an untestable stratum: ${OUT_DIR}/${TRAIT}.testable.tsv"
 
 if [[ "${MODE}" == fixed_effect ]]; then
     python3 "${CONVERT}" --fixed_effect --inputs "$(list "${IN_FILES[@]}")" --strata "$(list "${PRESENT[@]}")" \
@@ -97,7 +117,7 @@ done
 source "${SCRIPT_DIR}/bin/activate_env.sh" mrmega
 MR-MEGA -i "${LIST}" --pc "${PC_AXES}" --qt -o "${OUT_DIR}/${TRAIT}.mrmega"
 [[ -s "${OUT_DIR}/${TRAIT}.mrmega.result" ]] || { echo "ERROR: MR-MEGA wrote no ${OUT_DIR}/${TRAIT}.mrmega.result" >&2; exit 1; }
-{ printf '## method=MR-MEGA\n## pc_axes=%s\n## K=%s\n## strata=%s\n## beta_source=BETA_TOTAL\n' \
+{ printf '## method=MR-MEGA\n## pc_axes=%s\n## K=%s\n## strata=%s\n## beta_source=BETA_TOTAL\n## se_source=SE_P_TOTAL (the p-consistent SE, SP-4; each input header says)\n' \
          "${PC_AXES}" "${K}" "$(list "${PRESENT[@]}")"
   cat "${OUT_DIR}/${TRAIT}.mrmega.result"; } > "${OUT_DIR}/${TRAIT}.mrmega.result.tsv"
 echo "MR-MEGA ${TRAIT}: ${OUT_DIR}/${TRAIT}.mrmega.result.tsv (K=${K}, pc_axes=${PC_AXES})"

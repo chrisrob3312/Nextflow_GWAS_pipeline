@@ -128,6 +128,7 @@ include { VISUALIZATION       } from './subworkflows/visualization'
 include { REPORTING           } from './subworkflows/reporting'
 include { GXG_INTERACTION     } from './subworkflows/gxg'
 include { GENESIS_PCAIR_PCRELATE } from './modules/local/genesis_pcair'
+include { UNRELATED_SET as UNRELATED_SET_POOLED } from './modules/local/unrelated_set'
 
 // Utility modules
 include { SOFTWARE_VERSIONS   } from './modules/local/software_versions'
@@ -200,10 +201,24 @@ workflow {
         ch_phenotypes = GENESIS_PCAIR_PCRELATE.out.phenotype_with_pcs.map { m, p -> p }
         ch_kinship    = GENESIS_PCAIR_PCRELATE.out.grm.map { m, k -> k }.first()
         ch_unrelated  = GENESIS_PCAIR_PCRELATE.out.unrelated.map { m, f -> f }.first()
+        ch_unrel_kinship = GENESIS_PCAIR_PCRELATE.out.kinship.map { m, k -> k }.first()
         ch_versions   = ch_versions.mix(GENESIS_PCAIR_PCRELATE.out.versions)
     } else {
         ch_kinship   = Channel.value(params.kinship_matrix ? file(params.kinship_matrix) : [])
         ch_unrelated = Channel.value([])
+        ch_unrel_kinship = Channel.value(params.unrelated_kinship ? file(params.unrelated_kinship) : [])
+    }
+    // Relatives in the survival traits (RL-4, 1 Dec 2026): as the SLURM path, an unrelated set chosen within each
+    // analysis (bin/unrelated_set.R, UNRELATED_SET) and, with survival_relatedness = auto, Cox on it where at most
+    // survival_removed_warn_share of the analysis leaves it, else coxme on the GRM. The set needs the PC-Relate
+    // kinship (scaleKin = 1): PC-AiR's, or unrelated_kinship when run_pcair = false
+    if (!(params.survival_relatedness in ['auto', 'unrelated', 'frailty'])) {
+        error "survival_relatedness = '${params.survival_relatedness}': use auto, unrelated or frailty"
+    }
+    def needs_unrelated_set = survival_traits && params.survival_relatedness != 'frailty'
+    if (needs_unrelated_set && !params.run_pcair && !params.unrelated_kinship) {
+        error "survival_relatedness = ${params.survival_relatedness} chooses each analysis's unrelated set on the PC-Relate kinship " +
+              "(scaleKin = 1): set run_pcair = true, or unrelated_kinship = <kinship .rds>; survival_relatedness = frailty fits coxme on the GRM instead"
     }
 
     // =========================================================================
@@ -263,7 +278,9 @@ workflow {
         params.tractor_lat_pops,
         params.survival_analysis,
         params.time_col,
-        params.event_col
+        params.event_col,
+        params.survival_relatedness,      // RL-4: as the SLURM path's SURVIVAL_RELATEDNESS
+        ch_unrel_kinship                  // PC-Relate kinship (scaleKin = 1): each analysis's unrelated set
     )
     ch_gwas_results = GWAS_WORKFLOW.out.summary_stats
     ch_gwas_filtered = GWAS_WORKFLOW.out.filtered_results
@@ -403,6 +420,25 @@ workflow {
     }
 
     // =========================================================================
+    // THE WHOLE COHORT'S UNRELATED SET (RL-3, RL-4): the children of the primary survival model of the POOLED
+    // analysis, for GxG and PRS validation of a survival trait (the SLURM path's POOLED row of step 1a)
+    // =========================================================================
+    ch_rel_pooled = Channel.value([])
+    if (needs_unrelated_set && (params.prs_analysis || params.gxg_interaction)) {
+        UNRELATED_SET_POOLED(
+            ch_qc_genotypes.first().map { meta, bed, bim, fam -> [[group: 'POOLED'], bed, bim, fam] },
+            ch_phenotypes.first(),
+            ch_unrel_kinship,
+            params.survival_relatedness
+        )
+        ch_rel_pooled = UNRELATED_SET_POOLED.out.decision
+            .combine(ch_unrel_kinship)
+            .map { meta, counts, kept, kin -> [counts, kept, kin] }
+            .first()
+        ch_versions = ch_versions.mix(UNRELATED_SET_POOLED.out.versions)
+    }
+
+    // =========================================================================
     // PRS ANALYSIS
     // =========================================================================
     if (params.prs_analysis) {
@@ -420,7 +456,8 @@ workflow {
             params.prscsx_reference ? file(params.prscsx_reference) :
                 (params.ld_reference_dir ? file(params.ld_reference_dir) : []),
             params.prs_validation,
-            params.gxg_ancestry_col
+            params.gxg_ancestry_col,
+            ch_rel_pooled                     // RL-3: the survival validation's children
         )
         ch_prs_scores = PRS_WORKFLOW.out.prs_scores
         ch_prs_la_partial = PRS_WORKFLOW.out.la_partial
@@ -477,7 +514,8 @@ workflow {
             params.gxg_max_hits,
             params.gxg_covariates ?: params.covariate_cols,
             params.gxg_ancestry_col,
-            params.min_stratum_n
+            params.min_stratum_n,
+            ch_rel_pooled                     // RL-3: the survival GxG's children (POOLED's decision)
         )
         ch_gxg_summary = GXG_INTERACTION.out.summary
         ch_gxg_top = GXG_INTERACTION.out.top

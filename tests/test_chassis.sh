@@ -78,8 +78,15 @@ if [[ "${1:-}" == */tractor_genesis_adapter.R ]]; then
         cov=""; chr=""; prev=""; for a in "$@"; do [[ "$prev" == --covariates ]] && cov="$a"; [[ "$prev" == --chromosome ]] && chr="$a"; prev="$a"; done
         mv="FAKE_META_CHR${chr}"
         th=""; tv=""; [[ "${FAKE_TOTAL:-0}" == 1 ]] && { th=$'\tBETA_TOTAL\tSE_TOTAL\tP_TOTAL'; tv=$'\t0.1\t0.05\t0.04'; }
-        printf '%s\nCHR\tPOS\tID\tREF\tALT\tN\tP_JOINT\tMAC_EUR\tBETA_EUR\tSE_EUR\tP_EUR%s\n%s\t100\t%s:100\tA\tG\t120\t0.5\t30\t0.1\t0.05\t0.04%s\n' \
-            "${!mv:-## covariates=${cov}}" "$th" "$chr" "$chr" "$tv" | gzip > "${out}.tractor_genesis.genomic_order.tsv.gz"
+        # FAKE_LEADS=1 (SP-3): a survival table with the validity flags; chr1 a testable lead (P_TOTAL, P_JOINT 1e-9),
+        # chr2 an untestable one (P_TOTAL 1e-8, P_JOINT 1e-9, TESTABLE_TOTAL / TESTABLE_JOINT 0)
+        pj=0.5; ml=""
+        if [[ "${FAKE_LEADS:-0}" == 1 ]]; then
+            ml=$'\n## model=survival'; th=$'\tBETA_TOTAL\tSE_TOTAL\tP_TOTAL\tTESTABLE_TOTAL\tTESTABLE_JOINT'
+            case "$chr" in 1) pj=1e-9; tv=$'\t0.1\t0.05\t1e-9\t1\t1' ;; 2) pj=1e-9; tv=$'\t0.1\t0.05\t1e-8\t0\t0' ;; *) tv=$'\t0.1\t0.05\t0.04\t1\t1' ;; esac
+        fi
+        printf '%s%s\nCHR\tPOS\tID\tREF\tALT\tN\tP_JOINT\tMAC_EUR\tBETA_EUR\tSE_EUR\tP_EUR%s\n%s\t100\t%s:100\tA\tG\t120\t%s\t30\t0.1\t0.05\t0.04%s\n' \
+            "${!mv:-## covariates=${cov}}" "$ml" "$th" "$chr" "$chr" "$pj" "$tv" | gzip > "${out}.tractor_genesis.genomic_order.tsv.gz"
     fi
     # with --study_term (a survival task, COX_STUDY_TERM; 1 Dec 2026): the study tables the adapter writes next to its results
     stt=""; sn=""; ch=""; prev=""; for a in "$@"; do [[ "$prev" == --study_term ]] && stt="$a"; [[ "$prev" == --stratum ]] && sn="$a"; [[ "$prev" == --chromosome ]] && ch="$a"; prev="$a"; done
@@ -344,7 +351,7 @@ out="$(cd /tmp && env "${SITE[@]}" ARM=all "$L" --dry-run 2>&1)"; rc=$?
 [[ $rc -eq 0 && "$(grep -c '^=== ARM=' <<< "$out")" -eq 3 ]] && has "$out" "=== ARM=mrd_neg ===" && has "$out" "results/mrd_neg (RUN_LABEL=mrd_neg)" \
     && ok "ARM=all: the whole cohort, mrd_pos and mrd_neg (ARM_ALL), one launch each" || bad "arm all: rc=$rc $(grep '^===\|REFUSED' <<< "$out")"
 out="$(cd /tmp && env "${SITE[@]}" ARM=nope "$L" --dry-run 2>&1)"; rc=$?
-[[ $rc -ne 0 ]] && has "$out" "ARM=nope: no arm.nope line in" && has "$out" "(arms: mrd_pos mrd_neg pooled_unadjusted study_cohort survival_frailty)" && ok "ARM naming no arm.<label>: refused, listing the arms" || bad "arm nope: rc=$rc"
+[[ $rc -ne 0 ]] && has "$out" "ARM=nope: no arm.nope line in" && has "$out" "(arms: mrd_pos mrd_neg pooled_unadjusted study_cohort survival_frailty survival_unrelated het_keep_all)" && ok "ARM naming no arm.<label>: refused, listing the arms" || bad "arm nope: rc=$rc"
 out="$(cd /tmp && env "${SITE[@]}" QUANTITATIVE_TRAITS=mrd_level,efs "$L" --dry-run 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "efs is in both SURVIVAL_TRAITS and QUANTITATIVE_TRAITS" && ok "a trait in both model lists: refused" || bad "both lists: rc=$rc"
 out="$(cd /tmp && env "${SITE[@]}" COX_STRATA=mrd_level "$L" --dry-run 2>&1)"; rc=$?
@@ -416,12 +423,42 @@ grep -q -- '--factor_covariates cyto_risk:favorable,study_group:@largest' <<< "$
     && ok "POOLED binary task: study_group stays a factor (reference @largest), no study term" || bad "pooled binary task: $(tail -1 <<< "$out")"
 out="$(cd /tmp && env "${SITE[@]}" ARM=study_cohort "$L" 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "VARIANT_INCLUDE=results/mrmega/lead_snps.txt: ${C}/results/mrmega/lead_snps.txt is missing or lists no variant" && ok "ARM=study_cohort before the lead-SNP list exists: a launch refuses" || bad "study arm: rc=$rc $(tail -2 <<< "$out")"
-printf 'MarkerName\tChromosome\tPosition\tEA\tNEA\tNcohort\tP-value_association\n1:100:A:G\t1\t100\tG\tA\t3\t1e-9\n1:200000:A:G\t1\t200000\tG\tA\t3\t1e-10\n1:900000:A:G\t1\t900000\tG\tA\t3\t1e-8\n2:5:A:G\t2\t5\tG\tA\t3\t0.5\n' > "${W}/m.result"
-out="$("${C}/bin/mrmega_lead_snps.sh" --output "${W}/lead.txt" "${W}/m.result" 2>&1)"; rc=$?
+printf 'MarkerName\tChromosome\tPosition\tEA\tNEA\tNcohort\tP-value_association\n1:100:A:G\t1\t100\tG\tA\t3\t1e-9\n1:200000:A:G\t1\t200000\tG\tA\t3\t1e-10\n1:900000:A:G\t1\t900000\tG\tA\t3\t1e-8\n2:5:A:G\t2\t5\tG\tA\t3\t0.5\n' > "${W}/os.mrmega.result"
+# the validity flags slurm/submit_mrmega.sh writes beside each result (decision SP-3, 1 Dec 2026): all testable here
+tflags() {   # tflags FILE MODEL [untestable_id:strata ...]
+    local f="$1" model="$2"; shift 2
+    { printf '## model=%s\n## trait=os\nMARKERNAME\tN_STRATA\tN_UNTESTABLE\tUNTESTABLE_STRATA\tTESTABLE\n' "$model"
+      for v in 1:100:A:G 1:200000:A:G 1:900000:A:G 2:5:A:G 2:200:A:G 3:300:A:G; do
+          local u="none"; for x in "$@"; do [[ "${x%%=*}" == "$v" ]] && u="${x#*=}"; done
+          [[ "$u" == none ]] && printf '%s\t3\t0\tnone\t1\n' "$v" || printf '%s\t3\t1\t%s\t0\n' "$v" "$u"
+      done; } > "$f"
+}
+tflags "${W}/os.testable.tsv" survival
+out="$("${C}/bin/mrmega_lead_snps.sh" --output "${W}/lead.txt" "${W}/os.mrmega.result" 2>&1)"; rc=$?
 [[ $rc -eq 0 && "$(grep -v '^#' "${W}/lead.txt" | paste -sd, -)" == "1:200000:A:G,1:900000:A:G" ]] && has "$out" "3 variant(s) below P = 1e-5" \
     && ok "mrmega_lead_snps.sh: below LEAD_SNP_P (1e-5, the settings file), one lead per 500 kb (1:100 sits within 500 kb of the stronger 1:200000)" || bad "lead snps: rc=$rc $out $(cat "${W}/lead.txt")"
-"${C}/bin/mrmega_lead_snps.sh" --p 1e-12 --output "${W}/lead0.txt" "${W}/m.result" >/dev/null 2>&1; rc=$?
+"${C}/bin/mrmega_lead_snps.sh" --p 1e-12 --output "${W}/lead0.txt" "${W}/os.mrmega.result" >/dev/null 2>&1; rc=$?
 [[ $rc -eq 1 && ! -e "${W}/lead0.txt" ]] && ok "mrmega_lead_snps.sh: nothing below P: exit 1, no file (no arm on an empty list)" || bad "lead none: rc=$rc"
+# SP-3: a lead of a survival (or binary) trait counts only when every stratum estimate behind it is testable
+mkdir -p "${W}/floor" "${W}/floor_q" "${W}/nofloor"
+cp "${W}/os.mrmega.result" "${W}/floor/"; cp "${W}/os.mrmega.result" "${W}/floor_q/"; cp "${W}/os.mrmega.result" "${W}/nofloor/"
+tflags "${W}/floor/os.testable.tsv" survival "1:200000:A:G=AFR"
+out="$("${C}/bin/mrmega_lead_snps.sh" --output "${W}/floor/lead.txt" "${W}/floor/os.mrmega.result" 2>&1)"; rc=$?
+[[ $rc -eq 0 && "$(grep -v '^#' "${W}/floor/lead.txt" | paste -sd, -)" == "1:100:A:G,1:900000:A:G" ]] \
+    && has "$out" "Validity floor: 1 variant(s) below P = 1e-5 left out, a stratum estimate behind each untestable: 1:200000:A:G (untestable in AFR)" \
+    && has "$out" "(2 variant(s) below P = 1e-5 with every stratum testable; 1 left out as untestable)" \
+    && grep -q '^# validity floor (SP-3): a lead counts only when every stratum estimate behind it is testable; 1 left out as untestable$' "${W}/floor/lead.txt" \
+    && ok "SP-3 mrmega_lead_snps.sh: survival, 1:200000 untestable in AFR: left out, counted and named (log and the list's '#' line); 1:100 then leads its locus" || bad "lead floor: rc=$rc $out $(cat "${W}/floor/lead.txt" 2>&1)"
+tflags "${W}/floor_q/os.testable.tsv" quantitative "1:200000:A:G=AFR"
+out="$("${C}/bin/mrmega_lead_snps.sh" --output "${W}/floor_q/lead.txt" "${W}/floor_q/os.mrmega.result" 2>&1)"; rc=$?
+[[ $rc -eq 0 && "$(grep -v '^#' "${W}/floor_q/lead.txt" | paste -sd, -)" == "1:200000:A:G,1:900000:A:G" ]] \
+    && grep -q 'os.mrmega.result: not applied (model quantitative: the floor concerns survival and binary traits)' "${W}/floor_q/lead.txt" \
+    && ok "SP-3 mrmega_lead_snps.sh: a quantitative trait's flags ('## model=quantitative') do not filter, and the list says so" || bad "lead floor quantitative: rc=$rc $out"
+out="$("${C}/bin/mrmega_lead_snps.sh" --output "${W}/nofloor/lead.txt" "${W}/nofloor/os.mrmega.result" 2>&1)"; rc=$?
+out2="$("${C}/bin/mrmega_lead_snps.sh" --no_validity_floor --output "${W}/nofloor/lead2.txt" "${W}/nofloor/os.mrmega.result" 2>&1)"; rc2=$?
+[[ $rc -eq 1 && ! -e "${W}/nofloor/lead.txt" && $rc2 -eq 0 && "$(grep -v '^#' "${W}/nofloor/lead2.txt" | paste -sd, -)" == "1:200000:A:G,1:900000:A:G" ]] \
+    && has "$out" "no ${W}/nofloor/os.testable.tsv (the validity flags slurm/submit_mrmega.sh writes since 1 Dec 2026)" && grep -q 'not applied (--no_validity_floor)' "${W}/nofloor/lead2.txt" \
+    && ok "SP-3 mrmega_lead_snps.sh: a result without its <trait>.testable.tsv is refused (exit 1, no list); --no_validity_floor lists it and says the floor was not applied" || bad "lead no flags: rc=$rc/$rc2 $out $out2"
 # 30 Nov 2026: the K = 2 path. The fixed-effect table pools only variants in both strata (CP-23: one
 # stratum's estimate is never shown as pooled), and the lead-SNP script reads it, and an MR-MEGA
 # .result.tsv with its '##' lines, by column name
@@ -437,8 +474,8 @@ if python3 -c 'import pandas' >/dev/null 2>&1; then
     out="$("${C}/bin/mrmega_lead_snps.sh" --p 1e-5 --output "${W}/lead_fe.txt" "${W}/os.fixed_effect.tsv" 2>&1)"; rc=$?
     [[ $rc -eq 0 && "$(grep -v '^#' "${W}/lead_fe.txt" | paste -sd, -)" == "1:100:A:G" ]] && has "$out" "1 variant(s) below P = 1e-5" \
         && ok "mrmega_lead_snps.sh reads <trait>.fixed_effect.tsv ('##' lines, MARKERNAME / CHROMOSOME / POSITION / P): the pooled lead only, not the single-stratum variant" || bad "lead fixed effect: rc=$rc $out"
-    { printf '## method=MR-MEGA\n## pc_axes=1\n'; cat "${W}/m.result"; } > "${W}/m.result.tsv"
-    out="$("${C}/bin/mrmega_lead_snps.sh" --output "${W}/lead_tsv.txt" "${W}/m.result.tsv" 2>&1)"; rc=$?
+    { printf '## method=MR-MEGA\n## pc_axes=1\n'; cat "${W}/os.mrmega.result"; } > "${W}/os.mrmega.result.tsv"
+    out="$("${C}/bin/mrmega_lead_snps.sh" --output "${W}/lead_tsv.txt" "${W}/os.mrmega.result.tsv" 2>&1)"; rc=$?
     [[ $rc -eq 0 && "$(grep -v '^#' "${W}/lead_tsv.txt" | paste -sd, -)" == "1:200000:A:G,1:900000:A:G" ]] && ok "... and an MR-MEGA .result.tsv with its '##' lines, as the plain .result" || bad "lead result.tsv: rc=$rc $out"
 fi
 
@@ -471,7 +508,7 @@ row() { awk -F'\t' -v id="$1" '!/^##/ && $1 == id {print $10 "|" $11 "|" $12}' "
     && has "$out" "WARNING: 1 lead SNP(s) not in the comparison model, counted as not holding: 4:400:T:C" \
     && ok "a lead SNP missing from the comparison model: said so (note, count, warning), never counted as holding" || bad "missing: $(row 4:400:T:C "${TD}/cmp.tsv") $out"
 [[ "$(row 5:500:A:C "${TD}/cmp.tsv")" == "NA|no|untested_in_comparison" ]] && ok "NA in the comparison model: untested, does not hold" || bad "untested: $(row 5:500:A:C "${TD}/cmp.tsv")"
-grep -qx '## holds_rule=same direction (BETA_TOTAL of the same sign, neither 0) AND P_TOTAL < 0.05 in the comparison model (P = 0.05 does not hold); a lead SNP missing from, or untested in, the comparison model does not hold' "${TD}/cmp.tsv" \
+grep -qx '## holds_rule=same direction (BETA_TOTAL of the same sign, neither 0) AND P_TOTAL < 0.05 in the comparison model (P = 0.05 does not hold); a lead SNP missing from, untested in, or (survival / binary) untestable in the comparison model does not hold' "${TD}/cmp.tsv" \
     && [[ "$(grep '^## n_\(lead\|holds\|does_not_hold\)=' "${TD}/cmp.tsv" | paste -sd'|' -)" == "## n_lead=5|## n_holds=1|## n_does_not_hold=2" ]] \
     && grep -qx '## covariates_comparison_only=study_group_REDIAL' "${TD}/cmp.tsv" && grep -qx '## covariates_primary_only=none' "${TD}/cmp.tsv" \
     && ok "the header states the rule, the counts and the covariates only the comparison model has (study_group_REDIAL)" || bad "header: $(grep '^##' "${TD}/cmp.tsv")"
@@ -490,6 +527,31 @@ out="$("$LC" --all --primary "${TD}/primary_na.gz" --comparison "${TD}/compariso
 out="$("$LC" --all --p 1e-5 --primary "${TD}/primary.gz" --comparison "${TD}/comparison.gz" --output "${TD}/x.tsv" 2>&1)"; rc=$?
 [[ $rc -eq 2 ]] && has "$out" "--p and --all together" && ok "--all with --p: refused (exit 2)" || bad "--all --p: rc=$rc $out"
 grep -q -- '--primary "${PRIMARY_SS}" --all' "${C}/slurm/submit_full_pipeline.sh" && ok "STEP 2 builds the study-cohort table with --all" || bad "STEP 2 does not pass --all"
+# SP-3 (1 Dec 2026): for a survival or binary trait ('## model='), a lead whose primary test is untestable (TESTABLE_TOTAL 0)
+# is left out, counted and named; one untestable in the comparison model does not hold. A quantitative trait: not filtered
+{ printf '## trait=os\n## model=survival\n## covariates=sex,cyto_risk_unfavorable,PC1\n'
+  printf 'STRATUM\tCHR\tPOS\tID\tREF\tALT\tBETA_TOTAL\tSE_TOTAL\tP_TOTAL\tTESTABLE_TOTAL\n'
+  printf 'POOLED\t1\t100\t1:100:A:G\tA\tG\t0.50\t0.08\t1e-8\t1\n'          # holds
+  printf 'POOLED\t2\t200\t2:200:C:T\tC\tT\t0.30\t0.06\t1e-7\t0\n'          # untestable in the primary: left out
+  printf 'POOLED\t3\t300\t3:300:G:A\tG\tA\t-0.20\t0.04\t2e-6\t1\n'; } > "${TD}/prim_floor.tsv"      # untestable in the comparison
+{ printf '## trait=os\n## model=survival\n## covariates=sex,cyto_risk_unfavorable,PC1,study_group_REDIAL\n'
+  printf 'ID\tBETA_TOTAL\tSE_TOTAL\tP_TOTAL\tTESTABLE_TOTAL\n1:100:A:G\t0.40\t0.09\t0.001\t1\n2:200:C:T\t0.20\t0.07\t0.01\t1\n3:300:G:A\t-0.30\t0.05\t0.001\t0\n'; } > "${TD}/comp_floor.tsv"
+out="$("$LC" --primary "${TD}/prim_floor.tsv" --comparison "${TD}/comp_floor.tsv" --output "${TD}/floor.tsv" 2>&1)"; rc=$?
+[[ $rc -eq 0 && "$(grep -v '^##' "${TD}/floor.tsv" | awk -F'\t' 'NR > 1 {print $1}' | paste -sd, -)" == "1:100:A:G,3:300:G:A" ]] \
+    && [[ "$(row 1:100:A:G "${TD}/floor.tsv")" == "yes|yes|holds" && "$(row 3:300:G:A "${TD}/floor.tsv")" == "NA|no|untestable_in_comparison" ]] \
+    && grep -qx '## n_excluded_untestable=1' "${TD}/floor.tsv" && grep -qx '## n_untestable_in_comparison=1' "${TD}/floor.tsv" && grep -qx '## n_lead=2' "${TD}/floor.tsv" \
+    && grep -q '^## validity_floor=applied (survival trait, decision SP-3): a lead SNP whose primary TESTABLE_TOTAL is 0 is left out' "${TD}/floor.tsv" \
+    && has "$out" "Validity floor: 1 lead SNP(s) left out, their primary test untestable (TESTABLE_TOTAL 0): 2:200:C:T" \
+    && has "$out" "1 left out as untestable in the primary (the validity floor)" \
+    && ok "SP-3 lead_snp_comparison.sh (survival): a lead untestable in the primary (2:200) left out, counted and named; one untestable in the comparison (3:300) listed, does not hold" || bad "comparison floor: rc=$rc $out $(cat "${TD}/floor.tsv")"
+sed 's/^## model=survival/## model=quantitative/' "${TD}/prim_floor.tsv" > "${TD}/prim_q.tsv"; sed 's/^## model=survival/## model=quantitative/' "${TD}/comp_floor.tsv" > "${TD}/comp_q.tsv"
+out="$("$LC" --primary "${TD}/prim_q.tsv" --comparison "${TD}/comp_q.tsv" --output "${TD}/floor_q.tsv" 2>&1)"; rc=$?
+[[ $rc -eq 0 && "$(grep -v '^##' "${TD}/floor_q.tsv" | awk -F'\t' 'NR > 1 {print $1}' | paste -sd, -)" == "1:100:A:G,2:200:C:T,3:300:G:A" ]] \
+    && grep -qx '## validity_floor=not applied (model quantitative: the floor concerns survival and binary traits)' "${TD}/floor_q.tsv" && grep -qx '## n_excluded_untestable=0' "${TD}/floor_q.tsv" \
+    && [[ "$(row 3:300:G:A "${TD}/floor_q.tsv")" == "yes|yes|holds" ]] \
+    && ok "SP-3 lead_snp_comparison.sh (quantitative): the flags are not read; every lead listed (3:300 holds), '## validity_floor=not applied'" || bad "comparison floor q: rc=$rc $out"
+grep -qx '## validity_floor=not applied (model unknown: the floor concerns survival and binary traits)' "${TD}/cmp.tsv" \
+    && ok "... a table without '## model=' (written before 30 Nov 2026): not applied, and the header says so" || bad "comparison floor unknown: $(grep validity_floor "${TD}/cmp.tsv")"
 zcat "${TD}/comparison.gz" | sed 's/^P_TOTAL/P_X/' > "${TD}/nop.tsv"
 out="$("$LC" --primary "${TD}/primary.gz" --comparison "${TD}/nop.tsv" --output "${TD}/x.tsv" 2>&1)"; rc=$?
 [[ $rc -eq 1 && ! -e "${TD}/x.tsv" ]] && has "$out" "${TD}/nop.tsv lacks column(s) P_TOTAL" && ok "a comparison table without P_TOTAL: exit 1, naming the column, no table" || bad "no P_TOTAL: rc=$rc $out"
@@ -778,8 +840,8 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !requireNam
     out="$(cd /tmp && DRY_RUN=1 bash "$G" EUR mrd binary 2>&1 | grep '^\[DRY-RUN\]')"
     o2="$(cd /tmp && DRY_RUN=1 bash "$G" EUR os survival 2>&1 | grep '^\[DRY-RUN\]')"
     has "$out" "--phenotype ${C}/results/pcair/EUR.phenotypes.with_pcs.tsv" && has "$out" "--kinship ${C}/results/pcair/cohort.pcrelate.grm.rds" \
-        && has "$o2" "--unrelated_kinship ${C}/results/pcair/cohort.pcrelate.kinship.rds" && ! has "$o2" "--kinship " \
-        && ok "GWAS EUR task: within-stratum phenotype and the shipped GRM (binary); a survival task the shipped kinship, for its unrelated set" || bad "gwas inputs: $out / $o2"
+        && has "$o2" "--unrelated_kinship ${C}/results/pcair/cohort.pcrelate.kinship.rds" && has "$o2" "--kinship ${C}/results/pcair/cohort.pcrelate.grm.rds" \
+        && ok "GWAS EUR task: within-stratum phenotype and the shipped GRM (binary); a survival task (auto) the shipped kinship, for its unrelated set, and the GRM, should step 1a choose the frailty model" || bad "gwas inputs: $out / $o2"
     out="$(cd /tmp && DRY_RUN=1 bash "$G" POOLED os survival 2>&1)"   # POOLED has no ancestries.txt in the fixture; only check the phenotype choice
     has "$out" "Phenotype: ${C}/results/pcair/cohort.phenotypes.with_pcs.tsv" && ok "POOLED task: cohort PCs" || bad "pooled pheno: $(grep Phenotype <<< "$out")"
     mv "${C}/data/handoff/structure/strata/AMR.pcair.pcs.tsv" "${W}/AMR.away"
@@ -1246,6 +1308,21 @@ if python3 -c 'import pandas' >/dev/null 2>&1; then
         && ok "the variant list carries LOCUS, LOCUS_INDEX and IS_INDEX" || bad "variant list: $(zcat "${TD}/o.tsv.gz")"
     out="$(python3 -I "${C}/bin/filter_gwas_results.py" --input "${TD}/s.tsv" --output "${TD}/w.tsv.gz" --significant "${TD}/w.significant.tsv" --window-kb 50 2>&1)"
     [[ "$(grep -vc '^##' "${TD}/w.loci.tsv")" -eq 6 ]] && grep -qx '## window_kb=50' "${TD}/w.loci.tsv" && ok "--window-kb 50: each EUR variant its own locus" || bad "window 50: $(cat "${TD}/w.loci.tsv")"
+    # SP-3 (1 Dec 2026): a survival (or binary) table lists a variant only through a testable test: P_JOINT by TESTABLE_JOINT,
+    # P_TOTAL by TESTABLE_TOTAL; how many were left out in the log and the locus table. A quantitative table: not filtered
+    { printf '## model=survival\nCHR\tPOS\tID\tP_JOINT\tP_TOTAL\tTESTABLE_JOINT\tTESTABLE_TOTAL\tSTRATUM\n'
+      printf '1\t1000000\ta\t1e-9\t1e-9\t1\t1\tEUR\n1\t3000000\tb\t1e-8\t1e-8\t0\t1\tEUR\n2\t1000000\tc\t2e-6\t2e-6\t1\t0\tEUR\n3\t1000000\td\t3e-6\t3e-6\t0\t0\tEUR\n4\t1000000\te\t0.5\t0.5\t0\t0\tEUR\n'; } > "${TD}/f.tsv"
+    out="$(python3 -I "${C}/bin/filter_gwas_results.py" --input "${TD}/f.tsv" --output "${TD}/f.tsv.gz" --significant "${TD}/f.significant.tsv" 2>&1)"
+    out2="$(python3 -I "${C}/bin/filter_gwas_results.py" --input "${TD}/f.tsv" --output "${TD}/t.tsv.gz" --significant "${TD}/t.significant.tsv" --p-col P_TOTAL 2>&1)"
+    sed 's/^## model=survival/## model=quantitative/' "${TD}/f.tsv" > "${TD}/q.tsv"
+    out3="$(python3 -I "${C}/bin/filter_gwas_results.py" --input "${TD}/q.tsv" --output "${TD}/q.tsv.gz" --significant "${TD}/q.significant.tsv" 2>&1)"
+    [[ "$(zcat "${TD}/f.tsv.gz" | awk -F'\t' 'NR > 1 {print $3}' | paste -sd, -)" == "a,c" && "$(awk -F'\t' 'NR > 1 {print $3}' "${TD}/f.significant.tsv" | paste -sd, -)" == "a" ]] \
+        && has "$out" "Validity floor: applied (survival trait): a variant is listed only when TESTABLE_JOINT = 1; left out as untestable: 2 suggestive, 1 genome-wide significant" \
+        && grep -qx '## n_excluded_untestable=2' "${TD}/f.loci.tsv" && grep -q '^## validity_floor=applied (survival trait)' "${TD}/f.loci.tsv" \
+        && [[ "$(zcat "${TD}/t.tsv.gz" | awk -F'\t' 'NR > 1 {print $3}' | paste -sd, -)" == "a,b" ]] && has "$out2" "a variant is listed only when TESTABLE_TOTAL = 1; left out as untestable: 2 suggestive, 0 genome-wide significant" \
+        && [[ "$(zcat "${TD}/q.tsv.gz" | awk -F'\t' 'NR > 1 {print $3}' | paste -sd, -)" == "a,b,c,d" ]] && has "$out3" "Validity floor: not applied (model quantitative: the floor concerns survival and binary traits)" \
+        && ok "SP-3 filter_gwas_results.py: survival, P_JOINT by TESTABLE_JOINT (b, d out: 2 suggestive, 1 significant, counted in the log and the locus table), --p-col P_TOTAL by TESTABLE_TOTAL; quantitative: not filtered" \
+        || bad "filter floor: $out | $out2 | $out3"
 fi
 grep -q 'path("${prefix}.loci.tsv"),        emit: loci' "${C}/modules/local/gwas_filter/main.nf" && ok "Nextflow GWAS_FILTER emits the locus table" || bad "module loci"
 
@@ -1278,6 +1355,23 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
         && ok "a stratum skipped below MIN_STRATUM_N: left out, and named in ## strata_skipped=" || bad "skipped stratum: CX=$CX $(zcat "$P" 2>&1 | head -3)"
     [[ "$(awk -F'\t' 'NR > 1 {print $2 ":" $3}' "$LG" | paste -sd, -)" == "EUR:P_JOINT,EUR:P_TOTAL,AMR:P_JOINT,AMR:P_TOTAL" && -s "${C}/results/gwas/os/qq/AMR.P_TOTAL.qq.png" ]] \
         && ok "... with P_TOTAL in the tables: P_JOINT and P_TOTAL plotted and their lambdas filed, for the analysed strata only (not the skipped AFR)" || bad "qq P_TOTAL: $(cat "$LG")"
+    # SP-3 (1 Dec 2026): STEP 2 counts, per stratum and the pooled file, the variants below LEAD_SNP_P and those only through an
+    # untestable test (lead_snps_floor.tsv; the run record's lead_snps.tsv and summary.md). A table without '## model=': NA
+    FT="${C}/results/gwas/os/lead_snps_floor.tsv"
+    [[ "$(head -1 "$FT" 2>/dev/null)" == $'trait\tstratum\tmodel\tp_col\tthreshold\tn_below\tn_untestable\tn_listed' ]] \
+        && grep -qx $'os\tEUR\tunknown\tP_TOTAL\t1e-5\t0\tNA\t0' "$FT" && grep -qx $'os\tEUR\tunknown\tP_JOINT\t1e-5\t0\tNA\t0' "$FT" && ! grep -q $'\tAFR\t' "$FT" \
+        && grep -qx '## Lead SNPs and the validity floor (SP-3)' "${RD}/summary.md" && grep -qF '| os | EUR | unknown | P_TOTAL < 1e-5 | 0 | NA | 0 |' "${RD}/summary.md" \
+        && ok "SP-3 STEP 2: lead_snps_floor.tsv per analysed stratum (not the skipped AFR) and P column; a table without '## model=' not filtered (NA); summary.md's lead-SNP section" || bad "floor counts: $(cat "$FT" 2>&1) $(grep -A6 'Lead SNPs and the validity' "${RD}/summary.md")"
+    e2e STRATA_LIST=EUR,AMR FAKE_LEADS=1
+    [[ "$CX" == 0 ]] && grep -qx $'os\tEUR\tsurvival\tP_TOTAL\t1e-5\t2\t1\t1' "$FT" && grep -qx $'os\tEUR\tsurvival\tP_JOINT\t1e-5\t2\t1\t1' "$FT" \
+        && grep -qx $'os\tAMR\tsurvival\tP_TOTAL\t1e-5\t2\t1\t1' "$FT" && grep -q $'^os\tPOOLED.ivw_descriptive\tsurvival\tP_TOTAL\t1e-5\t' "$FT" \
+        && grep -qF '| os | EUR | survival | P_TOTAL < 1e-5 | 2 | 1 | 1 |' "${RD}/summary.md" && [[ "$(grep -c $'^os\t' "${RD}/lead_snps.tsv")" -eq 5 ]] \
+        && ok "SP-3 STEP 2, a survival table: chr1's lead testable, chr2's not: 2 below, 1 left out, 1 listed per stratum and P column; the pooled file's P_TOTAL row; lead_snps.tsv and summary.md" \
+        || bad "floor counts survival: CX=$CX $(cat "$FT" 2>&1) $(tail -5 <<< "$CL")"
+    PL="$(zcat "$P" | grep '^##')"
+    grep -qx '## model=survival' <<< "$PL" && grep -q '^## se_source=SE_TOTAL / SE_<anc>: the model SE (an input table has no SE_P_\* columns' <<< "$PL" && grep -q '^## validity_floor=' <<< "$PL" \
+        && [[ "$(zcat "$P" | awk -F'\t' '/^##/ {next} !h {h = 1; for (i = 1; i <= NF; i++) { if ($i == "TESTABLE_TOTAL") c = i; if ($i == "ID") d = i }; next} $d == "2:100" {print $c}')" == 0 ]] \
+        && ok "SP-3 / SP-4 in STEP 2's pooled file: '## model=survival', '## se_source=' (these stub tables have no SE_P_*: the model SE, said so), TESTABLE_TOTAL 0 where a stratum's was" || bad "pooled flags: $PL"
     e2e STRATA_LIST=EUR,AFR,AMR FAKE_NO_OUTPUT=AMR
     [[ "$CX" == 1 ]] && has "$CL" "ERROR: stratum AMR: no results for 22 chromosome(s): chr1 chr2" \
         && ok "one stratum's chromosome files gone: STEP 2 exits non-zero naming the stratum (no silent continue)" || bad "missing stratum: CX=$CX $CL"
@@ -1510,14 +1604,27 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
         && grep -q '^## spa=retrospective SPA (SPAmix-local: .*given each background.s allele count: double saddlepoint) for |z| >= 2, its normal approximation below; P_\*_NORMAL = the model-based normal p (diagnostic only)$' <<< "$H" \
         && grep -q '^## p_joint=score test; below 1e-04 (two or more dose terms) replaced by the likelihood-ratio refit (coxph; Firth when .* < 10 events' <<< "$H" \
         && grep -qx '## validity_floor=TESTABLE_\* = 1 when MAC >= 20 and >= 1 expected events among the minor-allele carriers (carriers x events / N; the observed count is EV_CARRIER_\*); flags only, no p-value is changed' <<< "$H" \
-        && [[ "$(tr '\t' ' ' <<< "$HDR" | sed 's/.* I2 //')" == "P_JOINT_SCORE P_JOINT_METHOD P_JOINT_ACAT P_TOTAL_NORMAL P_AFR_NORMAL P_EUR_NORMAL EV_CARRIER_TOTAL EV_CARRIER_AFR EV_CARRIER_EUR TESTABLE_TOTAL TESTABLE_AFR TESTABLE_EUR" ]] \
+        && [[ "$(tr '\t' ' ' <<< "$HDR" | sed 's/.* I2 //')" == "P_JOINT_SCORE P_JOINT_METHOD P_JOINT_ACAT P_TOTAL_NORMAL P_AFR_NORMAL P_EUR_NORMAL EV_CARRIER_TOTAL EV_CARRIER_AFR EV_CARRIER_EUR TESTABLE_TOTAL TESTABLE_AFR TESTABLE_EUR TESTABLE_JOINT SE_P_TOTAL SE_P_AFR SE_P_EUR" ]] \
         && grep -qx $'assoc_model\ttractor' "${TD}/d/chr22.run_counts.tsv" && grep -qx $'spa_method\tretrospective' "${TD}/d/chr22.run_counts.tsv" && grep -qP '^n_spa\t\d+$' "${TD}/d/chr22.run_counts.tsv" \
-        && ok "default (tractor, survival): '## assoc_model / spa / p_joint / validity_floor', the correction columns after I2, the counts in run_counts.tsv" || bad "spa default: rc=$rc $(tail -3 <<< "$out") | $H"
+        && ok "default (tractor, survival): '## assoc_model / spa / p_joint / validity_floor', the correction columns after I2 (TESTABLE_JOINT and SE_P_* last, 1 Dec 2026), the counts in run_counts.tsv" || bad "spa default: rc=$rc $(tail -3 <<< "$out") | $H"
     chk="$("${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages(library(data.table)); a <- fread(commandArgs(TRUE)[1])
             sc <- a$P_JOINT_METHOD == "score"; one <- a$DF_JOINT == 1 & !is.na(a$DF_JOINT)
             cat(all(a$P_JOINT[sc] == a$P_JOINT_SCORE[sc], na.rm = TRUE), all(a$P_JOINT_METHOD %in% c("score", "1df", "spa_1df", "lrt", "firth_lrt", NA)),
                 all(abs(a$P_TOTAL_NORMAL - 2 * pnorm(-abs(a$BETA_TOTAL / a$SE_TOTAL))) < 1e-12, na.rm = TRUE), all(a$TESTABLE_TOTAL %in% 0:1), "\n")' "$O" 2>&1)"
     [[ "$chk" == "TRUE TRUE TRUE TRUE " ]] && ok "every row: P_JOINT is the score p where P_JOINT_METHOD says score; P_TOTAL_NORMAL = 2 Phi(-|BETA_TOTAL / SE_TOTAL|); TESTABLE 0/1" || bad "rows: $chk"
+    # SP-4 (1 Dec 2026): SE_P_* is the SE that gives back the reported (corrected) p, |BETA| / qnorm(1 - P/2); the model SE
+    # where there is none (BETA 0, P 1); SP-3: TESTABLE_JOINT is 1 only when every dose term the joint test tests is testable
+    chk="$("${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages(library(data.table)); a <- fread(commandArgs(TRUE)[1])
+            ok1 <- function(b, se, p, sem) { k <- !is.na(b) & !is.na(p) & b != 0 & p > 0 & p < 1
+                     c(all(abs(2 * pnorm(-abs(b[k] / se[k])) / p[k] - 1) < 1e-6), all(se[!is.na(b) & !is.na(p) & (b == 0 | p >= 1)] == sem[!is.na(b) & !is.na(p) & (b == 0 | p >= 1)]),
+                       sum(k) > 0) }
+            sp <- a$P_TOTAL != a$P_TOTAL_NORMAL & !is.na(a$P_TOTAL)
+            two <- a$DF_JOINT == 2 & !is.na(a$DF_JOINT)
+            cat(all(ok1(a$BETA_TOTAL, a$SE_P_TOTAL, a$P_TOTAL, a$SE_TOTAL)), all(ok1(a$BETA_AFR, a$SE_P_AFR, a$P_AFR, a$SE_AFR)), all(ok1(a$BETA_EUR, a$SE_P_EUR, a$P_EUR, a$SE_EUR)),
+                sum(sp) > 0 && any(abs(a$SE_P_TOTAL[sp] - a$SE_TOTAL[sp]) > 1e-9),
+                all(a$TESTABLE_JOINT[two] == as.integer(a$TESTABLE_AFR[two] == 1L & a$TESTABLE_EUR[two] == 1L), na.rm = TRUE), all(a$TESTABLE_JOINT %in% c(0L, 1L, NA)), "\n")' "$O" 2>&1)"
+    [[ "$chk" == "TRUE TRUE TRUE TRUE TRUE TRUE " ]] \
+        && ok "SP-4: SE_P_TOTAL / SE_P_AFR / SE_P_EUR give back each reported P (2 Phi(-|BETA / SE_P|) = P), and differ from the model SE where the saddlepoint moved P; SP-3: TESTABLE_JOINT = every tested dose term testable" || bad "se_p / testable_joint: $chk"
     out="$(ad --spa_method none --joint_refit_p 0 --output_prefix n/chr22)"; rc=$?
     chk="$("${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages(library(data.table)); a <- fread(commandArgs(TRUE)[1])
             cat(identical(a$P_TOTAL, a$P_TOTAL_NORMAL), identical(a$P_AFR, a$P_AFR_NORMAL), identical(a$P_EUR, a$P_EUR_NORMAL), all(a$P_JOINT == a$P_JOINT_SCORE | a$DF_JOINT == 1, na.rm = TRUE), "\n")' \
@@ -1536,7 +1643,7 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
     chk="$("${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages(library(data.table)); a <- fread(commandArgs(TRUE)[1]); b <- fread(commandArgs(TRUE)[2]); m <- fread(commandArgs(TRUE)[3])
             cat(paste(names(a), collapse = " "), "|", identical(a$P_TOTAL, b$P_TOTAL[match(a$ID, b$ID)]), !is.unsorted(m$P_TOTAL, na.rm = TRUE), "\n")' \
             "$S" "$O" "${TD}/s/chr22.tractor_genesis.tsv.gz" 2>&1)"
-    [[ $rc -eq 0 && "$chk" == "STRATUM CHR POS ID REF ALT N MAC_STRATUM EAF BETA_TOTAL SE_TOTAL P_TOTAL P_TOTAL_NORMAL EV_CARRIER_TOTAL TESTABLE_TOTAL | TRUE TRUE " ]] \
+    [[ $rc -eq 0 && "$chk" == "STRATUM CHR POS ID REF ALT N MAC_STRATUM EAF BETA_TOTAL SE_TOTAL P_TOTAL P_TOTAL_NORMAL EV_CARRIER_TOTAL TESTABLE_TOTAL SE_P_TOTAL | TRUE TRUE " ]] \
         && grep -q '^## method=standard GWAS: total-dose 1-df score test, no local-ancestry term; null: Cox' <<< "$(zcat "$S")" && grep -qx $'assoc_model\tstandard' "${TD}/s/chr22.run_counts.tsv" \
         && has "$out" "Main results (sorted by P_TOTAL)" \
         && ok "--assoc_model standard: the total-dose columns only, P_TOTAL identical to the tractor run's, main file sorted on P_TOTAL, '## method=standard GWAS'" || bad "standard: rc=$rc $chk"
@@ -1544,6 +1651,20 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
     zcat "$S" | sed 's/^TOY\t/STD1\t/' | gzip > "${TD}/meta/STD1.sumstats.gz"; zcat "$S" | sed 's/^TOY\t/STD2\t/' | gzip > "${TD}/meta/STD2.sumstats.gz"
     out="$(cd "$TD" && "${REAL_RSCRIPT}" "${C}/bin/meta_analyze_strata.R" --input_dir meta --strata STD1,STD2 --output meta/POOLED.gz 2>&1)"; rc=$?
     [[ $rc -eq 0 && -s "${TD}/meta/POOLED.gz" ]] && ok "meta_analyze_strata.R pools --assoc_model standard tables (no P_JOINT column)" || bad "meta standard: rc=$rc $(tail -3 <<< "$out")"
+    # SP-4: the pooled file weights each stratum by its SE_P_TOTAL (two copies of one stratum: pooled SE = SE_P / sqrt 2), says so in
+    # '## se_source='; SP-3: the pooled TESTABLE_TOTAL is 1 only when every stratum estimate in it is
+    chk="$("${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages(library(data.table)); a <- fread(commandArgs(TRUE)[1]); m <- fread(commandArgs(TRUE)[2]); i <- match(m$ID, a$ID)
+            k <- !is.na(m$SE_TOTAL)
+            cat(sum(k) > 0, all(abs(m$SE_TOTAL[k] - a$SE_P_TOTAL[i][k] / sqrt(2)) < 1e-9), all(m$TESTABLE_TOTAL[k] == a$TESTABLE_TOTAL[i][k]), "\n")' "$S" "${TD}/meta/POOLED.gz" 2>&1)"
+    MH="$(zcat "${TD}/meta/POOLED.gz" | grep '^##')"
+    [[ "$chk" == "TRUE TRUE TRUE " ]] && grep -q '^## se_source=SE_P_TOTAL / SE_P_<anc>: each stratum is weighted by the SE that agrees with its reported (corrected) p' <<< "$MH" \
+        && grep -q '^## validity_floor=TESTABLE_TOTAL / TESTABLE_<anc> = 1 when every stratum estimate pooled into it is testable' <<< "$MH" && grep -qx '## model=survival' <<< "$MH" \
+        && ok "SP-4 pooled file: each stratum weighted by its SE_P_TOTAL (two copies: pooled SE = SE_P / sqrt 2), '## se_source='; SP-3: pooled TESTABLE_TOTAL, '## validity_floor=', '## model=survival'" || bad "pooled se_p: $chk | $MH"
+    zcat "$S" | sed 's/^TOY\t/STD3\t/' | awk -F'\t' -v OFS='\t' '/^##/ {print; next} !h {h = 1; for (i = 1; i <= NF; i++) if ($i == "SE_P_TOTAL") c = i} {NF = c - 1; print}' | gzip > "${TD}/meta/STD3.sumstats.gz"
+    out="$(cd "$TD" && "${REAL_RSCRIPT}" "${C}/bin/meta_analyze_strata.R" --input_dir meta --strata STD1,STD3 --output meta/OLD.gz 2>&1)"; rc=$?
+    [[ $rc -eq 0 ]] && has "$out" "NOTE: not every stratum has SE_P_* columns ( STD3 ): the model SE is used for all" \
+        && grep -q '^## se_source=SE_TOTAL / SE_<anc>: the model SE (an input table has no SE_P_\* columns' <<< "$(zcat "${TD}/meta/OLD.gz")" \
+        && ok "SP-4 pooled file: a stratum table without SE_P_* (written before 1 Dec 2026): the model SE for every stratum, said in the log and '## se_source='" || bad "pooled old: rc=$rc $(tail -3 <<< "$out")"
     out="$(ad --assoc_model bogus --output_prefix x/chr22)"; rc=$?; out2="$(ad --spa_method saddle --output_prefix x/chr22)"; rc2=$?
     [[ $rc -ne 0 && $rc2 -ne 0 ]] && has "$out" "--assoc_model must be tractor or standard (got 'bogus')" && has "$out2" "--spa_method must be retrospective, empirical or none (got 'saddle')" \
         && ok "an unknown --assoc_model or --spa_method: refused, named" || bad "bad options: $rc $rc2"
@@ -1561,127 +1682,180 @@ else
     echo "  (real R with data.table, optparse, survival and Matrix not available: SPA adapter checks skipped)"
 fi
 
-section "GW-11 (1 Dec 2026): survival traits on one cohort-wide unrelated set (the primary analysis); the frailty on everyone as the sensitivity arm"
+section "Relatives in the survival traits (GW-11; per-analysis sets, seeded tie-break, the auto switch: 1 Dec 2026)"
 # The settings, the task command lines and the launch (no R needed)
-out="$(SETTINGS_FILE=none bash -c 'source "$1/bin/run_record.sh"; printf "%s|%s|%s" "$(rr_default SURVIVAL_RELATEDNESS)" "$(rr_default SURVIVAL_KIN_THRESH)" "$(rr_default SURVIVAL_REMOVED_WARN_SHARE)"' _ "$C")"
-o2="$(bash -c 'source "$1/bin/run_record.sh"; printf "%s|%s|%s" "$(rr_default SURVIVAL_RELATEDNESS)" "$(rr_default SURVIVAL_KIN_THRESH)" "$(rr_default SURVIVAL_REMOVED_WARN_SHARE)"' _ "$C")"
-[[ "$out" == "unrelated|0.0884|0.05" && "$o2" == "unrelated|0.0884|0.05" ]] \
-    && ok "SURVIVAL_RELATEDNESS unrelated, SURVIVAL_KIN_THRESH 0.0884, SURVIVAL_REMOVED_WARN_SHARE 0.05: the built-in defaults and this study's settings" || bad "defaults: $out / $o2"
-out="$(cd /tmp && DRY_RUN=1 KINSHIP=/nonexistent/grm.rds bash "$G" EUR os survival 2>&1)"; rc=$?
+out="$(SETTINGS_FILE=none bash -c 'source "$1/bin/run_record.sh"; printf "%s|%s|%s|%s" "$(rr_default SURVIVAL_RELATEDNESS)" "$(rr_default SURVIVAL_KIN_THRESH)" "$(rr_default SURVIVAL_REMOVED_WARN_SHARE)" "$(rr_default SURVIVAL_TIE_SEED)"' _ "$C")"
+o2="$(bash -c 'source "$1/bin/run_record.sh"; printf "%s|%s|%s|%s" "$(rr_default SURVIVAL_RELATEDNESS)" "$(rr_default SURVIVAL_KIN_THRESH)" "$(rr_default SURVIVAL_REMOVED_WARN_SHARE)" "$(rr_default SURVIVAL_TIE_SEED)"' _ "$C")"
+[[ "$out" == "unrelated|0.0884|0.05|20261201" && "$o2" == "auto|0.0884|0.05|20261201" ]] \
+    && ok "built-in SURVIVAL_RELATEDNESS unrelated, this study's settings auto; SURVIVAL_KIN_THRESH 0.0884, SURVIVAL_REMOVED_WARN_SHARE 0.05, SURVIVAL_TIE_SEED 20261201 (a fixed default)" || bad "defaults: $out / $o2"
+out="$(cd /tmp && DRY_RUN=1 bash "$G" EUR os survival 2>&1)"; rc=$?
 cmd="$(grep '^\[DRY-RUN\] Rscript' <<< "$out")"
-[[ $rc -eq 0 ]] && has "$cmd" "--survival_relatedness unrelated --unrelated_keep ${C}/results/relatedness/unrelated.kept.txt --unrelated_kinship ${C}/results/pcair/cohort.pcrelate.kinship.rds --unrelated_kin_thresh 0.0884 " \
+[[ $rc -eq 0 ]] && has "$cmd" "--survival_relatedness auto --relatedness_decision ${C}/results/relatedness/unrelated.counts.tsv --unrelated_keep ${C}/results/relatedness/unrelated.EUR.kept.txt --unrelated_kinship ${C}/results/pcair/cohort.pcrelate.kinship.rds --unrelated_kin_thresh 0.0884 --kinship ${C}/results/pcair/cohort.pcrelate.grm.rds " \
+    && has "$out" "[DRY-RUN] QC gate: bin/qc_gate.sh --require pcair_pc_merge,duplicates_removed,unrelated_set --dir" \
+    && has "$out" "Relatives: SURVIVAL_RELATEDNESS=auto: decided when the adapter runs, from step 1a's ${C}/results/relatedness/unrelated.counts.tsv (analysis EUR)" \
+    && ok "survival task (auto, this study): both inputs, this analysis's unrelated set (unrelated.EUR.kept.txt) with its kinship AND the GRM, and step 1a's decision table; its gate requires unrelated_set" || bad "auto task: rc=$rc $out"
+out="$(cd /tmp && DRY_RUN=1 SURVIVAL_RELATEDNESS=unrelated KINSHIP=/nonexistent/grm.rds bash "$G" AFR os survival 2>&1)"; rc=$?
+cmd="$(grep '^\[DRY-RUN\] Rscript' <<< "$out")"
+[[ $rc -eq 0 ]] && has "$cmd" "--survival_relatedness unrelated --relatedness_decision ${C}/results/relatedness/unrelated.counts.tsv --unrelated_keep ${C}/results/relatedness/unrelated.AFR.kept.txt --unrelated_kinship " \
     && ! has "$cmd" "--kinship " && ! has "$out" "WARNING" && has "$out" "[DRY-RUN] QC gate: bin/qc_gate.sh --require pcair_pc_merge,duplicates_removed,unrelated_set --dir" \
-    && ok "survival task (default: unrelated): no GRM to the adapter (KINSHIP, even a missing one, is not read), the unrelated set with its kinship and 0.0884; its gate also requires unrelated_set" || bad "unrelated task: rc=$rc $out"
+    && ok "survival task with SURVIVAL_RELATEDNESS=unrelated: no GRM (KINSHIP, even a missing one, is not read), this stratum's set (unrelated.AFR.kept.txt) and the decision table" || bad "unrelated task: rc=$rc $out"
 out="$(cd /tmp && DRY_RUN=1 SURVIVAL_RELATEDNESS=frailty bash "$G" EUR os survival 2>&1)"
 cmd="$(grep '^\[DRY-RUN\] Rscript' <<< "$out")"
-has "$cmd" "--kinship ${C}/results/pcair/cohort.pcrelate.grm.rds --survival_relatedness frailty " && ! has "$cmd" "--unrelated" \
+has "$cmd" "--kinship ${C}/results/pcair/cohort.pcrelate.grm.rds --survival_relatedness frailty " && ! has "$cmd" "--unrelated" && ! has "$cmd" "--relatedness_decision" \
     && has "$out" "[DRY-RUN] QC gate: bin/qc_gate.sh --require pcair_pc_merge,duplicates_removed --dir" \
-    && ok "survival task with SURVIVAL_RELATEDNESS=frailty: the GRM and --survival_relatedness frailty (the adapter then requires coxme), no unrelated set" || bad "frailty task: $out"
+    && ok "survival task with SURVIVAL_RELATEDNESS=frailty: the GRM and --survival_relatedness frailty (the adapter then requires coxme), no unrelated set, no step 1a gate" || bad "frailty task: $out"
 same=1
 for t in "mrd binary" "mrd_level quantitative"; do
-    a="$(cd /tmp && DRY_RUN=1 SURVIVAL_RELATEDNESS=unrelated bash "$G" EUR $t 2>&1)"; b="$(cd /tmp && DRY_RUN=1 SURVIVAL_RELATEDNESS=frailty SURVIVAL_KIN_THRESH=0.0442 bash "$G" EUR $t 2>&1)"
-    [[ "$a" == "$b" ]] && has "$a" "--kinship ${C}/results/pcair/cohort.pcrelate.grm.rds --covariates" && ! has "$a" "--survival_relatedness" && ! has "$a" "--unrelated" \
+    a="$(cd /tmp && DRY_RUN=1 SURVIVAL_RELATEDNESS=auto bash "$G" EUR $t 2>&1)"; b="$(cd /tmp && DRY_RUN=1 SURVIVAL_RELATEDNESS=frailty SURVIVAL_KIN_THRESH=0.0442 SURVIVAL_TIE_SEED=5 bash "$G" EUR $t 2>&1)"
+    [[ "$a" == "$b" ]] && has "$a" "--kinship ${C}/results/pcair/cohort.pcrelate.grm.rds --het_flags " && ! has "$a" "--survival_relatedness" && ! has "$a" "--unrelated" && ! has "$a" "--relatedness_decision" \
         && has "$a" "[DRY-RUN] QC gate: bin/qc_gate.sh --require pcair_pc_merge,duplicates_removed --dir" || same=0
 done
-[[ $same == 1 ]] && ok "binary and quantitative tasks unchanged: the GRM, no relatedness option, the structure gate only; identical whatever SURVIVAL_RELATEDNESS or SURVIVAL_KIN_THRESH say" || bad "binary / quantitative tasks changed"
+[[ $same == 1 ]] && ok "binary and quantitative tasks: the GRM, no relatedness option, the structure gate only; identical whatever SURVIVAL_RELATEDNESS, SURVIVAL_KIN_THRESH or SURVIVAL_TIE_SEED say" || bad "binary / quantitative tasks changed"
 out="$(cd /tmp && env "${SITE[@]}" "$L" --dry-run 2>&1)"; rc=$?
 sb="$(grep '\[DRY-RUN\]' <<< "$out")"
-[[ $rc -eq 0 ]] && grep -q "^  \[DRY-RUN\] unrelated set (survival traits): sbatch .*--dependency=afterok:dry1 --output=${C}/logs/unrelated_set_%j.out .*${C}/slurm/submit_unrelated_set.sh$" <<< "$sb" \
+[[ $rc -eq 0 ]] && grep -q "^  \[DRY-RUN\] unrelated sets (survival traits): sbatch .*--dependency=afterok:dry1 --output=${C}/logs/unrelated_set_%j.out .*${C}/slurm/submit_unrelated_set.sh$" <<< "$sb" \
     && [[ "$(grep -c 'GWAS \(efs\|os\) (survival) / .*--dependency=afterok:dry1:dry2 ' <<< "$sb")" -eq 8 && "$(grep -c 'GWAS \(mrd\|mrd_level\) (\(binary\|quantitative\)) / .*--dependency=afterok:dry1 ' <<< "$sb")" -eq 8 ]] \
-    && grep -qP '^  SURVIVAL_RELATEDNESS\tunrelated\tsettings$' <<< "$out" && grep -qP '^  SURVIVAL_ANALYSIS\tthe primary analysis: Cox \(coxph\) on one cohort-wide unrelated set .*, no GRM; .*\tderived$' <<< "$out" \
-    && has "$out" "Survival:  SURVIVAL_RELATEDNESS=unrelated: the primary analysis" \
-    && ok "default launch: step 1a (the unrelated set) after step 0; the 8 survival arrays wait on both, the 8 binary / quantitative ones on step 0 only; params.tsv: SURVIVAL_RELATEDNESS (settings) and SURVIVAL_ANALYSIS, what it fits" || bad "launch: rc=$rc $(grep -i 'unrelated\|SURVIVAL' <<< "$out" | head -5)"
+    && grep -qP '^  SURVIVAL_RELATEDNESS\tauto\tsettings$' <<< "$out" && grep -qP '^  SURVIVAL_TIE_SEED\t20261201\tsettings$' <<< "$out" \
+    && grep -qP '^  SURVIVAL_ANALYSIS\tstep 1a chooses an unrelated set within each analysis \(each stratum, and POOLED\).*SURVIVAL_TIE_SEED=20261201.*; per analysis the primary model is Cox \(coxph\) on that set, no GRM .*when at most SURVIVAL_REMOVED_WARN_SHARE=0.05 of its candidates leave it, else the Cox frailty model \(coxme\) on the GRM, everyone .*no joint-test refit.*\tderived$' <<< "$out" \
+    && has "$out" "STEP 1a: Submitting the unrelated set of each analysis for the survival traits (SURVIVAL_RELATEDNESS=auto, kinship > 0.0884, seed 20261201)" \
+    && ok "default launch (auto): step 1a after step 0; the 8 survival arrays wait on both, the 8 binary / quantitative ones on step 0 only; params.tsv: SURVIVAL_RELATEDNESS auto, SURVIVAL_TIE_SEED, SURVIVAL_ANALYSIS (the rule and what the frailty route lacks)" || bad "launch: rc=$rc $(grep -i 'unrelated\|SURVIVAL' <<< "$out" | head -5)"
 out="$(cd /tmp && env "${SITE[@]}" ARM=survival_frailty "$L" --dry-run 2>&1)"; rc=$?
-[[ $rc -eq 0 ]] && ! has "$out" "WARNING" && has "$out" "Traits:    efs os" && has "$out" "results/survival_frailty (RUN_LABEL=survival_frailty)" \
-    && grep -qP '^  SURVIVAL_RELATEDNESS\tfrailty\tarm:survival_frailty$' <<< "$out" && grep -qP '^  SURVIVAL_ANALYSIS\tthe sensitivity analysis: Cox mixed model \(coxme\) with a frailty on the GRM, every sample' <<< "$out" \
-    && ! grep -q 'unrelated set (survival traits): sbatch' <<< "$out" && has "$out" "STEP 1a: no unrelated set (SURVIVAL_RELATEDNESS=frailty" \
+o2="$(cd /tmp && env "${SITE[@]}" ARM=survival_unrelated "$L" --dry-run 2>&1)"; rc2=$?
+[[ $rc -eq 0 && $rc2 -eq 0 ]] && ! has "$out" "WARNING" && has "$out" "Traits:    efs os" && has "$out" "results/survival_frailty (RUN_LABEL=survival_frailty)" \
+    && grep -qP '^  SURVIVAL_RELATEDNESS\tfrailty\tarm:survival_frailty$' <<< "$out" && grep -qP '^  SURVIVAL_ANALYSIS\tthe Cox frailty model \(coxme\) on the GRM, everyone' <<< "$out" \
+    && ! grep -q 'unrelated sets (survival traits): sbatch' <<< "$out" && has "$out" "STEP 1a: no unrelated set (SURVIVAL_RELATEDNESS=frailty" \
     && [[ "$(grep -c 'GWAS \(efs\|os\) (survival) / .*--dependency=afterok:dry1 ' <<< "$out")" -eq 8 ]] && grep -qx 'ARM_ALL = mrd_pos,mrd_neg' "${C}/config/gwas_settings.txt" \
-    && ok "ARM=survival_frailty: EFS and OS, coxme on the GRM, every sample, under results/survival_frailty/ (the primary untouched); no step 1a; params.tsv says arm:survival_frailty; not in ARM_ALL" || bad "frailty arm: rc=$rc $(grep -i 'REFUSED\|WARNING\|STEP 1a\|SURVIVAL_REL' <<< "$out")"
+    && has "$o2" "results/survival_unrelated (RUN_LABEL=survival_unrelated)" && grep -qP '^  SURVIVAL_RELATEDNESS\tunrelated\tarm:survival_unrelated$' <<< "$o2" \
+    && grep -q 'unrelated sets (survival traits): sbatch' <<< "$o2" \
+    && ok "the model auto did not choose stays available: ARM=survival_frailty (coxme on the GRM, everyone, no step 1a, results/survival_frailty/) and ARM=survival_unrelated (Cox on each analysis's set, results/survival_unrelated/); neither in ARM_ALL" || bad "arms: rc=$rc/$rc2 $(grep -i 'REFUSED\|WARNING\|STEP 1a\|SURVIVAL_REL' <<< "$out$o2")"
 out="$(cd /tmp && env "${SITE[@]}" SURVIVAL_RELATEDNESS=frailty "$L" --dry-run 2>&1)"; rc=$?
 o2="$(cd /tmp && env "${SITE[@]}" SURVIVAL_RELATEDNESS=frailty RUN_LABEL=frailty_check "$L" --dry-run 2>&1)"; rc2=$?
 o3="$(cd /tmp && env "${SITE[@]}" SURVIVAL_RELATEDNESS=frailty TRAITS_LIST=mrd,mrd_level "$L" --dry-run 2>&1)"; rc3=$?
-[[ $rc -eq 2 && $rc2 -eq 0 && $rc3 -eq 0 ]] && has "$out" "REFUSED: SURVIVAL_RELATEDNESS=frailty, but this study's primary analysis is unrelated (${C}/config/gwas_settings.txt): run it as an arm (ARM=survival_frailty" \
+[[ $rc -eq 2 && $rc2 -eq 0 && $rc3 -eq 0 ]] && has "$out" "REFUSED: SURVIVAL_RELATEDNESS=frailty, but this study's primary analysis is auto (${C}/config/gwas_settings.txt): run it as an arm (ARM=survival_frailty" \
     && has "$o2" "results/frailty_check (RUN_LABEL=frailty_check)" && ! has "$o3" "STEP 1a" && ! grep -q 'SURVIVAL_ANALYSIS' <<< "$o3" \
     && ok "SURVIVAL_RELATEDNESS other than the settings file's: refused without a RUN_LABEL (it would overwrite the primary), accepted with one; no survival trait: nothing to refuse, no step 1a" || bad "frailty label: $rc/$rc2/$rc3 $(grep REFUSED <<< "$out$o2$o3")"
-out="$(cd /tmp && env "${SITE[@]}" SURVIVAL_RELATEDNESS=related SURVIVAL_KIN_THRESH=0 SURVIVAL_REMOVED_WARN_SHARE=x "$L" --dry-run 2>&1)"; rc=$?
+out="$(cd /tmp && env "${SITE[@]}" SURVIVAL_RELATEDNESS=related SURVIVAL_KIN_THRESH=0 SURVIVAL_REMOVED_WARN_SHARE=x SURVIVAL_TIE_SEED=0 "$L" --dry-run 2>&1)"; rc=$?
 o2="$(cd /tmp && env "${SITE[@]}" RUN_LABEL=relatedness "$L" --dry-run 2>&1)"; rc2=$?
-[[ $rc -eq 2 && $rc2 -eq 2 ]] && has "$out" "REFUSED: SURVIVAL_RELATEDNESS=related; use unrelated or frailty" && has "$out" "REFUSED: SURVIVAL_KIN_THRESH=0; use a number > 0" \
-    && has "$out" "REFUSED: SURVIVAL_REMOVED_WARN_SHARE=x; use a number > 0" && has "$o2" "RUN_LABEL=relatedness is the name of a results folder" \
-    && ok "the three switches checked against their domains before anything is queued; RUN_LABEL=relatedness (the unrelated set's folder) refused" || bad "domains: $rc/$rc2 $(grep REFUSED <<< "$out$o2")"
+[[ $rc -eq 2 && $rc2 -eq 2 ]] && has "$out" "REFUSED: SURVIVAL_RELATEDNESS=related; use auto, unrelated or frailty" && has "$out" "REFUSED: SURVIVAL_KIN_THRESH=0; use a number > 0" \
+    && has "$out" "REFUSED: SURVIVAL_REMOVED_WARN_SHARE=x; use a number > 0" && has "$out" "REFUSED: SURVIVAL_TIE_SEED=0; use a whole number >= 1" && has "$o2" "RUN_LABEL=relatedness is the name of a results folder" \
+    && ok "the four switches checked against their domains before anything is queued; RUN_LABEL=relatedness (the unrelated sets' folder) refused" || bad "domains: $rc/$rc2 $(grep REFUSED <<< "$out$o2")"
 rm -rf "${C:?}/results" "${C:?}/logs"
 out="$(cd /tmp && env "${SITE[@]}" SKIP_PCAIR=true TRAITS_LIST=os "$L" --dry-run 2>&1)"; o2="$(cd /tmp && env "${SITE[@]}" SKIP_PCAIR=true TRAITS_LIST=os "$L" 2>&1)"; rc2=$?
-[[ $rc2 -eq 2 ]] && has "$out" "WARNING: missing ${C}/results/pcair/cohort.pcrelate.kinship.rds (SKIP_PCAIR=true: step 1a" && has "$o2" "REFUSED: missing ${C}/results/pcair/cohort.pcrelate.kinship.rds" \
-    && [[ ! -e "${C}/results/run_record" ]] && ok "SKIP_PCAIR=true without step 0's kinship: the dry run warns, a launch refuses before queuing (step 1a reads it)" || bad "skip pcair: rc=$rc2 $(grep -i 'missing' <<< "$out$o2" | head -3)"
-# An unrelated survival task whose step 1a never filed its verdict, or filed a FAIL, stops at its gate
+[[ $rc2 -eq 2 ]] && has "$out" "WARNING: missing ${C}/results/pcair/cohort.pcrelate.kinship.rds (SKIP_PCAIR=true: step 1a" && has "$out" "WARNING: missing ${C}/results/pcair/cohort.pcrelate.grm.rds (SKIP_PCAIR=true: step 1a" \
+    && has "$o2" "REFUSED: missing ${C}/results/pcair/cohort.pcrelate.kinship.rds" && [[ ! -e "${C}/results/run_record" ]] \
+    && ok "SKIP_PCAIR=true without step 0's kinship (and, with auto, the GRM): the dry run warns, a launch refuses before queuing" || bad "skip pcair: rc=$rc2 $(grep -i 'missing' <<< "$out$o2" | head -3)"
+# A survival task whose step 1a never filed its verdict, or filed a FAIL, stops at its gate
 mkdir -p "${W}/gw11_qc/assertions.d"; printf 'pcair_pc_merge\tPASS\t8\tx\nduplicates_removed\tPASS\t0\tx\n' > "${W}/gw11_qc/assertions.d/s.tsv"; printf 'sample_id\n' > "${W}/gw11_ph.tsv"
-out="$(cd "$C" && SLURM_ARRAY_TASK_ID=1 GWAS_QC_DIR="${W}/gw11_qc" PHENO="${W}/gw11_ph.tsv" bash "$G" EUR os survival 2>&1)"; rc=$?
-printf 'unrelated_set\tFAIL\t6\tunrelated.kept.txt read back: 1 pair(s) among the 7 above 0.0884\n' > "${W}/gw11_qc/assertions.d/u.tsv"
-o2="$(cd "$C" && SLURM_ARRAY_TASK_ID=1 GWAS_QC_DIR="${W}/gw11_qc" PHENO="${W}/gw11_ph.tsv" bash "$G" EUR os survival 2>&1)"; rc2=$?
-[[ $rc -eq 3 && $rc2 -eq 3 ]] && has "$out" "QC GATE: missing assertion unrelated_set" && has "$o2" "QC GATE: assertion unrelated_set failed: unrelated.kept.txt read back: 1 pair(s)" \
-    && ! has "$out$o2" "stub Rscript" && ok "an unrelated survival task stops at its gate (exit 3) before the adapter when step 1a's unrelated_set is missing or FAILed" || bad "gate: $rc/$rc2 $(tail -2 <<< "$out") $(tail -2 <<< "$o2")"
+out="$(cd "$C" && SLURM_ARRAY_TASK_ID=1 SURVIVAL_RELATEDNESS=unrelated GWAS_QC_DIR="${W}/gw11_qc" PHENO="${W}/gw11_ph.tsv" bash "$G" EUR os survival 2>&1)"; rc=$?
+printf 'unrelated_set\tFAIL\t6\tunrelated.EUR.kept.txt read back: 1 pair(s) among the 7 above 0.0884\n' > "${W}/gw11_qc/assertions.d/u.tsv"
+o2="$(cd "$C" && SLURM_ARRAY_TASK_ID=1 SURVIVAL_RELATEDNESS=unrelated GWAS_QC_DIR="${W}/gw11_qc" PHENO="${W}/gw11_ph.tsv" bash "$G" EUR os survival 2>&1)"; rc2=$?
+[[ $rc -eq 3 && $rc2 -eq 3 ]] && has "$out" "QC GATE: missing assertion unrelated_set" && has "$o2" "QC GATE: assertion unrelated_set failed: unrelated.EUR.kept.txt read back: 1 pair(s)" \
+    && ! has "$out$o2" "stub Rscript" && ok "a survival task stops at its gate (exit 3) before the adapter when step 1a's unrelated_set is missing or FAILed" || bad "gate: $rc/$rc2 $(tail -2 <<< "$out") $(tail -2 <<< "$o2")"
 rm -rf "${C:?}/results" "${C:?}/logs"
-# Step 1a end to end on the stub bundle (fake Slurm, real R): a trio in EUR and a sib pair split across AFR and AMR
+# Step 1a end to end on the stub bundle (fake Slurm, real R): a trio in EUR (S001, S002 the parents of S003) and a sib
+# pair split across AFR and AMR (S005, S006); STRATA_LIST=EUR,AFR,AMR, so the analyses are EUR, AFR, AMR and POOLED
 if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1 \
    && ! grep -q "placeholder rds" "${C}/data/handoff/structure/cohort.pcrelate.grm.rds"; then
     KIN="${C}/data/handoff/structure/cohort.pcrelate.kinship.rds"; cp "$KIN" "${W}/gw11_kin.keep"
+    HF="${C}/data/handoff/qc/heterozygosity_flags.tsv"; cp "$HF" "${W}/gw11_het.keep"
     "${REAL_RSCRIPT}" -e 'f <- commandArgs(TRUE)[1]; m <- readRDS(f); r <- function(a, b) { m[a, b] <<- 0.25; m[b, a] <<- 0.25 }
         r("S001", "S003"); r("S002", "S003"); r("S005", "S006"); saveRDS(m, f)' "$KIN"
     rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"
-    out="$(cd /tmp && env "${SITE[@]}" STRATA_LIST=EUR TRAITS_LIST=os FAKE_SBATCH_RUN=1 RR_SACCT_WAIT=0 "$L" 2>&1)"; rc=$?
+    out="$(cd /tmp && env "${SITE[@]}" STRATA_LIST=EUR,AFR,AMR TRAITS_LIST=os FAKE_SBATCH_RUN=1 RR_SACCT_WAIT=0 "$L" 2>&1)"; rc=$?
     RD="$(ls -d "${C}"/results/run_record/*/ | head -1)"; RD="${RD%/}"; R1="${C}/results/relatedness"
     UL="$(cat "${C}"/logs/unrelated_set_*.out 2>/dev/null)"; UE="$(cat "${C}"/logs/unrelated_set_*.err 2>/dev/null)"
-    [[ $rc -eq 0 && "$(paste -sd, "${R1}/unrelated.kept.txt" 2>/dev/null)" == "S001,S002,S004,S005,S007,S008" ]] \
-        && [[ "$(grep -v '^##' "${R1}/unrelated.removed.tsv" | cut -f2-6 | paste -sd'|' -)" == $'iid\tstratum\tn_relatives\trelatives\tkinship|S003\tEUR\t2\tS001,S002\t0.2500,0.2500|S006\tAMR\t1\tS005\t0.2500' ]] \
-        && grep -q 'tied at 1 relative(s) above 0.0884 still in the set with S005; equal call rate (1.0000): the later ID (byte order) goes' "${R1}/unrelated.removed.tsv" \
-        && ok "step 1a on the stub bundle (a trio in EUR, a sib pair split across AFR and AMR): the child, then one sib (S006: equal call rates in the .bed, the later ID) removed cohort-wide; the removed table names the relatives, kinships and rule" \
-        || bad "unrelated set: rc=$rc $(cat "${R1}"/unrelated.* 2>&1 | head -20) $(tail -5 <<< "$UL")"
-    [[ "$(grep -v '^##' "${R1}/unrelated.counts.tsv" | paste -sd'|' -)" == $'stratum\tn_candidates\tn_removed\tn_kept\tshare_removed|AFR\t2\t0\t2\t0|AMR\t2\t1\t1\t0.5|EUR\t3\t1\t2\t0.3333|MIX\t1\t0\t1\t0|cohort\t8\t2\t6\t0.25' ]] \
-        && grep -qx '## pairs_by_degree=dup_or_MZ:0,1st:3,2nd:0,3rd:0' "${R1}/unrelated.counts.tsv" \
-        && grep -qP '^unrelated_set\tEUR\tNA\tNA\t3\t2\t1\t' "${RD}/qc/sample_accounting.tsv" && grep -qP '^unrelated_set\tcohort\tNA\tNA\t8\t6\t2\t' "${RD}/qc/sample_accounting.tsv" \
-        && ok "counts per stratum and for the cohort (unrelated.counts.tsv; the run record's sample accounting: unrelated_set EUR 3 -> 2, cohort 8 -> 6); pairs by degree" || bad "counts: $(cat "${R1}/unrelated.counts.tsv") $(grep unrelated "${RD}/qc/sample_accounting.tsv")"
-    W1="relatives are not few: 2 of 8 samples (25.0 %) removed at kinship > 0.0884, more than SURVIVAL_REMOVED_WARN_SHARE = 0.05 (5.0 %)"
-    has "$UL" "WARNING: ${W1}" && has "$UE" "WARNING: ${W1}" && has "$UL" "!!!!!!!!!!" && grep -qF "## warning=${W1}" "${RD}/relatedness.tsv" \
-        && grep -qF -- "- **WARNING (relatives in the survival analyses): ${W1}" "${RD}/summary.md" && grep -qP '^unrelated_set\tPASS\t6\t.*; WARNING: relatives are not few' "${RD}/qc/qc_assertions.tsv" \
-        && ok "25 % of the cohort removed (> SURVIVAL_REMOVED_WARN_SHARE 0.05): a loud WARNING in the job's log (stdout and stderr), the run record (relatedness.tsv, summary.md) and the unrelated_set verdict, which still PASSes" || bad "warning: $(grep -i warning <<< "$UL") $(grep -i warn "${RD}/summary.md")"
-    S="$(sed -n '/^## Relatives in the survival analyses$/,/^## Genomic inflation/p' "${RD}/summary.md")"
-    has "$S" "SURVIVAL_RELATEDNESS=unrelated: the primary analysis: Cox (coxph) on one cohort-wide unrelated set" && has "$S" "| AMR | 2 | 1 | 1 | 0.5 |" && has "$S" "| cohort | 8 | 2 | 6 | 0.25 |" \
-        && has "$S" "**WARNING: ${W1}" && ok "summary.md: a 'Relatives in the survival analyses' section (what was fitted, the counts per stratum, the warning)" || bad "summary section: $S"
+    kept() { grep -v '^#' "${R1}/unrelated.$1.kept.txt" 2>/dev/null | paste -sd, -; }
+    [[ $rc -eq 0 && "$(kept EUR)" == "S001,S002" && "$(kept AFR)" == "S004,S005" && "$(kept AMR)" == "S006,S007" && "$(kept POOLED)" == "S001,S002,S004,S005,S007,S008" ]] \
+        && grep -q '^# unrelated set of the analysis EUR: 2 of 3 candidates kept (kinship > 0.0884, seed 20261201' "${R1}/unrelated.EUR.kept.txt" \
+        && ok "per analysis (RL-1): EUR loses the trio's child; AFR and AMR keep both sibs (each sib's relative is in the other stratum); POOLED (everyone) loses the child and one sib" \
+        || bad "per-analysis sets: rc=$rc EUR=$(kept EUR) AFR=$(kept AFR) AMR=$(kept AMR) POOLED=$(kept POOLED) $(tail -5 <<< "$UL")"
+    [[ "$(grep -v '^##' "${R1}/unrelated.removed.tsv" | cut -f1,3,4,5,6,7 | paste -sd'|' -)" == $'analysis\tiid\tstratum\tn_relatives\trelatives\tkinship|EUR\tS003\tEUR\t2\tS001,S002\t0.2500,0.2500|POOLED\tS003\tEUR\t2\tS001,S002\t0.2500,0.2500|POOLED\tS006\tAMR\t1\tS005\t0.2500' ]] \
+        && grep -q 'tied at 1 relative(s) above 0.0884 still in the set with S005; equal call rate (1.0000): the seeded random pick (seed 20261201) removes the lowest draw (S006 0.6055, S005 0.7496)' "${R1}/unrelated.removed.tsv" \
+        && grep -qx '## seed=20261201' "${R1}/unrelated.removed.tsv" && ! grep -q 'later ID' "${R1}/unrelated.removed.tsv" \
+        && ok "the removed table: per analysis, each removed sample with its relatives, kinships and rule; the sib tie (equal call rates in the .bed) went to the seeded random pick (seed 20261201: S006 drew 0.6055, S005 0.7496), not to the ID; the seed in its '##' lines" \
+        || bad "removed table: $(cat "${R1}/unrelated.removed.tsv" 2>&1 | tail -6)"
+    [[ "$(grep -v '^##' "${R1}/unrelated.counts.tsv" | cut -f1-6 | paste -sd'|' -)" == $'analysis\tn_candidates\tn_removed\tn_kept\tshare_removed\tprimary|EUR\t3\t1\t2\t0.3333\tfrailty|AFR\t2\t0\t2\t0\tunrelated|AMR\t2\t0\t2\t0\tunrelated|POOLED\t8\t2\t6\t0.25\tfrailty' ]] \
+        && grep -qx '## pairs_split_across_strata=1 (pairs above 0.0884 whose two members are in two different strata and both kept, each in its own stratum'"'"'s set: they enter the pooled file and MR-MEGA as independent); e.g. S005 (AFR)-S006 (AMR)' "${R1}/unrelated.counts.tsv" \
+        && grep -qP '^unrelated_set\tEUR\tNA\tNA\t3\t2\t1\t' "${RD}/qc/sample_accounting.tsv" && grep -qP '^unrelated_set\tPOOLED\tNA\tNA\t8\t6\t2\t' "${RD}/qc/sample_accounting.tsv" \
+        && grep -qP '^AFR\t2\t0\t2\t0\tunrelated\tunrelated.AFR.kept.txt\tSURVIVAL_RELATEDNESS=auto: 0 of 2 candidates \(0.00 %\) leave the unrelated set at kinship > 0.0884, at most SURVIVAL_REMOVED_WARN_SHARE 0.05' "${R1}/unrelated.counts.tsv" \
+        && ok "the decision table (auto): EUR 1 of 3 (33 %) and POOLED 2 of 8 (25 %) above 5 % -> frailty; AFR, AMR 0 % -> unrelated, each with its reason; the sib pair split across AFR and AMR counted; the run record's accounting per analysis" \
+        || bad "counts: $(cat "${R1}/unrelated.counts.tsv") $(grep unrelated "${RD}/qc/sample_accounting.tsv")"
+    N1="EUR (1 of 3, 33.33 %), POOLED (2 of 8, 25.00 %): more than SURVIVAL_REMOVED_WARN_SHARE = 0.05 (5.00 %) of the candidates would leave the unrelated set, so the primary survival model there is the Cox frailty model (coxme) on everyone, with the GRM"
+    has "$UL" "NOTE: ${N1}" && has "$UE" "NOTE: ${N1}" && has "$UL" "!!!!!!!!!!" && grep -qF "## frailty_primary=${N1}" "${RD}/relatedness.tsv" \
+        && grep -qF -- "- **The primary survival model is the frailty model in ${N1}" "${RD}/summary.md" && ! grep -q '^## warning=' "${RD}/relatedness.tsv" \
+        && grep -qP '^unrelated_set\tPASS\t12\t.*EUR 1 of 3 removed \(33.33 %\) -> frailty; AFR 0 of 2 removed \(0.00 %\) -> unrelated' "${RD}/qc/qc_assertions.tsv" \
+        && ok "where auto chose the frailty model: a loud NOTE in step 1a's log (stdout and stderr), the run record (relatedness.tsv, the top of summary.md) and the verdict, which PASSes (every kept list read back holds no related pair)" || bad "frailty note: $(grep -i 'note' <<< "$UL") $(grep -i frailty "${RD}/summary.md")"
+    S="$(sed -n '/^## Relatives in the survival analyses$/,/^## Heterozygosity outliers/p' "${RD}/summary.md")"
+    has "$S" "SURVIVAL_RELATEDNESS=auto: step 1a chooses an unrelated set within each analysis" && has "$S" "| EUR | 3 | 1 | 2 | 0.3333 | frailty | SURVIVAL_RELATEDNESS=auto: 1 of 3 candidates (33.33 %) would leave" \
+        && has "$S" "| AFR | 2 | 0 | 2 | 0 | unrelated |" && has "$S" "(seed 20261201)" && has "$S" "related pairs split across strata: 1 (" \
+        && ok "summary.md: 'Relatives in the survival analyses', each analysis with its candidates, removed, share, primary model and why; the seed; the pairs split across strata" || bad "summary section: $S"
     GA="$(awk -F'\t' 'NR > 1 && $1 == "gwas" {print $10 " || " $11; exit}' "${RD}/trace.tsv")"
-    has "$GA" "--survival_relatedness unrelated --unrelated_keep ${R1}/unrelated.kept.txt" && ! has "$GA" "--kinship " \
-        && has "$GA" "results/relatedness/unrelated.kept.txt=$(md5sum "${R1}/unrelated.kept.txt" | cut -d' ' -f1)" \
+    has "$GA" "--survival_relatedness auto --relatedness_decision ${R1}/unrelated.counts.tsv --unrelated_keep ${R1}/unrelated." && has "$GA" "--kinship ${C}/results/pcair/cohort.pcrelate.grm.rds" \
+        && has "$GA" "results/relatedness/unrelated.counts.tsv=$(md5sum "${R1}/unrelated.counts.tsv" | cut -d' ' -f1)" \
         && grep -q "QC GATE: passed (pcair_pc_merge,duplicates_removed,unrelated_set)" "${C}"/logs/gwas_os_EUR_*_1.out \
-        && grep -qP '^SURVIVAL_RELATEDNESS\tunrelated\tsettings$' "${RD}/params.tsv" && grep -qP '^SURVIVAL_ANALYSIS\tthe primary analysis' "${RD}/params.tsv" \
-        && ok "the survival GWAS tasks: no GRM, the unrelated set (its md5 in each trace row), a gate that required step 1a's verdict; params.tsv names the analysis" || bad "gwas rows: $GA"
+        && grep -q "Relatives: step 1a decided for EUR: frailty (SURVIVAL_RELATEDNESS=auto: 1 of 3" "${C}"/logs/gwas_os_EUR_*_1.out \
+        && grep -qP '^SURVIVAL_RELATEDNESS\tauto\tsettings$' "${RD}/params.tsv" && grep -qP '^SURVIVAL_TIE_SEED\t20261201\tsettings$' "${RD}/params.tsv" \
+        && ok "the survival GWAS tasks: both inputs and the decision table (its md5 in each trace row), a gate that required step 1a's verdict, the decision in the log; params.tsv names the mode and the seed" || bad "gwas rows: $GA"
     # deterministic, and blind to the outcome: the same files from a launch on a phenotype file with the EFS and OS columns permuted
-    cp "${R1}/unrelated.kept.txt" "${W}/gw11_kept.1"; cp "${R1}/unrelated.removed.tsv" "${W}/gw11_removed.1"
+    cp "${R1}/unrelated.POOLED.kept.txt" "${W}/gw11_kept.1"; cp "${R1}/unrelated.removed.tsv" "${W}/gw11_removed.1"; cp "${R1}/unrelated.counts.tsv" "${W}/gw11_counts.1"
     PH="${C}/data/handoff/phenotypes/phenotypes.tsv"
     awk -F'\t' 'BEGIN {OFS = "\t"} NR == 1 {print; next} {r[NR] = $0; v5[NR] = $5; v6[NR] = $6; v7[NR] = $7; v8[NR] = $8; n = NR}
         END {for (i = 2; i <= n; i++) {m = split(r[i], f, "\t"); j = n + 2 - i; f[5] = v5[j]; f[6] = v6[j]; f[7] = v7[j]; f[8] = v8[j]
              l = f[1]; for (k = 2; k <= m; k++) l = l OFS f[k]; print l}}' "$PH" > "${W}/gw11_permuted.tsv"
     rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"
-    out="$(cd /tmp && env "${SITE[@]}" STRATA_LIST=EUR TRAITS_LIST=os PHENO_IN="${W}/gw11_permuted.tsv" FAKE_SBATCH_RUN=1 RR_SACCT_WAIT=0 "$L" 2>&1)"; rc=$?
+    out="$(cd /tmp && env "${SITE[@]}" STRATA_LIST=EUR,AFR,AMR TRAITS_LIST=os PHENO_IN="${W}/gw11_permuted.tsv" FAKE_SBATCH_RUN=1 RR_SACCT_WAIT=0 "$L" 2>&1)"; rc=$?
     RD="$(ls -d "${C}"/results/run_record/*/ | head -1)"; RD="${RD%/}"
-    [[ $rc -eq 0 ]] && ! cmp -s "$PH" "${W}/gw11_permuted.tsv" && cmp -s "${W}/gw11_kept.1" "${R1}/unrelated.kept.txt" && cmp -s "${W}/gw11_removed.1" "${R1}/unrelated.removed.tsv" \
-        && ! grep -qi 'pheno' <<< "$(awk -F'\t' 'NR > 1 && $1 == "unrelated_set" {print $10}' "${RD}/trace.tsv")" \
-        && ok "deterministic and blind to the outcome: a second launch, EFS and OS permuted in the phenotype file, gives byte-identical kept and removed files; step 1a's command line names no phenotype file" || bad "determinism: rc=$rc $(diff "${W}/gw11_kept.1" "${R1}/unrelated.kept.txt")"
+    [[ $rc -eq 0 ]] && ! cmp -s "$PH" "${W}/gw11_permuted.tsv" && cmp -s "${W}/gw11_kept.1" "${R1}/unrelated.POOLED.kept.txt" && cmp -s "${W}/gw11_removed.1" "${R1}/unrelated.removed.tsv" \
+        && cmp -s "${W}/gw11_counts.1" "${R1}/unrelated.counts.tsv" && ! grep -qi 'pheno' <<< "$(awk -F'\t' 'NR > 1 && $1 == "unrelated_set" {print $10}' "${RD}/trace.tsv")" \
+        && ok "deterministic for a fixed seed, and blind to the outcome: a second launch, EFS and OS permuted in the phenotype file, gives byte-identical sets, removed and decision tables; without SAMPLE_SUBSET step 1a reads no phenotype file" || bad "determinism: rc=$rc $(diff "${W}/gw11_counts.1" "${R1}/unrelated.counts.tsv")"
+    # the seed decides the tie, and is recorded
+    rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"
+    out="$(cd /tmp && env "${SITE[@]}" STRATA_LIST=EUR TRAITS_LIST=os SURVIVAL_TIE_SEED=1 FAKE_SBATCH_RUN=1 RR_SACCT_WAIT=0 "$L" 2>&1)"; rc=$?
+    RD="$(ls -d "${C}"/results/run_record/*/ | head -1)"; RD="${RD%/}"
+    [[ $rc -eq 0 && "$(kept POOLED)" == "S001,S002,S004,S006,S007,S008" ]] && grep -qx '## seed=1' "${R1}/unrelated.removed.tsv" && grep -qx '## seed=1' "${RD}/relatedness.tsv" \
+        && grep -q 'removes the lowest draw (S005 0.2017, S006 0.8984)' "${R1}/unrelated.removed.tsv" && grep -qP '^SURVIVAL_TIE_SEED\t1\tenvironment$' "${RD}/params.tsv" \
+        && ok "SURVIVAL_TIE_SEED=1: the sib tie goes the other way (S005 drew 0.2017, S006 0.8984); the seed in the removed table, relatedness.tsv and params.tsv" || bad "seed 1: rc=$rc POOLED=$(kept POOLED)"
+    # SURVIVAL_RELATEDNESS=unrelated: the same sets, unrelated everywhere, a WARNING where the share is above 5 %
+    rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"
+    out="$(cd /tmp && env "${SITE[@]}" STRATA_LIST=EUR TRAITS_LIST=os ARM=survival_unrelated FAKE_SBATCH_RUN=1 RR_SACCT_WAIT=0 "$L" 2>&1)"; rc=$?
+    R2="${C}/results/survival_unrelated/relatedness"; RD="$(ls -d "${C}"/results/survival_unrelated/run_record/*/ | head -1)"; RD="${RD%/}"
+    W1="relatives are not few in EUR (1 of 3, 33.33 %), POOLED (2 of 8, 25.00 %): more than SURVIVAL_REMOVED_WARN_SHARE = 0.05 (5.00 %) of the candidates removed at kinship > 0.0884"
+    [[ $rc -eq 0 ]] && [[ "$(grep -v '^##' "${R2}/unrelated.counts.tsv" | cut -f1,6 | paste -sd'|' -)" == $'analysis\tprimary|EUR\tunrelated|POOLED\tunrelated' ]] \
+        && grep -qF "## warning=${W1}" "${RD}/relatedness.tsv" && grep -qF -- "- **WARNING (relatives in the survival analyses): ${W1}" "${RD}/summary.md" \
+        && ok "ARM=survival_unrelated (SURVIVAL_RELATEDNESS=unrelated): the same sets, Cox on the unrelated set in every analysis, and a WARNING naming the analyses above 5 %" || bad "unrelated arm: rc=$rc $(cat "${R2}/unrelated.counts.tsv" 2>&1 | tail -5)"
+    # nobody is dropped for a relative who is not in the analysis: SAMPLE_SUBSET without the trio's child (study group SJ_TXV),
+    # or the child a heterozygosity outlier (HET_OUTLIERS=exclude)
+    rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"
+    out="$(cd /tmp && env "${SITE[@]}" STRATA_LIST=EUR,AFR,AMR TRAITS_LIST=os SAMPLE_SUBSET=study_group=COG_P9900,COG_AALL0232_0331 RUN_LABEL=sub FAKE_SBATCH_RUN=1 RR_SACCT_WAIT=0 "$L" 2>&1)"; rc=$?
+    R3="${C}/results/sub/relatedness"
+    [[ $rc -eq 0 ]] && [[ "$(grep -v '^##' "${R3}/unrelated.counts.tsv" | cut -f1-4 | paste -sd'|' -)" == $'analysis\tn_candidates\tn_removed\tn_kept|EUR\t2\t0\t2|AFR\t1\t0\t1|AMR\t1\t0\t1|POOLED\t4\t1\t3' ]] \
+        && grep -qx '## sample_subset=study_group=COG_P9900,COG_AALL0232_0331' "${R3}/unrelated.counts.tsv" && grep -q 'read: sample_id and study_group of phenotypes.tsv only' "${R3}/unrelated.counts.tsv" \
+        && ok "SAMPLE_SUBSET (RL-1): the trio's child is not in the subset, so EUR's parents both stay; POOLED's candidates are the subset's 4 (the sib pair loses one); step 1a read the ID and the subset column only" || bad "subset sets: rc=$rc $(cat "${R3}/unrelated.counts.tsv" 2>&1 | tail -5)"
+    awk -F'\t' 'BEGIN {OFS = "\t"} $1 == "S003" {$9 = "outlier_high_F"} $1 == "S001" {$9 = "review"} {print}' "${W}/gw11_het.keep" > "$HF"
+    rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"
+    out="$(cd /tmp && env "${SITE[@]}" STRATA_LIST=EUR TRAITS_LIST=os FAKE_SBATCH_RUN=1 RR_SACCT_WAIT=0 "$L" 2>&1)"; rc=$?
+    [[ $rc -eq 0 ]] && [[ "$(grep -v '^##' "${R1}/unrelated.counts.tsv" | cut -f1-4,6 | paste -sd'|' -)" == $'analysis\tn_candidates\tn_removed\tn_kept\tprimary|EUR\t2\t0\t2\tunrelated|POOLED\t7\t1\t6\tfrailty' ]] \
+        && grep -q '^## heterozygosity=outliers excluded (robust |z| > 4 within the GrafAnc group): 1 of 8 (1 outlier_high_F, 0 outlier_low_F); the review group (3 < |z| <= 4) kept: 1' "${R1}/unrelated.counts.tsv" \
+        && ok "a heterozygosity outlier (S003, HET_OUTLIERS=exclude) is no candidate, so it costs its parents nothing: EUR keeps both (0 of 2, unrelated); the review sample (S001) stays" || bad "het sets: rc=$rc $(cat "${R1}/unrelated.counts.tsv" 2>&1 | tail -4)"
+    cp "${W}/gw11_het.keep" "$HF"
     # the verdict alone: SURVIVAL_REMOVED_WARN_SHARE above the share removed; --check of a doctored or missing kept list; the GRM refused
-    o1="$(cd "$C" && GWAS_QC_DIR="${W}/gw11_cli_qc" "${REAL_RSCRIPT}" bin/unrelated_set.R --kinship results/pcair/cohort.pcrelate.kinship.rds --warn_share 0.5 --out_prefix "${W}/gw11_cli/u" 2>&1)"; r1=$?
-    [[ $r1 -eq 0 ]] && ! has "$o1" "WARNING" && ! grep -q '^## warning=' "${W}/gw11_cli/u.counts.tsv" && grep -qP '^unrelated_set\tPASS\t6\t' "${W}"/gw11_cli_qc/assertions.d/unrelated_set.*.tsv \
-        && ok "SURVIVAL_REMOVED_WARN_SHARE 0.5 with 25 % removed: no warning anywhere" || bad "no warning: rc=$r1 $o1"
-    { cat "${R1}/unrelated.kept.txt"; echo S006; } > "${W}/gw11_bad.txt"
+    o1="$(cd "$C" && GWAS_QC_DIR="${W}/gw11_cli_qc" "${REAL_RSCRIPT}" bin/unrelated_set.R --kinship results/pcair/cohort.pcrelate.kinship.rds --mode auto --warn_share 0.5 --out_prefix "${W}/gw11_cli/u" 2>&1)"; r1=$?
+    [[ $r1 -eq 0 ]] && ! has "$o1" "WARNING" && ! has "$o1" "NOTE" && ! grep -q '^## \(warning\|frailty_primary\)=' "${W}/gw11_cli/u.counts.tsv" && grep -qP '^POOLED\t8\t2\t6\t0.25\tunrelated\t' "${W}/gw11_cli/u.counts.tsv" \
+        && ok "SURVIVAL_REMOVED_WARN_SHARE 0.5 with 25 % removed: auto keeps the unrelated set (POOLED, the default analysis), no note anywhere" || bad "no warning: rc=$r1 $o1"
+    { cat "${R1}/unrelated.POOLED.kept.txt"; echo S003; } > "${W}/gw11_bad.txt"
     o1="$(cd "$C" && GWAS_QC_DIR="${W}/gw11_chk" "${REAL_RSCRIPT}" bin/unrelated_set.R --check "${W}/gw11_bad.txt" --kinship results/pcair/cohort.pcrelate.kinship.rds 2>&1)"; r1=$?
     o2="$(cd "$C" && GWAS_QC_DIR="${W}/gw11_chk" "${REAL_RSCRIPT}" bin/unrelated_set.R --check "${W}/gw11_none.txt" --kinship results/pcair/cohort.pcrelate.kinship.rds 2>&1)"; r2=$?
-    o3="$(cd "$C" && GWAS_QC_DIR="${W}/gw11_chk" "${REAL_RSCRIPT}" bin/unrelated_set.R --check "${R1}/unrelated.kept.txt" --kinship results/pcair/cohort.pcrelate.kinship.rds 2>&1)"; r3=$?
+    o3="$(cd "$C" && GWAS_QC_DIR="${W}/gw11_chk" "${REAL_RSCRIPT}" bin/unrelated_set.R --check "${R1}/unrelated.POOLED.kept.txt" --kinship results/pcair/cohort.pcrelate.kinship.rds 2>&1)"; r3=$?
     o4="$(cd "$C" && GWAS_QC_DIR="${W}/gw11_chk" "${REAL_RSCRIPT}" bin/unrelated_set.R --kinship results/pcair/cohort.pcrelate.grm.rds --out_prefix "${W}/gw11_grm/u" 2>&1)"; r4=$?
     [[ $r1 -eq 1 && $r2 -eq 1 && $r3 -eq 0 && $r4 -eq 2 ]] \
-        && has "$o1" "QC FAIL unrelated_set (n=7) gw11_bad.txt re-checked at kinship > 0.0884 (2nd degree or closer): 1 pair(s) among the 7 above 0.0884, e.g. S005-S006 (0.2500)" \
+        && has "$o1" "QC FAIL unrelated_set (n=7) gw11_bad.txt re-checked at kinship > 0.0884 (2nd degree or closer): 2 pair(s) among the 7 above 0.0884" \
         && has "$o2" "QC FAIL unrelated_set" && has "$o2" "gw11_none.txt is missing or empty" && has "$o3" "QC PASS unrelated_set (n=6)" \
         && has "$o4" "looks like the GRM (2 x kinship, diagonal ~1)" && has "$o4" "QC FAIL unrelated_set" \
-        && ok "unrelated_set FAILs when a kept pair is above the threshold (S005-S006 added back) or the kept list is missing (--check, exit 1), and refuses the GRM for the kinship (exit 2); PASS on step 1a's list" || bad "check: $r1/$r2/$r3/$r4 $o1 $o2 $o4"
+        && ok "unrelated_set FAILs when a kept pair is above the threshold (S003 added back) or the kept list is missing (--check, exit 1), and refuses the GRM for the kinship (exit 2); PASS on step 1a's list" || bad "check: $r1/$r2/$r3/$r4 $o1 $o2 $o4"
     cp "${W}/gw11_kin.keep" "$KIN"
     rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"
 else
-    echo "  (real R with data.table and optparse, or real .rds files in the stub bundle, not available: GW-11 step 1a end-to-end checks skipped)"
+    echo "  (real R with data.table and optparse, or real .rds files in the stub bundle, not available: step 1a end-to-end checks skipped)"
 fi
 # The adapter on toy Tractor files (survival; no GENESIS needed)
 if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse", "survival", "Matrix"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
@@ -1691,37 +1865,71 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
     "${REAL_RSCRIPT}" -e 'a <- commandArgs(TRUE); ids <- readLines(a[1]); k <- diag(0.5, length(ids)); dimnames(k) <- list(ids, ids)
         r <- function(x, y, v) { k[x, y] <<- v; k[y, x] <<- v }
         r("T0001", "T0003", 0.25); r("T0002", "T0003", 0.25); r("T0010", "T0011", 0.25); r("T0020", "T0021", 0.0625)
-        saveRDS(k, a[2]); saveRDS(2 * k, a[3])' "${TD}/toy.samples.txt" "${TD}/kin.rds" "${TD}/grm.rds"
-    (cd "$TD" && GWAS_QC_DIR="${TD}/qc" "${REAL_RSCRIPT}" "${C}/bin/unrelated_set.R" --kinship kin.rds --out_prefix rel/unrelated >/dev/null 2>&1)
+        saveRDS(k, a[2]); saveRDS(2 * k, a[3])
+        for (j in 1:7) { x <- sprintf("T%04d", 30 + 2 * j); y <- sprintf("T%04d", 31 + 2 * j); r(x, y, 0.25) }
+        saveRDS(k, a[4])' "${TD}/toy.samples.txt" "${TD}/kin.rds" "${TD}/grm.rds" "${TD}/kin9.rds"
+    printf 'sample_id\tstratum\n' > "${TD}/strata.tsv"; awk '{print $1 "\tTOY"}' "${TD}/toy.samples.txt" >> "${TD}/strata.tsv"
+    u1a() { (cd "$TD" && GWAS_QC_DIR="${TD}/qc" "${REAL_RSCRIPT}" "${C}/bin/unrelated_set.R" --strata_file strata.tsv --analyses TOY,POOLED "$@" >/dev/null 2>&1); }
+    u1a --kinship kin.rds --mode auto --out_prefix rel/unrelated
+    u1a --kinship kin9.rds --mode auto --out_prefix rel9/unrelated
+    u1a --kinship kin.rds --mode unrelated --out_prefix relu/unrelated
     ad() { (cd "$TD" && GWAS_QC_DIR="${TD}/qc" "${REAL_RSCRIPT}" "${C}/bin/tractor_genesis_adapter.R" --tractor_prefix toy --phenotype toy.phenotypes.tsv \
             --trait os --model survival --time_col os_time --event_col os_event --ancestries AFR,EUR --ref_ancestry EUR \
             --covariates sex,age_at_diagnosis --stratum TOY --min_stratum_n 50 --chromosome 22 --mac_min 3 "$@" 2>&1); }
-    UA=(--survival_relatedness unrelated --unrelated_keep rel/unrelated.kept.txt --unrelated_kinship kin.rds --unrelated_kin_thresh 0.0884)
-    out="$(ad "${UA[@]}" --output_prefix u/chr22)"; rc=$?
+    AU=(--survival_relatedness auto --relatedness_decision rel/unrelated.counts.tsv --unrelated_kinship kin.rds --unrelated_kin_thresh 0.0884 --kinship grm.rds)
+    out="$(ad "${AU[@]}" --output_prefix u/chr22)"; rc=$?
     O="${TD}/u/chr22.tractor_genesis.genomic_order.tsv.gz"; H="$(zcat "$O" 2>/dev/null | grep '^##')"
-    [[ $rc -eq 0 && "$(wc -l < "${TD}/rel/unrelated.kept.txt")" -eq 118 ]] && grep -qx '## n=118' <<< "$H" \
-        && grep -qx '## relatedness=unrelated (the primary analysis, decision GW-11): Cox (coxph) on the cohort-wide unrelated set unrelated.kept.txt: of each pair with kinship > 0.0884 (2nd degree or closer) one sample was removed before any fit, without the phenotypes; no GRM in the null' <<< "$H" \
+    [[ $rc -eq 0 && "$(grep -vc '^#' "${TD}/rel/unrelated.TOY.kept.txt")" -eq 118 ]] && grep -qx '## n=118' <<< "$H" \
+        && grep -qx '## relatedness=unrelated (SURVIVAL_RELATEDNESS=auto: 2 of 120 candidates (1.67 %) leave the unrelated set at kinship > 0.0884, at most SURVIVAL_REMOVED_WARN_SHARE 0.05 (5.00 %)): Cox (coxph) on this analysis'"'"'s unrelated set unrelated.TOY.kept.txt: of each pair with kinship > 0.0884 (2nd degree or closer) one sample was removed before any fit, among this analysis'"'"'s candidates, without the phenotypes (ties: the lower call rate, then the seeded random pick, seed 20261201); no GRM in the null' <<< "$H" \
         && grep -q '^## method=.*null: Cox proportional hazards (Breslow ties), no GRM$' <<< "$H" \
         && grep -q '^## p_joint=score test; below 1e-04 (two or more dose terms) replaced by the likelihood-ratio refit (coxph;' <<< "$H" \
         && grep -q '^## spa=retrospective SPA' <<< "$H" && ! grep -q 'ignores the GRM' <<< "$H" \
-        && grep -qx $'relatedness\tunrelated' "${TD}/u/chr22.run_counts.tsv" && grep -qx $'n_relatives_left_out\t2' "${TD}/u/chr22.run_counts.tsv" \
+        && grep -qx $'relatedness\tunrelated' "${TD}/u/chr22.run_counts.tsv" && grep -qx $'relatedness_given\tauto' "${TD}/u/chr22.run_counts.tsv" && grep -qx $'relatedness_share\t0.0167' "${TD}/u/chr22.run_counts.tsv" \
         && grep -qP '^unrelated_set\tTOY\tos\t22\t120\t118\t2\t' "${TD}"/qc/accounting.d/*.tsv \
-        && has "$out" "QC PASS adapter_relatedness (n=118) os / TOY / chr22: survival, unrelated set unrelated.kept.txt (kinship > 0.0884, 2nd degree or closer): 2 of 120 joined samples left out as relatives" \
-        && ok "adapter, --survival_relatedness unrelated: 120 -> 118 (the trio's child and one sib; the cousins stay), coxph without the GRM so the retrospective SPA and the joint refit apply; '## relatedness=unrelated ...' with the threshold; run counts, accounting row, adapter_relatedness PASS" \
-        || bad "adapter unrelated: rc=$rc $(tail -3 <<< "$out") | $H"
+        && has "$out" "Relatives (unrelated.counts.tsv, analysis TOY): --survival_relatedness auto -> unrelated: SURVIVAL_RELATEDNESS=auto: 2 of 120" \
+        && ok "adapter, auto at 1.67 % (at most 5 %): Cox on the analysis's set, 120 -> 118 (the trio's child and one sib; the cousins stay), no GRM, so the retrospective SPA and the joint refit apply; '## relatedness=' says which and why (the share); run counts, accounting row" \
+        || bad "adapter auto unrelated: rc=$rc $(tail -3 <<< "$out") | $H"
+    out="$(ad --survival_relatedness auto --relatedness_decision rel9/unrelated.counts.tsv --unrelated_kinship kin9.rds --kinship grm.rds --output_prefix a9/chr22)"; rc=$?
+    if ! "${REAL_RSCRIPT}" -e 'quit(status = !requireNamespace("coxme", quietly = TRUE))' >/dev/null 2>&1; then
+        [[ $rc -ne 0 ]] && grep -qP '^TOY\t120\t9\t111\t0.075\tfrailty\t' "${TD}/rel9/unrelated.counts.tsv" \
+            && has "$out" "--survival_relatedness auto -> frailty: SURVIVAL_RELATEDNESS=auto: 9 of 120 candidates (7.50 %) would leave the unrelated set at kinship > 0.0884, more than SURVIVAL_REMOVED_WARN_SHARE 0.05 (5.00 %)" \
+            && has "$out" "QC FAIL adapter_relatedness" && has "$out" "needs the R package coxme, which is not installed in this env" && has "$out" "Nothing is fitted without the GRM instead" \
+            && ! has "$out" "Loading phenotype data" && [[ ! -e "${TD}/a9/chr22.run_counts.tsv" ]] \
+            && ok "adapter, auto at 7.5 % (above 5 %): the frailty model on the GRM, everyone; without coxme (not installed here) it stops before reading anything, naming coxme and the share; no fallback" || bad "adapter auto frailty: rc=$rc $(tail -3 <<< "$out")"
+    else
+        H="$(zcat "${TD}/a9/chr22.tractor_genesis.genomic_order.tsv.gz" 2>/dev/null | grep '^##')"
+        [[ $rc -eq 0 ]] && grep -qx '## n=120' <<< "$H" && grep -q '^## relatedness=frailty (SURVIVAL_RELATEDNESS=auto: 9 of 120 candidates (7.50 %) would leave' <<< "$H" \
+            && grep -q 'no joint-test refit, and the saddlepoint' <<< "$H" && has "$out" "NOTE (relatives): the Cox frailty model on the GRM, everyone" \
+            && ok "adapter, auto at 7.5 % (above 5 %): coxme on the GRM, everyone (120), no refit, and the table and the log say what the frailty route lacks" || bad "adapter auto frailty: rc=$rc $H"
+    fi
+    # the decision must be this analysis's: another subset, another heterozygosity rule, no row: FAIL before any fit
+    o1="$(ad "${AU[@]}" --sample_subset study_group=REDIAL --output_prefix m1/chr22)"; r1=$?
+    o2="$(ad "${AU[@]}" --relatedness_analysis AFR --output_prefix m2/chr22)"; r2=$?
+    o3="$(ad --survival_relatedness auto --relatedness_decision none.tsv --unrelated_kinship kin.rds --kinship grm.rds --output_prefix m3/chr22)"; r3=$?
+    o4="$(ad --survival_relatedness auto --relatedness_decision rel/unrelated.counts.tsv --unrelated_kinship kin.rds --output_prefix m4/chr22)"; r4=$?
+    [[ $r1 -ne 0 && $r2 -ne 0 && $r3 -ne 0 && $r4 -ne 0 ]] && has "$o1" "QC FAIL adapter_relatedness" && has "$o1" "was chosen for another analysis than this task's (SAMPLE_SUBSET none there, study_group=REDIAL here)" \
+        && has "$o2" "has no row for the analysis AFR (it has: TOY, POOLED)" && has "$o3" "the relatedness decision none.tsv is missing (step 1a" \
+        && has "$o4" "--survival_relatedness auto needs --kinship, the GRM" \
+        && ok "auto refuses a decision chosen for another subset, a table without this analysis's row, a missing table, and a task without the GRM (both inputs are needed)" || bad "auto refusals: $r1/$r2/$r3/$r4 $(grep -h 'FAIL\|Error' <<< "$o1$o2$o3$o4" | head -4)"
+    UA=(--survival_relatedness unrelated --relatedness_decision relu/unrelated.counts.tsv --unrelated_kinship kin.rds --unrelated_kin_thresh 0.0884)
+    out="$(ad "${UA[@]}" --output_prefix uu/chr22)"; rc=$?
+    [[ $rc -eq 0 ]] && grep -qx '## n=118' <<< "$(zcat "${TD}/uu/chr22.tractor_genesis.genomic_order.tsv.gz" | grep '^##')" \
+        && grep -q '^## relatedness=unrelated (SURVIVAL_RELATEDNESS=unrelated (chosen, not decided by the share): 2 of 120 candidates (1.67 %) leave the unrelated set' <<< "$(zcat "${TD}/uu/chr22.tractor_genesis.genomic_order.tsv.gz" | grep '^##')" \
+        && has "$out" "QC PASS adapter_relatedness (n=118) os / TOY / chr22: survival, unrelated set unrelated.TOY.kept.txt (kinship > 0.0884, 2nd degree or closer): 2 of 120 joined samples left out as relatives" \
+        && ok "SURVIVAL_RELATEDNESS=unrelated (explicit): the analysis's set from the decision table (kept_file), the share in '## relatedness='" || bad "adapter unrelated: rc=$rc $(tail -3 <<< "$out")"
     awk -F'\t' 'BEGIN {OFS = "\t"} NR == 1 {print; next} {r[NR] = $0; t[NR] = $7; e[NR] = $8; n = NR}
         END {for (i = 2; i <= n; i++) {m = split(r[i], f, "\t"); f[7] = t[n + 2 - i]; f[8] = e[n + 2 - i]; l = f[1]; for (k = 2; k <= m; k++) l = l OFS f[k]; print l}}' "${TD}/toy.phenotypes.tsv" > "${TD}/perm.phenotypes.tsv"
-    out="$(ad "${UA[@]}" --phenotype perm.phenotypes.tsv --output_prefix p/chr22)"; rc=$?
+    out="$(ad "${AU[@]}" --phenotype perm.phenotypes.tsv --output_prefix p/chr22)"; rc=$?
     [[ $rc -eq 0 ]] && ! cmp -s "${TD}/toy.phenotypes.tsv" "${TD}/perm.phenotypes.tsv" && grep -qx $'n_relatives_left_out\t2' "${TD}/p/chr22.run_counts.tsv" && grep -qx $'n_null\t118' "${TD}/p/chr22.run_counts.tsv" \
         && ok "... with os_time / os_event permuted: the same 118 analysed and the same 2 left out (the set does not depend on the outcome)" || bad "permuted: rc=$rc $(tail -2 <<< "$out")"
     out="$(ad --survival_relatedness unrelated --unrelated_keep rel/none.txt --unrelated_kinship kin.rds --output_prefix m/chr22)"; r1=$?
-    { cat "${TD}/rel/unrelated.kept.txt"; echo T0011; } > "${TD}/bad.txt"
+    { cat "${TD}/rel/unrelated.TOY.kept.txt"; echo T0011; echo T0010; } > "${TD}/bad.txt"
     o2="$(ad --survival_relatedness unrelated --unrelated_keep bad.txt --unrelated_kinship kin.rds --output_prefix b/chr22)"; r2=$?
-    o3="$(ad "${UA[@]/kin.rds/grm.rds}" --output_prefix g/chr22)"; r3=$?
+    o3="$(ad --survival_relatedness unrelated --unrelated_keep rel/unrelated.TOY.kept.txt --unrelated_kinship grm.rds --output_prefix g/chr22)"; r3=$?
     [[ $r1 -ne 0 && $r2 -ne 0 && $r3 -ne 0 ]] && has "$out" "QC FAIL adapter_relatedness (n=120) os / TOY / chr22: survival, unrelated set: the unrelated set rel/none.txt is missing" \
         && has "$o2" "QC FAIL adapter_relatedness (n=119) os / TOY / chr22: survival, unrelated set: bad.txt, against kin.rds: 1 pair(s) among the 119 above 0.0884, e.g. T0010-T0011 (0.2500)" \
         && has "$o3" "looks like the GRM (2 x kinship, diagonal ~1)" && ! has "$out$o2$o3" "Fitting null model" && [[ ! -e "${TD}/b/chr22.tractor_genesis.tsv.gz" ]] \
-        && ok "adapter_relatedness FAILs, and the task stops before any fit, when the unrelated set is missing, holds a related pair (T0010-T0011 added back), or is checked against the GRM instead of the kinship" || bad "adapter fails: $r1/$r2/$r3 $(grep 'QC FAIL\|Error' <<< "$out$o2$o3")"
+        && ok "adapter_relatedness FAILs, and the task stops before any fit, when the unrelated set is missing, holds a related pair (T0010-T0011 both listed), or is checked against the GRM instead of the kinship" || bad "adapter fails: $r1/$r2/$r3 $(grep 'QC FAIL\|Error' <<< "$out$o2$o3")"
     o1="$(ad "${UA[@]}" --kinship grm.rds --output_prefix x/chr22)"; r1=$?
     o2="$(ad --survival_relatedness frailty --kinship grm.rds --allow_unrelated_cox --output_prefix x/chr22)"; r2=$?
     o3="$(ad --model binary --trait mrd "${UA[@]}" --output_prefix x/chr22)"; r3=$?
@@ -1735,32 +1943,120 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
         [[ $rc -ne 0 ]] && has "$out" "needs the R package coxme, which is not installed in this env" && has "$out" "Nothing is fitted without the GRM instead" \
             && has "$out" "QC FAIL adapter_relatedness" && ! has "$out" "Loading phenotype data" && [[ ! -e "${TD}/f/chr22.run_counts.tsv" ]] \
             && ok "--survival_relatedness frailty without coxme (not installed here): stops before reading anything, saying why; FAIL filed; no fallback to a Cox model without the GRM" || bad "frailty no coxme: rc=$rc $(tail -2 <<< "$out")"
-    else
-        out="$(ad --survival_relatedness frailty --kinship grm.rds --output_prefix f/chr22)"; rc=$?
-        H="$(zcat "${TD}/f/chr22.tractor_genesis.genomic_order.tsv.gz" 2>/dev/null | grep '^##')"
-        [[ $rc -eq 0 ]] && grep -qx '## n=120' <<< "$H" && grep -q '^## relatedness=frailty (the sensitivity analysis, decision GW-11): Cox mixed model (coxme)' <<< "$H" \
-            && grep -q '^## p_joint=score test (no likelihood-ratio refit: the null has a GRM)' <<< "$H" \
-            && ok "--survival_relatedness frailty (coxme installed): every sample (120), coxme on the GRM, no refit, '## relatedness=frailty ...'" || bad "frailty: rc=$rc $H"
     fi
     out="$(ad --output_prefix l/chr22)"; rc=$?
     [[ $rc -eq 0 ]] && grep -qx '## relatedness=none: every sample as given, no GRM and no unrelated set (--survival_relatedness not given)' <<< "$(zcat "${TD}/l/chr22.tractor_genesis.genomic_order.tsv.gz" | grep '^##')" \
         && has "$out" "QC INFO adapter_relatedness (n=120) os / TOY / chr22: survival, --survival_relatedness not given: no GRM and no unrelated set: every sample as given" \
-        && ok "without --survival_relatedness (the Nextflow path, a run by hand): as before, and the table says so ('## relatedness=none: ...'); INFO filed" || bad "legacy: rc=$rc"
+        && ok "without --survival_relatedness (a run by hand): as before, and the table says so ('## relatedness=none: ...'); INFO filed" || bad "legacy: rc=$rc"
     # Downstream: the pooled file carries '## relatedness=' (once when the strata agree, per stratum otherwise); the lead-SNP comparison names each model's
     for s in S1 S2; do zcat "$O" | sed "s/^TOY\t/${s}\t/" | gzip > "${TD}/${s}.sumstats.gz"; done
     (cd "$TD" && "${REAL_RSCRIPT}" "${C}/bin/meta_analyze_strata.R" --input_dir . --strata S1,S2 --method fixed --output P1.gz --threads 1 >/dev/null 2>&1)
     zcat "${TD}/l/chr22.tractor_genesis.genomic_order.tsv.gz" | sed "s/^TOY\t/S2\t/" | gzip > "${TD}/S2.sumstats.gz"
     (cd "$TD" && "${REAL_RSCRIPT}" "${C}/bin/meta_analyze_strata.R" --input_dir . --strata S1,S2 --method fixed --output P2.gz --threads 1 >/dev/null 2>&1)
     r1="$(zcat "${TD}/P1.gz" 2>/dev/null | grep '^## relatedness' | cut -d= -f1 | paste -sd' ' -)"; r2="$(zcat "${TD}/P2.gz" 2>/dev/null | grep '^## relatedness' | cut -d= -f1 | paste -sd' ' -)"
-    [[ "$r1" == "## relatedness" && "$r2" == "## relatedness_S1 ## relatedness_S2" ]] && grep -q '^## relatedness=unrelated (the primary analysis' <<< "$(zcat "${TD}/P1.gz")" \
+    [[ "$r1" == "## relatedness" && "$r2" == "## relatedness_S1 ## relatedness_S2" ]] && grep -q '^## relatedness=unrelated (SURVIVAL_RELATEDNESS=auto: 2 of 120' <<< "$(zcat "${TD}/P1.gz")" \
         && ok "meta_analyze_strata.R: the pooled file carries '## relatedness=' once when the strata agree, one per stratum when they differ" || bad "pooled relatedness: '$r1' / '$r2'"
-    for x in u l; do zcat "${TD}/${x}/chr22.tractor_genesis.genomic_order.tsv.gz" > "${TD}/${x}.tsv"; done
+    for x in u l uu; do zcat "${TD}/${x}/chr22.tractor_genesis.genomic_order.tsv.gz" > "${TD}/${x}.tsv"; done
     out="$("${C}/bin/lead_snp_comparison.sh" --all --primary "${TD}/u.tsv" --comparison "${TD}/l.tsv" --output "${TD}/cmp.tsv" 2>&1)"; rc=$?
-    [[ $rc -eq 0 ]] && grep -q '^## primary_relatedness=unrelated (the primary analysis' "${TD}/cmp.tsv" && grep -q '^## comparison_relatedness=none: every sample as given' "${TD}/cmp.tsv" \
-        && has "$out" "WARNING: the two models handle relatives differently" \
-        && ok "lead_snp_comparison.sh: '## primary_relatedness=' and '## comparison_relatedness=', and a warning when they differ" || bad "comparison: rc=$rc $out"
+    o2="$("${C}/bin/lead_snp_comparison.sh" --all --primary "${TD}/u.tsv" --comparison "${TD}/uu.tsv" --output "${TD}/cmp2.tsv" 2>&1)"; rc2=$?
+    [[ $rc -eq 0 && $rc2 -eq 0 ]] && grep -q '^## primary_relatedness=unrelated (SURVIVAL_RELATEDNESS=auto' "${TD}/cmp.tsv" && grep -q '^## comparison_relatedness=none: every sample as given' "${TD}/cmp.tsv" \
+        && has "$out" "WARNING: the two models handle relatives differently" && ! has "$o2" "handle relatives differently" \
+        && ok "lead_snp_comparison.sh: '## primary_relatedness=' and '## comparison_relatedness=', and a warning when the models differ (unrelated vs none), not when only the reason's words do (auto vs explicit unrelated, both on the set)" || bad "comparison: rc=$rc/$rc2 $out $o2"
 else
-    echo "  (real R with data.table, optparse, survival and Matrix not available: GW-11 adapter checks skipped)"
+    echo "  (real R with data.table, optparse, survival and Matrix not available: relatedness adapter checks skipped)"
+fi
+
+section "QC-3 and SP-3 (1 Dec 2026): the heterozygosity outliers leave every analysis, the review group stays (ARM=het_keep_all keeps everyone); the adapter's lists keep testable hits only"
+HF="${C}/data/handoff/qc/heterozygosity_flags.tsv"
+out="$(cd /tmp && env "${SITE[@]}" "$L" --dry-run 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] && grep -qP '^  HET_OUTLIERS\texclude\tsettings$' <<< "$out" \
+    && grep -qF "  HET_FLAGS"$'\t'"outliers excluded: 8 samples flagged in ${HF}: 0 outlier_high_F, 0 outlier_low_F (robust |z| > 4), 0 review (3 < |z| <= 4), 8 none"$'\t'"derived" <<< "$out" \
+    && has "$out" "Het. QC:   HET_OUTLIERS=exclude: the outliers leave every analysis, the review group stays; 8 samples flagged in ${HF}" \
+    && ok "default (settings: HET_OUTLIERS = exclude): params.tsv's HET_OUTLIERS and HET_FLAGS (the bundle's count per flag), the launch log's 'Het. QC' line" || bad "het default: rc=$rc $(grep -i 'het' <<< "$out" | head -4)"
+out="$(cd /tmp && env "${SITE[@]}" HET_OUTLIERS=keep "$L" --dry-run 2>&1)"; rc=$?
+o2="$(cd /tmp && env "${SITE[@]}" HET_OUTLIERS=keep RUN_LABEL=het_check "$L" --dry-run 2>&1)"; rc2=$?
+o3="$(cd /tmp && env "${SITE[@]}" ARM=het_keep_all "$L" --dry-run 2>&1)"; rc3=$?
+[[ $rc -eq 2 && $rc2 -eq 0 && $rc3 -eq 0 ]] \
+    && has "$out" "REFUSED: HET_OUTLIERS=keep, but this study's primary analysis is HET_OUTLIERS=exclude (${C}/config/gwas_settings.txt): run it as an arm (ARM=het_keep_all writes results/het_keep_all/) or with a RUN_LABEL" \
+    && has "$o2" "results/het_check (RUN_LABEL=het_check)" && grep -qP '^  HET_FLAGS\teveryone kept \(HET_OUTLIERS=keep\): 8 samples flagged in ' <<< "$o2" \
+    && has "$o3" "results/het_keep_all (RUN_LABEL=het_keep_all)" && grep -qP '^  HET_OUTLIERS\tkeep\tarm:het_keep_all$' <<< "$o3" \
+    && has "$o3" "Het. QC:   HET_OUTLIERS=keep: everyone kept (the sensitivity arm)" && grep -qx 'ARM_ALL = mrd_pos,mrd_neg' "${C}/config/gwas_settings.txt" \
+    && ok "HET_OUTLIERS=keep without a RUN_LABEL: refused (it would overwrite the primary results); with one, or as ARM=het_keep_all (results/het_keep_all/, not in ARM_ALL): everyone kept, the flags still counted" \
+    || bad "het keep: $rc/$rc2/$rc3 $(grep -i 'REFUSED\|het' <<< "$out$o2$o3" | head -6)"
+mv "$HF" "${HF}.away"; rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"
+out="$(cd /tmp && env "${SITE[@]}" "$L" --dry-run 2>&1)"; rc=$?
+o2="$(cd /tmp && env "${SITE[@]}" "$L" 2>&1)"; rc2=$?
+o3="$(cd /tmp && env "${SITE[@]}" ARM=het_keep_all "$L" --dry-run 2>&1)"; rc3=$?
+mv "${HF}.away" "$HF"
+[[ $rc -eq 0 && $rc2 -eq 2 && $rc3 -eq 0 ]] && has "$out" "WARNING: missing ${HF} (HET_OUTLIERS=exclude reads it; a launch would refuse)" \
+    && has "$o2" "REFUSED: missing ${HF}: HET_OUTLIERS=exclude (QC-3) leaves the bundle's heterozygosity outliers out of every analysis and reads them there" && [[ ! -e "${C}/results/run_record" ]] \
+    && ! has "$o3" "WARNING: missing ${HF}" && grep -qF "  HET_FLAGS"$'\t'"everyone kept (HET_OUTLIERS=keep): no ${HF}"$'\t'"derived" <<< "$o3" \
+    && ok "a bundle without qc/heterozygosity_flags.tsv: the dry run warns, a launch refuses before queuing anything (exclude reads it); ARM=het_keep_all runs without it and says so" \
+    || bad "no het file: $rc/$rc2/$rc3 $(grep -i 'heterozyg\|REFUSED' <<< "$out$o2$o3" | head -5)"
+g1="$(cd /tmp && DRY_RUN=1 bash "$G" EUR os survival 2>&1)"; g2="$(cd /tmp && DRY_RUN=1 bash "$G" EUR mrd binary 2>&1)"; g3="$(cd /tmp && DRY_RUN=1 HET_OUTLIERS=keep bash "$G" EUR mrd binary 2>&1)"
+grep -q -- "--het_flags ${HF} --het_exclude outliers " <<< "$g1" && grep -q -- "--het_flags ${HF} --het_exclude outliers " <<< "$g2" && grep -q -- "--het_flags ${HF} --het_exclude none " <<< "$g3" \
+    && ok "submit_gwas_array.sh: every trait gets the bundle's --het_flags with --het_exclude outliers; HET_OUTLIERS=keep: --het_exclude none, the flags still given so the tables count the outliers kept" \
+    || bad "gwas het args: $(grep -o -- '--het[a-z_]* [^ ]*' <<< "$g1$g2$g3" | paste -sd' ' -)"
+if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse", "survival", "Matrix"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
+    TD="${W}/het"; rm -rf "${TD:?}"; mkdir -p "$TD"
+    "${REAL_RSCRIPT}" "${C}/tests/toy/make_toy_tractor.R" "${TD}/toy" 120 30 AFR,EUR >/dev/null
+    # T0001, T0002 outlier_high_F; T0003 outlier_low_F; T0004-T0006 review; the rest none (the contract's columns)
+    awk 'BEGIN {print "IID\tgrafanc_group\tn_snps\tobserved_het\texpected_het\tF\tz\tz_reference\tflag"}
+         {f = (NR <= 2) ? "outlier_high_F" : (NR == 3) ? "outlier_low_F" : (NR <= 6) ? "review" : "none"; print $1 "\tAFR\t100000\t0.3\t0.3\t0\t0\tgroup\t" f}' "${TD}/toy.samples.txt" > "${TD}/het.tsv"
+    grep -v $'^T0010\t' "${TD}/het.tsv" > "${TD}/het_missing.tsv"
+    # hd_qd / hd_ph: this block's QC directory and phenotype file (names no other section uses: PH and QD are taken)
+    hd_qd="${TD}/qc"; hd_ph=toy.phenotypes.tsv
+    hd() { (cd "$TD" && GWAS_QC_DIR="${hd_qd}" "${REAL_RSCRIPT}" "${C}/bin/tractor_genesis_adapter.R" --tractor_prefix toy --phenotype "${hd_ph}" \
+            --trait os --model survival --time_col os_time --event_col os_event --ancestries AFR,EUR --ref_ancestry EUR \
+            --covariates sex,age_at_diagnosis --stratum TOY --min_stratum_n 50 --chromosome 22 --mac_min 3 "$@" 2>&1); }
+    o1="$(hd_qd="${TD}/rr/qc"; hd --het_flags het.tsv --het_exclude outliers --output_prefix x/chr22)"; r1=$?
+    o2="$(hd --het_flags het.tsv --het_exclude none --output_prefix k/chr22)"; r2=$?
+    o3="$(hd --output_prefix n/chr22)"; r3=$?
+    H1="$(zcat "${TD}/x/chr22.tractor_genesis.tsv.gz" 2>&1 | grep '^##')"; H2="$(zcat "${TD}/k/chr22.tractor_genesis.tsv.gz" 2>&1 | grep '^##')"; H3="$(zcat "${TD}/n/chr22.tractor_genesis.tsv.gz" 2>&1 | grep '^##')"
+    [[ $r1 -eq 0 && $r2 -eq 0 && $r3 -eq 0 ]] && grep -qx '## n=117' <<< "$H1" && grep -qx '## n=120' <<< "$H2" \
+        && grep -qxF '## heterozygosity=outliers excluded (robust |z| > 4 within the GrafAnc group): 3 of 120 (2 outlier_high_F, 1 outlier_low_F); the review group (3 < |z| <= 4) kept: 3; het.tsv' <<< "$H1" \
+        && grep -qxF '## heterozygosity=everyone kept (HET_OUTLIERS=keep, the sensitivity arm): 3 outlier(s) (2 outlier_high_F, 1 outlier_low_F) and 3 in the review group among the 120 are in; het.tsv' <<< "$H2" \
+        && grep -qxF '## heterozygosity=not applied: no --het_flags (HET_OUTLIERS=keep, or a run by hand)' <<< "$H3" \
+        && grep -qx $'n_het_outliers_excluded\t3' "${TD}/x/chr22.run_counts.tsv" && grep -qx $'het_exclude\toutliers' "${TD}/x/chr22.run_counts.tsv" && grep -qx $'n_het_outliers_excluded\t0' "${TD}/k/chr22.run_counts.tsv" \
+        && ok "adapter: --het_exclude outliers leaves T0001-T0003 out (n 120 -> 117; the 3 review samples stay), '## heterozygosity=' says so, run_counts counts them; none keeps all 120 and counts them; no flags: said so" \
+        || bad "adapter het: $r1/$r2/$r3 $H1 | $(grep -i 'heterozyg\|error' <<< "$o1$o2$o3" | head -4)"
+    o4="$(hd --het_flags het_missing.tsv --het_exclude outliers --output_prefix m/chr22)"; r4=$?
+    o5="$(hd --het_flags het_missing.tsv --het_exclude none --output_prefix m2/chr22)"; r5=$?
+    o6="$(hd --het_exclude outliers --output_prefix m3/chr22)"; r6=$?
+    [[ $r4 -ne 0 && $r5 -eq 0 && $r6 -ne 0 ]] \
+        && has "$o4" "heterozygosity flags: 1 analysed sample(s) have no row in het_missing.tsv, e.g. T0010 (one row per .fam IID is the contract): the outliers cannot be told apart" \
+        && has "$o6" "--het_exclude outliers needs --het_flags" \
+        && ok "adapter: an analysed sample without a row in the flags stops an exclude run, naming it (the outliers cannot be told apart); a keep run goes on; --het_exclude outliers without --het_flags: refused" \
+        || bad "het missing row: $r4/$r5/$r6 $(tail -2 <<< "$o4") | $(tail -1 <<< "$o6")"
+    # the run record: the accounting row and summary.md's section
+    mkdir -p "${TD}/rr/trace.d"
+    printf 'param\tvalue\tset_by\nHET_OUTLIERS\texclude\tsettings\nHET_FLAGS\toutliers excluded: 120 samples flagged in het.tsv: 2 outlier_high_F, 1 outlier_low_F (robust |z| > 4), 3 review (3 < |z| <= 4), 114 none\tderived\n' > "${TD}/rr/params.tsv"
+    out="$(bash -c 'source "$1/bin/run_record.sh"; rr_finalize "$2"' _ "$C" "${TD}/rr" 2>&1)"; rc=$?
+    S="$(sed -n '/^## Heterozygosity outliers (QC-3)$/,/^## Lead SNPs/p' "${TD}/rr/summary.md" 2>&1)"
+    [[ $rc -eq 0 ]] && has "$S" "HET_OUTLIERS=exclude: outliers excluded: 120 samples flagged in het.tsv: 2 outlier_high_F, 1 outlier_low_F (robust |z| > 4), 3 review (3 < |z| <= 4), 114 none." \
+        && has "$S" "| het_outliers | TOY | os | 120 | 117 | 3 | outliers excluded (robust |z| > 4 within the GrafAnc group): 3 of 120" \
+        && grep -q $'^het_outliers\tTOY\tos\t22\t120\t117\t3\t' "${TD}/rr/qc/sample_accounting.tsv" \
+        && ok "run record: the accounting row het_outliers (120 -> 117) in qc/sample_accounting.tsv; summary.md's 'Heterozygosity outliers (QC-3)': HET_OUTLIERS, the bundle's counts, a row per analysis" \
+        || bad "het summary: rc=$rc $(tail -2 <<< "$out") | $S"
+    # SP-3: a strong signal at variant 10 (22:110000), every event observed: the significant list keeps a hit only through a
+    # testable test; with every test untestable (VALID_MAC_MIN 100000) the hits leave it, counted; top_hits keeps them, flagged
+    cp "${TD}/toy.phenotypes.tsv" "${TD}/sig.phenotypes.tsv"
+    "${REAL_RSCRIPT}" -e 'a <- commandArgs(TRUE); ph <- read.delim(a[1]); d <- 0
+        for (f in a[-1]) { x <- read.delim(gzfile(f), check.names = FALSE); d <- d + unlist(x[10, ph$IID]) }
+        set.seed(3); ph$os_time <- round(rexp(nrow(ph), 0.05 * exp(1.5 * d)), 2); ph$os_event <- 1L
+        write.table(ph, a[1], sep = "\t", quote = FALSE, row.names = FALSE)' "${TD}/sig.phenotypes.tsv" "${TD}/toy.dosage.AFR.txt.gz" "${TD}/toy.dosage.EUR.txt.gz"
+    o7="$(hd_ph=sig.phenotypes.tsv; hd --output_prefix s/chr22)"; r7=$?
+    o8="$(hd_ph=sig.phenotypes.tsv; hd --valid_mac_min 100000 --output_prefix u/chr22)"; r8=$?
+    SG="${TD}/s/chr22.tractor_genesis.significant.tsv"
+    NU="$(awk -F'\t' '$1 == "n_significant_untestable" {print $2}' "${TD}/u/chr22.run_counts.tsv" 2>/dev/null)"
+    [[ $r7 -eq 0 && $r8 -eq 0 ]] && grep -q $'\t22:110000:A:G\t' "$SG" \
+        && grep -qxF '## validity_floor_filter=survival trait: a variant is listed only through a test whose TESTABLE flag is 1 (P_TOTAL: TESTABLE_TOTAL, P_<anc>: TESTABLE_<anc>, P_JOINT: TESTABLE_JOINT); 0 variant(s) with P < 1e-5 left out as untestable' "$SG" \
+        && grep -qx $'n_significant_untestable\t0' "${TD}/s/chr22.run_counts.tsv" \
+        && [[ ! -e "${TD}/u/chr22.tractor_genesis.significant.tsv" && "${NU:-0}" -ge 1 ]] && grep -qx $'n_testable_total\t0' "${TD}/u/chr22.run_counts.tsv" \
+        && has "$o8" "Validity floor: ${NU} variant(s) with P < 1e-5 only through an untestable test left out of the significant list" \
+        && grep -q $'\t22:110000:A:G\t' "${TD}/u/chr22.tractor_genesis.top_hits.tsv" \
+        && ok "SP-3 adapter: the significant list keeps 22:110000 through a testable test ('## validity_floor_filter=', n_significant_untestable 0); every test untestable: its ${NU} hit(s) leave it, counted and logged; top_hits keeps them, flagged" \
+        || bad "adapter floor: $r7/$r8 NU=$NU $(grep -i 'validity\|significant' <<< "$o7$o8" | head -4)"
 fi
 
 section "Study term of the survival models (1 Dec 2026): strata(study group) the main model, the covariate form for the lead SNPs, small study groups merged by enrolment period"
@@ -1887,6 +2183,17 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
     [[ "$chk" == "TRUE TRUE TRUE TRUE TRUE TRUE " ]] && grep -qx '## covariates=sex,age_at_diagnosis,study_group_REDIAL' <<< "$(zcat "${TD}/c/chr22.tractor_genesis.genomic_order.tsv.gz")" \
         && ok "the strata form IS Cox stratified on the study group (identical to --cox_strata study_group), the covariate form IS study_group:@largest as a factor; each run's lead SNPs (P < 0.05 here) carry the other form's estimates, identical to that form's own run; the two forms differ" \
         || bad "forms: $chk $(grep -i 'error' <<< "$o1$o2$o3" | head -2)"
+    # SP-3 (1 Dec 2026): the sensitivity form refits a lead SNP only through a testable test; the others are counted
+    chk="$("${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages(library(data.table)); d <- commandArgs(TRUE)[1]
+            a <- fread(file.path(d, "c", "chr22.tractor_genesis.genomic_order.tsv.gz")); f <- file.path(d, "c", "chr22.study_term_sensitivity.tsv"); s <- fread(f)
+            h <- grep("^## ", readLines(f), value = TRUE)
+            b <- function(p) !is.na(p) & p < 0.05; t1 <- function(x) !is.na(x) & x == 1L
+            below <- b(a$P_TOTAL) | b(a$P_JOINT); ok <- (b(a$P_TOTAL) & t1(a$TESTABLE_TOTAL)) | (b(a$P_JOINT) & t1(a$TESTABLE_JOINT))
+            nx <- as.integer(sub("^## n_excluded_untestable=", "", grep("^## n_excluded_untestable=", h, value = TRUE)))
+            cat(nrow(s) == sum(ok), identical(nx, sum(below & !ok)), setequal(s$ID, a$ID[ok]), "\n")' "$TD" 2>&1)"
+    [[ "$chk" == "TRUE TRUE TRUE " ]] \
+        && grep -qxF '## selection=P_TOTAL or P_JOINT < 0.05 in the main model (LEAD_SNP_P), through a testable test (TESTABLE_TOTAL / TESTABLE_JOINT = 1; SP-3, 1 Dec 2026)' "${TD}/c/chr22.study_term_sensitivity.tsv" \
+        && ok "SP-3: the other form refits the lead SNPs that pass through a testable test only (P_TOTAL with TESTABLE_TOTAL 1, or P_JOINT with TESTABLE_JOINT 1); '## n_excluded_untestable=' counts the rest" || bad "sensitivity floor: $chk"
     # merges: four study groups, REDIAL with 2 events; the enrolment periods decide where it goes
     awk -F'\t' 'BEGIN {OFS = "\t"} NR == 1 {print; next} { i = NR - 1; g = (i <= 60) ? "COG_P9900" : (i <= 100) ? "COG_AALL0232_0331" : (i <= 140) ? "SJ_TXV" : "REDIAL"; $18 = g; if (g == "REDIAL" && i > 143) $8 = 0; print }' \
         "${TD}/toy.phenotypes.tsv" > "${TD}/m4.phenotypes.tsv"
@@ -2055,26 +2362,43 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
             "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" "${TD}/EUR/chr22.tractor_genesis.genomic_order.tsv.gz" 2>&1)"
     [[ "$chk" == "TRUE 100 TRUE " ]] && ok "toy sumstats carry EAF, BETA_TOTAL / SE_TOTAL / P_TOTAL and EAF_<anc>; EUR-only stratum: BETA_TOTAL identical to BETA_EUR" || bad "total columns: $chk"
     hd="$(zcat "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" | grep '^##' | cut -d= -f1 | paste -sd' ' -)"
-    [[ "$hd" == "## stratum ## trait ## model ## n ## n_events ## method ## time_origin ## covariates ## assoc_model ## spa ## p_joint ## validity_floor ## relatedness ## study_term ## study_groups" ]] && grep -q '^## method=.*null: Cox proportional hazards (Breslow ties), no GRM$' <<< "$(zcat "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" | head -8)" \
-        && ok "'##' lines: stratum, trait, model, n, n_events, method (with the null actually fitted), time_origin, covariates, then (30 Nov 2026) assoc_model, spa, p_joint, validity_floor, then (1 Dec 2026) relatedness, study_term and study_groups" || bad "header lines: $hd"
+    [[ "$hd" == "## stratum ## trait ## model ## n ## n_events ## method ## time_origin ## heterozygosity ## covariates ## assoc_model ## spa ## p_joint ## validity_floor ## relatedness ## study_term ## study_groups" ]] && grep -q '^## method=.*null: Cox proportional hazards (Breslow ties), no GRM$' <<< "$(zcat "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" | head -8)" \
+        && ok "'##' lines: stratum, trait, model, n, n_events, method (with the null actually fitted), time_origin, heterozygosity (1 Dec 2026), covariates, then (30 Nov 2026) assoc_model, spa, p_joint, validity_floor, then (1 Dec 2026) relatedness, study_term and study_groups" || bad "header lines: $hd"
     zcat "${TD}/a.dosage.AFR.txt.gz" | awk -F'\t' 'NR > 1 {print $1 "\t" $3 "\t0\t" $2 "\t" $5 "\t" $4}' > "${TD}/a.bim"
     out="$(python3 -I "${C}/bin/sumstats_to_mrmega.py" --input "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" --output "${TD}/AAA.mrmega_in.tsv" --variants "${TD}/a.bim" 2>&1)"; rc=$?
     [[ $rc -eq 0 ]] && has "$out" "orientation: 100 of 100 rows checked against" && grep -qx '## beta_source=BETA_TOTAL' "${TD}/AAA.mrmega_in.tsv" \
         && [[ "$(grep -v '^##' "${TD}/AAA.mrmega_in.tsv" | head -1)" == $'MARKERNAME\tCHROMOSOME\tPOSITION\tEA\tNEA\tEAF\tN\tBETA\tSE' ]] \
         && [[ "$(grep -v '^##' "${TD}/AAA.mrmega_in.tsv" | awk -F'\t' 'NR > 1 && !($4 == "G" && $5 == "A")' | wc -l)" -eq 0 ]] \
         && ok "sumstats_to_mrmega.py: 100 rows, EA/NEA = ALT/REF on every row against the variant table; header names BETA_TOTAL as the source" || bad "converter: rc=$rc $out"
+    # SP-4 (1 Dec 2026): MR-MEGA's SE is SE_P_TOTAL, the SE that agrees with the corrected P_TOTAL; the header says so
+    chk="$("${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages(library(data.table)); a <- fread(commandArgs(TRUE)[1]); m <- fread(commandArgs(TRUE)[2], skip = "MARKERNAME")
+            i <- match(m$MARKERNAME, a$ID); cat(nrow(m), all(abs(m$SE - a$SE_P_TOTAL[i]) < 1e-12 * pmax(1, abs(m$SE))), any(abs(m$SE - a$SE_TOTAL[i]) > 1e-9), "\n")' \
+            "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" "${TD}/AAA.mrmega_in.tsv" 2>&1)"
+    [[ "$chk" == "100 TRUE TRUE " ]] && grep -q '^## se_source=SE_P_TOTAL (the SE that agrees with the corrected P_TOTAL, |BETA| / qnorm(1 - P/2); SP-4)$' "${TD}/AAA.mrmega_in.tsv" \
+        && ok "SP-4 sumstats_to_mrmega.py: SE = SE_P_TOTAL on every row (not the model SE_TOTAL, which the saddlepoint leaves unchanged), '## se_source=SE_P_TOTAL'" || bad "converter se_p: $chk"
     awk -F'\t' 'BEGIN {OFS = "\t"} {split($2, p, ":"); $2 = p[1] ":" p[2] ":" p[4] ":" p[3]; print}' "${TD}/a.bim" > "${TD}/swapped.bim"
     out="$(python3 -I "${C}/bin/sumstats_to_mrmega.py" --input "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" --output "${TD}/x.tsv" --variants "${TD}/swapped.bim" 2>&1)"; rc=$?
     [[ $rc -ne 0 ]] && has "$out" "ERROR: orientation: 100 row(s) do not match" && ok "... a variant table with ref and alt the other way round: refused" || bad "swapped: rc=$rc $out"
     # STEP 2b for real (fake Slurm, stub MR-MEGA): K=3 -> MR-MEGA with pc_axes 1; K=2 -> fixed effect
     rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"; mkdir -p "${C}/results/gwas/os" "${C}/logs"
     for s in AFR AMR EUR; do zcat "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" | gzip > "${C}/results/gwas/os/${s}.sumstats.gz"; done
+    # AMR's copy: three testable variants made untestable (TESTABLE_TOTAL 0), for the flags file below (SP-3)
+    zcat "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" | awk -F'\t' -v OFS='\t' '/^##/ {print; next} !h {h = 1; for (i = 1; i <= NF; i++) if ($i == "TESTABLE_TOTAL") c = i; print; next}
+        $c == "1" && k < 3 {k++; $c = 0; print $4 > "/dev/stderr"} {print}' 2> "${TD}/amr_untestable.txt" | gzip > "${C}/results/gwas/os/AMR.sumstats.gz"
     mm() { (cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" LOG_DIR="${C}/logs" FAKE_SBATCH_RUN=1 sbatch --parsable --output="${C}/logs/mm_%j.out" slurm/submit_mrmega.sh os 2>&1 | head -1); }
     jid="$(mm)"; MO="${C}/results/mrmega/os/os.mrmega.result.tsv"
-    [[ "$(grep '^##' "$MO" 2>/dev/null | paste -sd'|' -)" == "## method=MR-MEGA|## pc_axes=1|## K=3|## strata=AFR,AMR,EUR|## beta_source=BETA_TOTAL" ]] \
+    [[ "$(grep '^##' "$MO" 2>/dev/null | paste -sd'|' -)" == "## method=MR-MEGA|## pc_axes=1|## K=3|## strata=AFR,AMR,EUR|## beta_source=BETA_TOTAL|## se_source=SE_P_TOTAL (the p-consistent SE, SP-4; each input header says)" ]] \
         && grep -q "MR-MEGA (stub) -i ${C}/results/mrmega/os/mrmega_inputs.in --pc 1 --qt -o ${C}/results/mrmega/os/os.mrmega" "${C}/logs/mm_${jid}.out" \
         && ! grep -q '^##' "${C}/results/mrmega/os/EUR.mrmega_in.plain.tsv" \
-        && ok "K=3: MR-MEGA --pc 1 --qt on '##'-free copies; result with method / pc_axes / K / strata / beta_source lines" || bad "mrmega K=3: $(tail -3 "${C}/logs/mm_${jid}.out")"
+        && ok "K=3: MR-MEGA --pc 1 --qt on '##'-free copies; result with method / pc_axes / K / strata / beta_source / se_source lines" || bad "mrmega K=3: $(tail -3 "${C}/logs/mm_${jid}.out")"
+    # SP-3: the validity flags beside the result, os.testable.tsv: per variant the strata whose estimate is untestable
+    TT="${C}/results/mrmega/os/os.testable.tsv"
+    NU="$(zcat "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" | awk -F'\t' '/^##/ {next} !h {h = 1; for (i = 1; i <= NF; i++) if ($i == "TESTABLE_TOTAL") c = i; next} $c == "0"' | wc -l)"
+    [[ -s "$TT" && "$(grep -v '^##' "$TT" | head -1)" == $'MARKERNAME\tN_STRATA\tN_UNTESTABLE\tUNTESTABLE_STRATA\tTESTABLE' ]] && grep -qx '## model=survival' "$TT" \
+        && [[ "$(grep -v '^##' "$TT" | awk -F'\t' 'NR > 1 && $2 == 3' | wc -l)" -eq 100 && "$(grep -v '^##' "$TT" | awk -F'\t' 'NR > 1 && $5 == 0 && $4 == "AFR,AMR,EUR"' | wc -l)" -eq "$NU" ]] \
+        && [[ "$(grep -v '^##' "$TT" | awk -F'\t' 'NR > 1 && $3 == 1 && $4 == "AMR" && $5 == 0 {print $1}' | sort | paste -sd, -)" == "$(sort "${TD}/amr_untestable.txt" | paste -sd, -)" ]] \
+        && grep -q "MR-MEGA os: validity flags of 100 variant(s), $((NU + 3)) with an untestable stratum" "${C}/logs/mm_${jid}.out" \
+        && ok "SP-3 STEP 2b: os.testable.tsv beside the result ('## model=survival'; MARKERNAME, N_STRATA, N_UNTESTABLE, UNTESTABLE_STRATA, TESTABLE): the three variants untestable in AMR only flagged 0 naming AMR, the ${NU} untestable in every copy naming all three" || bad "testable file: NU=${NU} $(head -5 "$TT" 2>&1)"
     rm -f "${C}/results/gwas/os/AMR.sumstats.gz"
     jid="$(mm)"; FE="${C}/results/mrmega/os/os.fixed_effect.tsv"
     head -1 "$FE" 2>/dev/null | grep -qx '## pc_axes=0: fixed-effect meta-analysis, not MR-MEGA' && grep -qx '## strata=AFR,EUR' "$FE" \
@@ -2176,15 +2500,56 @@ has "$out" "STEPS 0b-0d: Submitting the Tractor extraction and the per-stratum l
     && ok "RUN_TRACTOR_PREP=true: extraction, then ancestries (after it and step 0), then the 88-task layout; every GWAS array waits on the layout and step 0" || bad "prep wiring: $(grep 'Tractor\|GWAS mrd (binary) / AFR' <<< "$out")"
 rm -rf "${C:?}/data/tractor/cohort" "${C:?}/data/tractor/ADM" "${C:?}/data/tractor/EUO" "${C:?}/results" "${C:?}/logs" "${FAKE_SLURM_DIR:?}"/*
 
-section "Nextflow: the adapter module skips a stratum below MIN_STRATUM_N as the SLURM path does"
+section "Nextflow: the adapter module skips a stratum below MIN_STRATUM_N as the SLURM path does; it chooses the unrelated sets as the SLURM path does (RL-4)"
 NFM="${C}/modules/local/tractor_genesis_adapter/main.nf"
 [[ "$(grep -c 'emit: \(sumstats\|genomic_order\|top_hits\|null_model\), optional: true' "$NFM")" -eq 4 ]] && grep -q 'path("${prefix}.run_counts.tsv"),  *emit: run_counts$' "$NFM" \
     && ! grep -q 'emit: \(sumstats\|genomic_order\|top_hits\|null_model\)$' "$NFM" \
     && ok "TRACTOR_GENESIS: every results output optional (a skipped stratum writes none), run_counts.tsv always emitted" || bad "module outputs: $(grep emit "$NFM")"
+# RL-4 (1 Dec 2026): the Nextflow path chooses each analysis's unrelated set with the same script and rules, and applies the auto decision
+NFU="${C}/modules/local/unrelated_set/main.nf"
+grep -q "unrelated_set.R" "$NFU" && grep -q -- '--mode ${mode}' "$NFU" && grep -q -- '--analyses ${meta.group}' "$NFU" && grep -q -- '--seed ${params.survival_tie_seed}' "$NFU" \
+    && grep -q -- '--warn_share ${params.survival_removed_warn_share}' "$NFU" && grep -q -- '--call_rate_bed ${bed.baseName}' "$NFU" \
+    && grep -qE "^ +survival_relatedness += 'auto'" "${C}/nextflow.config" && grep -qE '^ +survival_tie_seed += 20261201 ' "${C}/nextflow.config" && grep -qE '^ +survival_kin_thresh += 0.0884 ' "${C}/nextflow.config" \
+    && grep -q -- '--relatedness_decision relatedness/${rel_counts.name} --relatedness_analysis ${meta.tractor_group}' "$NFM" && grep -q "path(relatedness, stageAs: 'relatedness/\*')" "$NFM" \
+    && grep -q 'UNRELATED_SET(' "${C}/subworkflows/gwas/main.nf" && grep -q 'UNRELATED_SET_POOLED(' "${C}/main.nf" \
+    && grep -q -- '--relatedness_analysis POOLED' "${C}/modules/local/gxg_interaction/main.nf" && grep -q -- '--relatedness_analysis POOLED' "${C}/modules/local/prs_admixed/main.nf" \
+    && grep -q 'chooses each analysis.s unrelated set on the PC-Relate kinship' "${C}/main.nf" \
+    && ok "Nextflow (RL-4): UNRELATED_SET runs bin/unrelated_set.R with the SLURM path's rule (mode, threshold, warn share, seed, call rates) per Tractor group, TRACTOR_GENESIS gets its decision, GxG and PRS validation POOLED's; survival_relatedness = 'auto'; no kinship: an error at the start" \
+    || bad "nextflow relatedness wiring"
+# ... and its script, run as Nextflow would (the shell block, the Groovy values filled in), decides exactly as step 1a does for the same people
+if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1 \
+   && ! grep -q "placeholder rds" "${C}/data/handoff/structure/cohort.pcrelate.kinship.rds"; then
+    TN="${W}/nfu"; rm -rf "${TN:?}"; mkdir -p "${TN}/bin"; cp "${C}/data/handoff/structure/cohort.pcrelate.kinship.rds" "${TN}/kin.rds"
+    "${REAL_RSCRIPT}" -e 'f <- commandArgs(TRUE)[1]; m <- readRDS(f); r <- function(a, b) { m[a, b] <<- 0.25; m[b, a] <<- 0.25 }; r("S005", "S006"); r("S001", "S003"); saveRDS(m, f)' "${TN}/kin.rds"
+    printf '#!/bin/sh\nexec "%s" "%s/bin/unrelated_set.R" "$@"\n' "${REAL_RSCRIPT}" "${C}" > "${TN}/bin/unrelated_set.R"; chmod +x "${TN}/bin/unrelated_set.R"
+    python3 - "$NFU" "${TN}/run.sh" "${C}/data/handoff" "${TN}/kin.rds" <<'EOF'
+import sys
+src, out, hd, kin = sys.argv[1:5]
+s = open(src).read(); b = s[s.index('script:'):]; b = b[b.index('"""') + 3:]; b = b[:b.index('cat <<-END_VERSIONS')]
+b = b.replace('\\\\', '\x00').replace('\\$', '$').replace('\x00', '\\')
+for k, v in {'${fam}': hd + '/genotypes/cohort.hardcall.maf01.fam', '${phenotype}': hd + '/phenotypes/phenotypes.tsv', '${kinship}': kin, '${mode}': 'auto',
+             '${meta.group}': 'POOLED', '${params.survival_kin_thresh}': '0.0884', '${params.survival_removed_warn_share}': '0.05',
+             '${params.survival_tie_seed}': '20261201', '${bed.baseName}': hd + '/genotypes/cohort.hardcall.maf01', '${args}': ''}.items():
+    b = b.replace(k, v)
+open(out, 'w').write(b)
+EOF
+    out="$(cd "$TN" && PATH="${TN}/bin:${PATH}" GWAS_QC_DIR="${TN}/qc" bash run.sh 2>&1)"; rc=$?
+    (cd "$TN" && GWAS_QC_DIR="${TN}/qc2" "${REAL_RSCRIPT}" "${C}/bin/unrelated_set.R" --kinship kin.rds --mode auto --analyses POOLED \
+        --call_rate_bed "${C}/data/handoff/genotypes/cohort.hardcall.maf01" --out_prefix s1a/unrelated >/dev/null 2>&1)
+    [[ $rc -eq 0 && "$(wc -l < "${TN}/members.txt")" -eq 8 ]] && cmp -s "${TN}/unrelated.POOLED.kept.txt" "${TN}/s1a/unrelated.POOLED.kept.txt" \
+        && [[ "$(grep -v '^##' "${TN}/unrelated.counts.tsv" | cut -f1-7)" == "$(grep -v '^##' "${TN}/s1a/unrelated.counts.tsv" | cut -f1-7)" ]] \
+        && grep -qP '^POOLED\t8\t2\t6\t0.25\tfrailty\t' "${TN}/unrelated.counts.tsv" \
+        && ok "UNRELATED_SET's shell block (members: the .fam IIDs with a phenotype row, 8) gives step 1a's set and decision for the same people (2 of 8 related: frailty)" || bad "nextflow unrelated set: rc=$rc $(tail -3 <<< "$out")"
+fi
 
-section "GxG: missing sumstats are left out and named; none at all stops the task"
+section "GxG: missing sumstats are left out and named; none at all stops the task; a survival trait keeps the primary model's children (RL-3)"
 rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"; mkdir -p "${C}/results/gwas/os" "${C}/logs"
 echo x | gzip > "${C}/results/gwas/os/POOLED.ivw_descriptive.sumstats.gz"; echo x | gzip > "${C}/results/gwas/os/EUR.sumstats.gz"
+# step 1a's decision table, as it writes it (the GxG and PRS tasks of a survival trait read it)
+mk_decision() { mkdir -p "${C}/results/relatedness"
+    { printf '## seed=20261201\n## sample_subset=none\n## het_exclude=outliers\n## threshold=0.0884\nanalysis\tn_candidates\tn_removed\tn_kept\tshare_removed\tprimary\tkept_file\treason\n'
+      for a in EUR AFR AMR MIX POOLED; do printf '%s\t2\t0\t2\t0\tunrelated\tunrelated.%s.kept.txt\tSURVIVAL_RELATEDNESS=auto: 0 of 2\n' "$a" "$a"; done; } > "${C}/results/relatedness/unrelated.counts.tsv"; }
+mk_decision
 out="$(cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" LOG_DIR="${C}/logs" FAKE_SBATCH_RUN=1 sbatch --parsable --array=0-4 \
         --output="${C}/logs/gxg_%A_%a.out" slurm/submit_gxg_array.sh os survival 2>&1)"
 jid="$(head -1 <<< "$out")"
@@ -2193,6 +2558,9 @@ has "$(cat "$lg" 2>/dev/null)" "left out of hit selection: AFR AMR MIX" && grep 
     && ok "two of five sumstats present (POOLED + the bundle's 4 strata): the task runs on those two and names the three left out" || bad "gxg partial: $(tail -5 "$lg" 2>&1)"
 grep -q -- "--tractor_prefix ${C}/data/tractor/all_chr --ancestries AFR,AMR,EUR" "$lg" && ok "pooled task: --ancestries from data/tractor/ancestries.txt" || bad "gxg ancestries: $(grep stub "$lg")"
 grep -q -- "--time_col os_time --event_col os_event " "$lg" && ok "GxG survival columns: os_time / os_event" || bad "gxg columns: $(grep stub "$lg")"
+grep -q -- "--survival_relatedness auto --relatedness_decision ${C}/results/relatedness/unrelated.counts.tsv --relatedness_analysis POOLED --het_flags ${C}/data/handoff/qc/heterozygosity_flags.tsv --het_exclude outliers " "$lg" \
+    && grep -q -- "--relatedness_analysis AFR " "${C}/logs/gxg_${jid}_1.out" && grep -q -- "--relatedness_analysis MIX " "${C}/logs/gxg_${jid}_4.out" \
+    && ok "GxG of a survival trait (RL-3): step 1a's decision of its analysis (task 0 POOLED, then each stratum), and the heterozygosity outliers left out as in the GWAS" || bad "gxg relatedness: $(grep stub "$lg")"
 [[ "$(grep -l 'Completed GxG' "${C}"/logs/gxg_"${jid}"_*.out | wc -l)" -eq 5 ]] && ok "all 5 GxG tasks completed (pipefail no longer kills them)" || bad "gxg tasks completed: $(grep -L 'Completed GxG' "${C}"/logs/gxg_"${jid}"_*.out)"
 grep -q -- "--geno ${C}/data/handoff/genotypes/cohort.hardcall.maf01 " "$lg" && ! grep -q -- '--geno "${DATA_DIR}/genotypes/cohort"' "${C}/slurm/submit_gxg_array.sh" \
     && ok "GxG genotypes: the bundle's HANDOFF_DIR/genotypes/cohort.hardcall.maf01 (not data/genotypes/cohort, which nothing writes)" || bad "gxg geno: $(grep stub "$lg")"
@@ -2213,13 +2581,48 @@ out="$(cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" LOG_DIR="${C}/logs" FAKE_SBATC
 jid="$(head -1 <<< "$out")"
 grep -q "ERROR: no sumstats for os" "${C}/logs/gxgnone_${jid}_0.out" && grep -q "^${jid}_0|FAILED|1:0" "${FAKE_SLURM_DIR}/sacct.db" \
     && ok "no sumstats at all: the task fails, saying so" || bad "gxg none: $(tail -3 "${C}/logs/gxgnone_${jid}_0.out")"
+echo x | gzip > "${C}/results/gwas/os/EUR.sumstats.gz"; mkdir -p "${C}/results/gwas/mrd"; echo x | gzip > "${C}/results/gwas/mrd/EUR.sumstats.gz"
+rm -f "${C}/results/relatedness/unrelated.counts.tsv"
+gx() { local o; o="$(cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" LOG_DIR="${C}/logs" FAKE_SBATCH_RUN=1 "$@" sbatch --parsable --array=0 --output="${C}/logs/gxgrel_%A_%a.out" slurm/submit_gxg_array.sh "${GXT[@]}" 2>&1)"; cat "${C}/logs/gxgrel_$(head -1 <<< "$o")_0.out"; }
+GXT=(os survival); o1="$(gx)"; o2="$(gx SURVIVAL_RELATEDNESS=frailty)"; GXT=(mrd binary); o3="$(gx)"; o4="$(gx HET_OUTLIERS=keep)"
+has "$o1" "ERROR: ${C}/results/relatedness/unrelated.counts.tsv is missing (step 1a writes it; SURVIVAL_RELATEDNESS=auto)" && ! has "$o1" "stub Rscript" \
+    && grep -q -- '--survival_relatedness frailty --het_flags' <<< "$o2" && ! grep -q -- '--relatedness_decision' <<< "$o2" \
+    && grep -q 'stub Rscript' <<< "$o3" && ! grep -q -- '--survival_relatedness\|--relatedness_decision' <<< "$o3" && grep -q -- "--het_flags ${C}/data/handoff/qc/heterozygosity_flags.tsv --het_exclude outliers" <<< "$o3" \
+    && grep -q -- "--het_flags ${C}/data/handoff/qc/heterozygosity_flags.tsv --het_exclude none" <<< "$o4" \
+    && ok "GxG: a survival task without step 1a's decision stops, naming it; frailty: everyone (no decision needed, said in the analysis table); a binary trait is unchanged (no relatedness option), the heterozygosity outliers left out (exclude) or kept (keep)" \
+    || bad "gxg relatedness variants: $(tail -2 <<< "$o1") | $(grep stub <<< "$o2$o3$o4")"
+mk_decision
 
-section "PRS: ancestries from data/tractor/ancestries.txt; proportions must name the same ones"
-rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/logs"; mkdir -p "${C}/logs"
+section "PRS: ancestries from data/tractor/ancestries.txt; proportions must name the same ones; survival validation on the primary model's children (RL-3)"
+rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/logs"; mkdir -p "${C}/logs"; mk_decision
 out="$(cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" FAKE_SBATCH_RUN=1 sbatch --parsable --output="${C}/logs/prs_%A_%a.out" slurm/submit_prs_array.sh os 2>&1)"
 jid="$(head -1 <<< "$out")"
 grep -q -- "--ancestries AFR,AMR,EUR --ancestry_props EUR:0.35,AFR:0.15,AMR:0.50" "${C}/logs/prs_${jid}_1.out" && ok "PRS gets --ancestries AFR,AMR,EUR from the file" || bad "prs ancestries: $(grep stub "${C}/logs/prs_${jid}_1.out")"
 grep -q -- "--trait os --trait_type survival --time_col os_time --event_col os_event " "${C}/logs/prs_${jid}_1.out" && ok "PRS validation gets os_time / os_event" || bad "prs columns: $(grep stub "${C}/logs/prs_${jid}_1.out")"
+grep -q -- "--survival_relatedness auto --relatedness_decision ${C}/results/relatedness/unrelated.counts.tsv --relatedness_analysis POOLED --het_flags ${C}/data/handoff/qc/heterozygosity_flags.tsv --het_exclude outliers" "${C}/logs/prs_${jid}_1.out" \
+    && ok "PRS validation of a survival trait (RL-3): step 1a's decision of the whole-cohort analysis (POOLED), and the heterozygosity outliers left out" || bad "prs relatedness: $(grep stub "${C}/logs/prs_${jid}_1.out")"
+# the validation itself (real R, --method validate on two score files): unrelated -> the POOLED set only; frailty -> everyone, said so
+if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse", "survival"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
+    TV="${W}/prsval"; rm -rf "${TV:?}"; mkdir -p "${TV}/rel"
+    "${REAL_RSCRIPT}" "${C}/tests/toy/make_toy_tractor.R" "${TV}/toy" 120 20 AFR,EUR >/dev/null
+    awk -F'\t' 'NR == 1 {print "#IID\tSCORE1_AVG"; next} {print $2 "\t" (NR % 7) / 7}' "${TV}/toy.phenotypes.tsv" > "${TV}/m.a.scores.sscore"
+    { printf 'IID\tgrafanc_group\tn_snps\tobserved_het\texpected_het\tF\tz\tz_reference\tflag\n'; awk -F'\t' 'NR > 1 {print $2 "\tEUR\t1\t0.3\t0.3\t0\t" (NR == 2 ? 5 : 0) "\tgroup\t" (NR == 2 ? "outlier_low_F" : "none")}' "${TV}/toy.phenotypes.tsv"; } > "${TV}/het.tsv"
+    grep -v '^T000[1-9]$' "${TV}/toy.samples.txt" | { echo "# unrelated set of the analysis POOLED"; cat; } > "${TV}/rel/unrelated.POOLED.kept.txt"
+    dec() { { printf '## seed=20261201\n## sample_subset=none\n## het_exclude=outliers\n## threshold=0.0884\nanalysis\tn_candidates\tn_removed\tn_kept\tshare_removed\tprimary\tkept_file\treason\n'
+              printf 'POOLED\t119\t%s\t%s\t%s\t%s\tunrelated.POOLED.kept.txt\tSURVIVAL_RELATEDNESS=auto: %s of 119 candidates: the primary model is %s\n' "$1" "$((119 - $1))" "$2" "$3" "$1" "$3"; } > "${TV}/rel/unrelated.counts.tsv"; }
+    pv() { (cd "$TV" && GWAS_QC_DIR="${TV}/qc" "${REAL_RSCRIPT}" "${C}/bin/calculate_prs_admixed.R" --method validate --phenotype toy.phenotypes.tsv --trait os --trait_type survival \
+            --time_col os_time --event_col os_event --het_flags het.tsv --het_exclude outliers --survival_relatedness auto --relatedness_decision rel/unrelated.counts.tsv --output_prefix "$1" 2>&1); }
+    dec 8 0.0672 unrelated; o1="$(pv vu)"; r1=$?
+    dec 8 0.0672 frailty; o2="$(pv vf)"; r2=$?
+    a1="$(cat "${TV}/vu.validation_analysis.tsv" 2>/dev/null)"; a2="$(cat "${TV}/vf.validation_analysis.tsv" 2>/dev/null)"
+    [[ $r1 -eq 0 && $r2 -eq 0 ]] && grep -qP '^n_phenotype_rows\t111$' <<< "$a1" && grep -qP '^n_phenotype_rows\t119$' <<< "$a2" \
+        && grep -qP '^relatedness\tunrelated \(SURVIVAL_RELATEDNESS=auto: 8 of 119 candidates\): the unrelated set of POOLED, unrelated.POOLED.kept.txt, as the survival GWAS$' <<< "$a1" \
+        && grep -qP '^relatedness\tfrailty \(SURVIVAL_RELATEDNESS=auto: 8 of 119 candidates\): everyone, relatives kept: the validation.s Cox model \(C-index, hazard ratio\) has no kinship model' <<< "$a2" \
+        && grep -qP '^heterozygosity\toutliers excluded .*: 1 of 120 \(0 outlier_high_F, 1 outlier_low_F\)' <<< "$a1" \
+        && grep -qP '^prs_validation_unrelated_set\tNA\tNA\tNA\t119\t111\t8\t' "${TV}"/qc/accounting.d/*.tsv \
+        && ok "PRS validation (real R): the outlier left out (120 -> 119); POOLED unrelated -> its set only (119 -> 111), frailty -> everyone (119), each said in validation_analysis.tsv with the share" \
+        || bad "prs validation relatedness: r=$r1/$r2 $(tail -3 <<< "$o1") | $a1 | $a2"
+fi
 printf 'AFR\nEUR\n' > "${C}/data/tractor/ancestries.txt"
 out="$(cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" FAKE_SBATCH_RUN=1 sbatch --parsable --output="${C}/logs/prsbad_%A_%a.out" slurm/submit_prs_array.sh os 2>&1)"
 jid="$(head -1 <<< "$out")"

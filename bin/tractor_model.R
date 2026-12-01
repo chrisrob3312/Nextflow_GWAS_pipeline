@@ -19,6 +19,7 @@
 #   joint_refit                      the likelihood-ratio refit of the joint test (dose terms given LA and covariates)
 #   acat                             Cauchy combination (P_JOINT_ACAT, a cross-check)
 #   test_opts / testable_flag / carrier_events   the per-run settings, the validity-floor flags
+#   se_from_p                        the SE that agrees with a test's reported p (SE_P_*, for the meta-analyses; 1 Dec 2026)
 # ============================================================================
 `%||%` <- function(a, b) if (is.null(a)) b else a
 
@@ -129,7 +130,7 @@ mac_minor <- function(alt, n_hap) pmax(0, pmin(alt, n_hap - alt))
 NA_TOTAL <- list(beta = NA, se = NA, p = NA, p_normal = NA, ev = NA, testable = NA)
 
 empty_result <- function(ancestries, n_dose, mac, mac_stratum, status, total = NA_TOTAL, eaf = NULL, n_eff = NA) list(
-    joint = list(stat = NA, df = n_dose, p = NA, p_score = NA, p_acat = NA, method = NA_character_),
+    joint = list(stat = NA, df = n_dose, p = NA, p_score = NA, p_acat = NA, method = NA_character_, testable = NA),
     marginal = setNames(lapply(ancestries, function(a) list(ancestry = a, beta = NA, se = NA, z = NA, p = NA, p_normal = NA,
                                                             ev = NA, testable = NA)), ancestries),
     het = list(Q = NA, df = n_dose - 1, p = NA, I2 = NA),
@@ -159,6 +160,23 @@ testable_flag <- function(mac, ev, opts, ran = TRUE) {
     if (!ran || is.null(opts)) return(NA_integer_)
     exp_ev <- if (is.null(opts$events)) Inf else (attr(ev, "carriers") %||% NA_real_) * mean(opts$events == 1, na.rm = TRUE)
     as.integer(!is.na(mac) && mac >= opts$floor_mac && !is.na(exp_ev) && exp_ev >= opts$floor_events)
+}
+
+# se_from_p(beta, p, se_model): the standard error that agrees with the reported (corrected) p of a 1-df test
+# (decision SP-4, 1 Dec 2026): SE_p = |BETA| / qnorm(1 - p / 2), as regenie reports for its corrected tests, computed as
+# |BETA| / qnorm(p / 2, lower.tail = FALSE) so a small p keeps its precision. The saddlepoint changes p, not BETA / SE, so
+# the meta-analyses (the pooled IVW file, MR-MEGA), which weight by 1 / SE^2, use this SE: a stratum whose corrected p is
+# larger than its model p then weighs less. Where no p-consistent SE exists the model SE is kept: BETA = 0 (0 / z), p = 1
+# (the corrected statistic exactly 0: the SE would be infinite, and the stratum would drop out of the pooled estimate
+# instead of counting as a null effect) and p = 0 (below double precision, |z| > 37: the SE would be 0, an infinite
+# weight). NA in, NA out.
+se_from_p <- function(beta, p, se_model) {
+    z <- stats::qnorm(p / 2, lower.tail = FALSE)
+    se <- abs(beta) / z
+    keep_model <- !is.na(beta) & !is.na(p) & (beta == 0 | p <= 0 | p >= 1 | !is.finite(se) | !(se > 0))
+    se[keep_model] <- se_model[keep_model]
+    se[is.na(beta) | is.na(p)] <- NA_real_
+    se
 }
 
 # total_dose_test(G, null_ops): the 1-df score test of the total ALT dose G = sum of the ancestry doses,
@@ -679,6 +697,8 @@ test_variant_tractor <- function(
                                   spa = s1$spa, spa_failed = s1$failed, ev = ev, testable = testable_flag(mac[[a]], ev, opts))
         }
         p_tested <- vapply(testable, function(a) marginal[[a]]$p, 0)
+        # the joint test's validity flag (decision SP-3, 1 Dec 2026): 1 only when every dose term it tests is testable
+        joint_testable <- if (is.null(opts)) NA_integer_ else as.integer(all(vapply(testable, function(a) identical(marginal[[a]]$testable, 1L), NA)))
         # P_JOINT: one method. One dose term: its 1-df p (the same test). Two or more: the score test,
         # replaced (not combined) by the likelihood-ratio refit when the score p is below refit_p.
         joint_method <- "score"; p_joint_reported <- p_joint
@@ -707,7 +727,8 @@ test_variant_tractor <- function(
             I2 <- max(0, (Q - df_het) / Q * 100)
         } else { Q <- NA; df_het <- n_dose - 1; p_het <- NA; I2 <- NA }
 
-        list(joint = list(stat = stat_joint, df = df_joint, p = p_joint_reported, p_score = p_joint, p_acat = p_acat, method = joint_method),
+        list(joint = list(stat = stat_joint, df = df_joint, p = p_joint_reported, p_score = p_joint, p_acat = p_acat, method = joint_method,
+                          testable = joint_testable),
              marginal = marginal,
              het = list(Q = Q, df = df_het, p = p_het, I2 = I2),
              n_eff = n - n_missing, mac = mac, mac_stratum = mac_stratum, total = total, eaf = eaf, status = "ok")
@@ -738,6 +759,7 @@ result_row <- function(var_info, res, ancestries, stratum = NULL, assoc_model = 
         row$P_TOTAL_NORMAL <- as.numeric(res$total$p_normal %||% NA)
         row$EV_CARRIER_TOTAL <- as.numeric(res$total$ev %||% NA)
         row$TESTABLE_TOTAL <- as.integer(res$total$testable %||% NA)
+        row$SE_P_TOTAL <- se_from_p(row$BETA_TOTAL, row$P_TOTAL, row$SE_TOTAL)       # 1 Dec 2026 (SP-4)
         return(row)
     }
     row$STAT_JOINT <- as.numeric(res$joint$stat)
@@ -765,6 +787,11 @@ result_row <- function(var_info, res, ancestries, stratum = NULL, assoc_model = 
     for (anc in ancestries) row[[paste0("EV_CARRIER_", anc)]] <- as.numeric(res$marginal[[anc]]$ev %||% NA)
     row$TESTABLE_TOTAL <- as.integer(res$total$testable %||% NA)
     for (anc in ancestries) row[[paste0("TESTABLE_", anc)]] <- as.integer(res$marginal[[anc]]$testable %||% NA)
+    # 1 Dec 2026, after every column that was there before: the joint test's flag (SP-3: every dose term testable) and
+    # the p-consistent SE of each 1-df test (SP-4: what the pooled file and MR-MEGA weight by)
+    row$TESTABLE_JOINT <- as.integer(res$joint$testable %||% NA)
+    row$SE_P_TOTAL <- se_from_p(row$BETA_TOTAL, row$P_TOTAL, row$SE_TOTAL)
+    for (anc in ancestries) row[[paste0("SE_P_", anc)]] <- se_from_p(row[[paste0("BETA_", anc)]], row[[paste0("P_", anc)]], row[[paste0("SE_", anc)]])
     row
 }
 

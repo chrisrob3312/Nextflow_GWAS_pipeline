@@ -23,8 +23,9 @@
 #                         --output results/gwas/os/POOLED.ivw_descriptive.sumstats.gz
 # The output starts with "##" lines: strata= (pooled), strata_skipped= (below MIN_STRATUM_N, from
 # --strata_skipped), backgrounds= (the ancestry backgrounds pooled), method=, sorted_on=, covariates=,
-# and, for a survival trait, relatedness= (how the strata handled relatives), study_term= and study_groups= (its study
-# term and study groups, 1 Dec 2026); each once when the strata agree, per stratum (<key>_<stratum>=) when they differ.
+# heterozygosity= (the outliers left out or kept, QC-3), and, for a survival trait, relatedness= (how each stratum
+# handled relatives: its model and why), study_term= and study_groups= (its study term and study groups, 1 Dec 2026);
+# each once when the strata agree, per stratum (<key>_<stratum>=) when they differ.
 # ============================================================================
 
 suppressPackageStartupMessages({ library(data.table); library(optparse) })
@@ -58,7 +59,8 @@ cat("Method:", method_label, "\n\n")
 
 # Load strata. Each table carries its STRATUM column (the adapter's first column); it must name
 # the stratum the file is pooled as.
-dt_list <- list(); cov_by_stratum <- c(); rel_by_stratum <- c(); st_by_stratum <- c(); sg_by_stratum <- c()
+dt_list <- list(); cov_by_stratum <- c(); rel_by_stratum <- c(); st_by_stratum <- c(); sg_by_stratum <- c(); het_by_stratum <- c()
+model_by_stratum <- c(); has_se_p <- c()
 for (s in strata) {
     f <- file.path(opt$input_dir, gsub("\\{stratum\\}", s, opt$pattern))
     if (!file.exists(f)) { cat("  ", s, ": missing (", f, ")\n"); next }
@@ -67,7 +69,10 @@ for (s in strata) {
     rel_by_stratum[s] <- sumstats_meta_value(m_s, "relatedness")      # survival tables (decision GW-11)
     st_by_stratum[s] <- sumstats_meta_value(m_s, "study_term")       # survival tables (the study term, 1 Dec 2026)
     sg_by_stratum[s] <- sumstats_meta_value(m_s, "study_groups")
+    het_by_stratum[s] <- sumstats_meta_value(m_s, "heterozygosity")   # every table (QC-3, 1 Dec 2026)
+    model_by_stratum[s] <- sumstats_meta_value(m_s, "model")          # survival / binary / quantitative (the validity floor)
     d <- fread(f)
+    has_se_p[s] <- "SE_P_TOTAL" %in% names(d)
     if ("STRATUM" %in% names(d)) {
         other <- setdiff(unique(as.character(d$STRATUM)), s)
         if (length(other)) stop(f, " is pooled as stratum ", s, " but its STRATUM column says ", paste(other, collapse = ", "))
@@ -83,6 +88,13 @@ all <- rbindlist(dt_list, fill = TRUE)
 # Ancestry backgrounds from the BETA_<anc> columns (BETA_TOTAL is the total-dose effect, not one)
 bg <- setdiff(sub("^BETA_", "", grep("^BETA_", names(all), value = TRUE)), "TOTAL")
 has_total <- all(c("BETA_TOTAL", "SE_TOTAL") %in% names(all))
+# The SE each stratum is weighted by (decision SP-4, 1 Dec 2026): SE_P_TOTAL / SE_P_<anc>, the SE that agrees with the
+# stratum's reported (corrected) p, |BETA| / qnorm(1 - P/2); the saddlepoint changes P, not BETA / SE, so an IVW of the
+# model SE would ignore it. Every stratum must carry them, or the model SE is used for all and the header says so.
+use_se_p <- length(has_se_p) > 0 && all(has_se_p)
+se_name <- function(b) if (use_se_p) paste0("SE_P_", b) else paste0("SE_", b)
+if (!use_se_p && any(has_se_p)) cat("NOTE: not every stratum has SE_P_* columns (", paste(names(has_se_p)[!has_se_p], collapse = ", "),
+                                    "): the model SE is used for all\n")
 has_joint <- "P_JOINT" %in% names(all)      # FALSE for --assoc_model standard tables (the total dose only)
 if (!has_joint) all[, P_JOINT := NA_real_]
 cat("\nAncestry backgrounds:", paste(bg, collapse = ", "), "\n")
@@ -141,17 +153,27 @@ pool_fixed_columns <- function(all, bg, has_total, strata_order) {
              i2 = fifelse(pooled_ok, fifelse(Q > 0, pmax(0, (Q - df) / Q * 100), 0), NA_real_),
              n = k, method = fifelse(pooled_ok, "IVW", NA_character_), contrib = a$k)
     }
+    # the validity flag of a pooled estimate (SP-3, 1 Dec 2026): 1 when every stratum estimate in it is testable, else 0;
+    # NA when nothing was pooled or the inputs carry no flag
+    flag_cols <- function(bcol, scol, fcol, pooled_beta) {
+        if (!fcol %in% names(all)) return(rep(NA_integer_, nrow(ids)))
+        x <- data.table(ID = all$ID, ok = !is.na(all[[bcol]]) & !is.na(all[[scol]]) & all[[scol]] > 0, f = all[[fcol]])
+        a <- x[ok == TRUE, .(fl = as.integer(all(!is.na(f) & f == 1L))), by = ID]
+        fl <- a$fl[match(ids$ID, a$ID)]
+        fifelse(is.na(pooled_beta), NA_integer_, fl)
+    }
     out <- copy(ids)
     if (has_total) {
-        m <- pool_cols("BETA_TOTAL", "SE_TOTAL")
+        m <- pool_cols("BETA_TOTAL", se_name("TOTAL"))
         out[, `:=`(BETA_TOTAL = m$beta, SE_TOTAL = m$se, P_TOTAL = m$p, I2_STRATA_TOTAL = m$i2, N_STRATA_TOTAL = m$n, METHOD = m$method)]
+        out[, TESTABLE_TOTAL := flag_cols("BETA_TOTAL", se_name("TOTAL"), "TESTABLE_TOTAL", m$beta)]
     } else out[, METHOD := NA_character_]
     lp <- data.table(ID = all$ID, l = fifelse(!is.na(all$P_JOINT) & all$P_JOINT > 0, log(all$P_JOINT), 0),
                      v = as.integer(!is.na(all$P_JOINT) & all$P_JOINT > 0))
     f <- lp[, .(S = sum(l), c = sum(v)), by = ID][match(ids$ID, ID)]
     out[, P_JOINT := fifelse(N_STRATA >= 2 & f$c > 0, pchisq(-2 * f$S, df = 2 * f$c, lower.tail = FALSE), NA_real_)]
     for (a in bg) {
-        bcol <- paste0("BETA_", a); scol <- paste0("SE_", a); mac_col <- paste0("MAC_", a)
+        bcol <- paste0("BETA_", a); scol <- se_name(a); mac_col <- paste0("MAC_", a)
         m <- pool_cols(bcol, scol)
         if (mac_col %in% names(all)) {
             contributing <- !is.na(all[[bcol]]) & !is.na(all[[scol]]) & all[[scol]] > 0
@@ -160,29 +182,34 @@ pool_fixed_columns <- function(all, bg, has_total, strata_order) {
             out[, (mac_col) := fifelse(m$contrib > 0, mc$S, NA_real_)]
         } else out[, (mac_col) := NA_real_]
         out[, (bcol) := m$beta]
-        out[, (scol) := m$se]
+        out[, (paste0("SE_", a)) := m$se]          # the pooled SE (from the SE_P weights when used)
         out[, (paste0("Z_", a)) := fifelse(!is.na(m$se) & m$se > 0, m$beta / m$se, NA_real_)]
         out[, (paste0("P_", a)) := m$p]
         out[, (paste0("I2_STRATA_", a)) := m$i2]
         out[, (paste0("N_STRATA_", a)) := m$n]
+        out[, (paste0("TESTABLE_", a)) := flag_cols(bcol, scol, paste0("TESTABLE_", a), m$beta)]
     }
     out
 }
 
 cat("Running meta-analysis on", length(unique(all$ID)), "variants...\n")
+has_flag <- vapply(c(TOTAL = "TOTAL", setNames(bg, bg)), function(b) paste0("TESTABLE_", b) %in% names(all), NA)
 pooled <- if (opt$method == "fixed") pool_fixed_columns(all, bg, has_total, names(dt_list)) else all[, {
     out <- list(CHR = CHR[1], POS = POS[1], REF = REF[1], ALT = ALT[1],
                 N = as.numeric(sum(N, na.rm = TRUE)), N_STRATA = .N, STRATA = paste(STRATUM, collapse = ";"))
     if (has_total) {
-        m <- pool(BETA_TOTAL, SE_TOTAL)
+        s_tot <- get(se_name("TOTAL"))
+        m <- pool(BETA_TOTAL, s_tot)
         out$BETA_TOTAL <- m$beta; out$SE_TOTAL <- m$se; out$P_TOTAL <- m$p
         out$I2_STRATA_TOTAL <- m$i2; out$N_STRATA_TOTAL <- m$n
         out$METHOD <- m$method
+        ctb <- !is.na(BETA_TOTAL) & !is.na(s_tot) & s_tot > 0
+        out$TESTABLE_TOTAL <- if (!has_flag[["TOTAL"]] || is.na(m$beta)) NA_integer_ else { ft <- get("TESTABLE_TOTAL"); as.integer(all(!is.na(ft[ctb]) & ft[ctb] == 1L)) }
     } else out$METHOD <- NA_character_
     # Fisher's combination: descriptive; none from --assoc_model standard tables (no P_JOINT column)
     out$P_JOINT <- if (.N >= 2 && has_joint) fisher_p(P_JOINT) else NA_real_
     for (a in bg) {
-        b <- get(paste0("BETA_", a)); s <- get(paste0("SE_", a))
+        b <- get(paste0("BETA_", a)); s <- get(se_name(a))
         m <- pool(b, s)
         contributing <- !is.na(b) & !is.na(s) & s > 0
         mac_col <- paste0("MAC_", a)
@@ -194,6 +221,8 @@ pooled <- if (opt$method == "fixed") pool_fixed_columns(all, bg, has_total, name
         out[[paste0("P_", a)]]    <- m$p
         out[[paste0("I2_STRATA_", a)]] <- m$i2
         out[[paste0("N_STRATA_", a)]]  <- m$n
+        fl <- paste0("TESTABLE_", a)
+        out[[fl]] <- if (!has_flag[[a]] || is.na(m$beta)) NA_integer_ else { fa <- get(fl); as.integer(all(!is.na(fa[contributing]) & fa[contributing] == 1L)) }
     }
     out
 }, by = ID]
@@ -230,7 +259,7 @@ carry_meta <- function(by_stratum, key) {
     if (length(unique(known)) == 1 && length(known) == length(by_stratum)) return(setNames(unname(known[1]), key))
     setNames(ifelse(is.na(by_stratum), "unknown", by_stratum), paste0(key, "_", names(by_stratum)))
 }
-meta <- c(carry_meta(cov_by_stratum, "covariates"), carry_meta(rel_by_stratum, "relatedness"),
+meta <- c(carry_meta(model_by_stratum, "model"), carry_meta(cov_by_stratum, "covariates"), carry_meta(het_by_stratum, "heterozygosity"), carry_meta(rel_by_stratum, "relatedness"),
           carry_meta(st_by_stratum, "study_term"), carry_meta(sg_by_stratum, "study_groups"))
 # Scope (CP-22) and method (CP-23)
 meta <- c(strata = paste(names(dt_list), collapse = ","),
@@ -239,6 +268,11 @@ meta <- c(strata = paste(names(dt_list), collapse = ","),
           method = paste0(method_label, "; a variant or background in fewer than two strata is not pooled (NA)"),
           sorted_on = paste0(sort_col, if (has_total) " (pooled total-dose effect)" else " (Fisher; no BETA_TOTAL in the inputs)"),
           P_JOINT = "Fisher's combination of the strata's P_JOINT (descriptive)",
+          se_source = if (use_se_p) paste("SE_P_TOTAL / SE_P_<anc>: each stratum is weighted by the SE that agrees with its reported (corrected) p,",
+                                          "|BETA| / qnorm(1 - P/2) (decision SP-4, 1 Dec 2026; docs/SUMSTATS_SCHEMA.md); the pooled SE_TOTAL / SE_<anc> and",
+                                          "P_TOTAL / P_<anc> follow from them") else
+              "SE_TOTAL / SE_<anc>: the model SE (an input table has no SE_P_* columns: written before 1 Dec 2026)",
+          validity_floor = "TESTABLE_TOTAL / TESTABLE_<anc> = 1 when every stratum estimate pooled into it is testable (its TESTABLE flag 1), else 0; NA when not pooled",
           meta)
 fwrite_sumstats(pooled, opt$output, meta)
 cat("\nPooled results:", opt$output, "\n")

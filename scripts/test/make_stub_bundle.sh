@@ -93,6 +93,10 @@ printf 'sex\nage_at_diagnosis\nwbc_dx_log10\ncyto_risk\n' > phenotypes/covariate
 
 # qc and run record
 printf 'kept_iid\tremoved_iid\tkinship\treason\n' > qc/removed_duplicates.tsv   # header-only: nothing removed
+# heterozygosity flags (upstream FLAG_HETEROZYGOSITY; flagged, never removed): every sample 'none' here; the tests set a flag
+{ printf 'IID\tgrafanc_group\tn_snps\tobserved_het\texpected_het\tF\tz\tz_reference\tflag\n'
+  groups=(EUR EUR EUR AFR AFR AMR AMR MIX)
+  for i in "${!SAMPLES[@]}"; do printf '%s\t%s\t100000\t0.30\t0.30\t0.00\t0.%d\tgroup\tnone\n' "${SAMPLES[$i]}" "${groups[$i]}" "$i"; done; } > qc/heterozygosity_flags.tsv
 printf 'step\tn_in\tn_out\tn_removed\treason\n01_intake\t8\t8\t0\t-\n11_final_datasets\t8\t8\t0\t-\n' > qc/sample_accounting.tsv
 printf 'id\tverdict\tn\tmessage\nM6_callrate_95\tPASS\t8\tall samples >= 0.95\nM6_mrsqx_applied\tPASS\t6\tMagicalRsq-X applied after each pass\n' > qc/qc_assertions.tsv
 printf 'param\tvalue\nrun_lai\ttrue\nlai_methods\tflare\nimputation_quality_method\t%s\n' "$QMETHOD" > run_record/params.tsv

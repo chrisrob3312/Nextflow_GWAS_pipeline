@@ -37,6 +37,7 @@ workflow GXG_INTERACTION {
     covariates         // string: model covariates (any columns of the phenotype file)
     ancestry_col       // string
     min_stratum_n      // integer
+    ch_relatedness     // value: [decision table, kept list, kinship] of the POOLED analysis (UNRELATED_SET), or []
 
     main:
     ch_versions = Channel.empty()
@@ -71,7 +72,8 @@ workflow GXG_INTERACTION {
         ch_tractor,
         covariates,
         ancestry_col,
-        min_stratum_n
+        min_stratum_n,
+        ch_relatedness
     )
     ch_versions = ch_versions.mix(GXG_TEST.out.versions)
 
@@ -81,7 +83,8 @@ workflow GXG_INTERACTION {
         known_loci,
         covariates,
         ancestry_col,
-        min_stratum_n
+        min_stratum_n,
+        ch_relatedness
     )
     ch_versions = ch_versions.mix(GXG_ANCESTRY_HETEROGENEITY.out.versions)
 

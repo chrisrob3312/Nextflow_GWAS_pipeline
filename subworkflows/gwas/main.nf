@@ -23,6 +23,7 @@ include { SPA_COX_STEP1       } from '../../modules/local/spa_cox'
 include { SPA_COX_STEP2       } from '../../modules/local/spa_cox'
 include { TRACTOR_EXTRACT_TRACTS } from '../../modules/local/tractor'
 include { TRACTOR_GENESIS     } from '../../modules/local/tractor_genesis_adapter'
+include { UNRELATED_SET       } from '../../modules/local/unrelated_set'
 include { GWAS_FILTER         } from '../../modules/local/gwas_filter'
 include { CLUMP_REGIONS       } from '../../modules/local/clump_regions'
 include { PLINK2_TO_GDS       } from '../../modules/local/plink2_to_gds'
@@ -45,6 +46,8 @@ workflow GWAS_WORKFLOW {
     survival_analysis  // boolean: run survival/time-to-event analysis
     time_col           // value: time column for survival analysis
     event_col          // value: event column for survival analysis
+    survival_relatedness // value: auto | unrelated | frailty (RL-4: as the SLURM path's SURVIVAL_RELATEDNESS)
+    unrelated_kinship  // path: PC-Relate kinship, scaleKin = 1, that chooses each analysis's unrelated set, or []
 
     main:
     ch_versions = Channel.empty()
@@ -280,13 +283,45 @@ workflow GWAS_WORKFLOW {
         ch_versions = ch_versions.mix(TRACTOR_EXTRACT_TRACTS.out.versions.first())
         ch_tractor_dosages = TRACTOR_EXTRACT_TRACTS.out.ancestry_dosages   // reused by PRS (LA partial scores) and GxG
 
-        // Tractor-GENESIS for every trait: binary, quantitative and time-to-event
+        // The survival traits' unrelated set of each analysis (each Tractor group: AAC, LATINO), and the model it
+        // implies, with the same script and rules as the SLURM path's step 1a (RL-4, 1 Dec 2026): one UNRELATED_SET per
+        // group, whatever the number of survival traits; frailty chooses no set
+        ch_relatedness = Channel.empty()
+        if (survival_relatedness != 'frailty') {
+            ch_unrel_in = ch_tractor_groups
+                .filter { meta, bed, bim, fam, la -> meta.survival }
+                .map { meta, bed, bim, fam, la -> [[group: meta.tractor_group], bed, bim, fam] }
+                .unique { it[0].group }
+            UNRELATED_SET(
+                ch_unrel_in,
+                ch_phenotypes.map { meta, pheno -> pheno }.first(),
+                unrelated_kinship,
+                survival_relatedness
+            )
+            ch_versions = ch_versions.mix(UNRELATED_SET.out.versions.first())
+            ch_relatedness = UNRELATED_SET.out.decision
+                .combine(unrelated_kinship)
+                .map { meta, counts, kept, kin -> [meta.group, [counts, kept, kin]] }
+        }
+
+        // Tractor-GENESIS for every trait: binary, quantitative and time-to-event. A survival trait gets its group's
+        // decision table, kept list and kinship (relatedness/); every other task none
         ch_tractor_genesis_input = TRACTOR_EXTRACT_TRACTS.out.ancestry_dosages
             .join(TRACTOR_EXTRACT_TRACTS.out.haplotype_counts)
             .combine(ch_phenotypes.map { meta, pheno -> pheno })
+            .branch { meta, dos, hap, pheno ->
+                surv:  meta.survival && survival_relatedness != 'frailty'
+                other: true
+            }
+        ch_tg_surv = ch_tractor_genesis_input.surv
+            .map { meta, dos, hap, pheno -> [meta.tractor_group, meta, dos, hap, pheno] }
+            .combine(ch_relatedness, by: 0)
+            .map { group, meta, dos, hap, pheno, rel -> [meta, dos, hap, pheno, rel] }
+        ch_tg_other = ch_tractor_genesis_input.other
+            .map { meta, dos, hap, pheno -> [meta, dos, hap, pheno, []] }
 
         TRACTOR_GENESIS(
-            ch_tractor_genesis_input,
+            ch_tg_surv.mix(ch_tg_other),
             kinship_matrix,
             covariate_cols
         )

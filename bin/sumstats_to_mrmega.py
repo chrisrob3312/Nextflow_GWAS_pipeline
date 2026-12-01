@@ -6,13 +6,20 @@ sumstats_to_mrmega.py: one stratum's Tractor-GENESIS sumstats -> MR-MEGA input (
                           [--variants HANDOFF/genotypes/cohort.hardcall.maf01.bim]
 
 MR-MEGA pools ONE effect per variant and cohort. Each stratum's is the total-dose 1-df test
-(BETA_TOTAL, SE_TOTAL: the adapter's standard single-effect test; docs/SUMSTATS_SCHEMA.md).
+(BETA_TOTAL: the adapter's standard single-effect test; docs/SUMSTATS_SCHEMA.md), with SE_P_TOTAL, the SE that agrees
+with the reported (saddlepoint-corrected) P_TOTAL, |BETA| / qnorm(1 - P/2) (decision SP-4, 1 Dec 2026): the saddlepoint
+changes P, not BETA / SE, and MR-MEGA weights by 1 / SE^2. A table without SE_P_TOTAL (written before 1 Dec 2026) gives
+the model SE_TOTAL, and the header and the log say so.
 Output columns, MR-MEGA's names (BETA / SE: run MR-MEGA with --qt):
     MARKERNAME CHROMOSOME POSITION EA NEA EAF N BETA SE
 EA is the ALT allele and NEA the REF allele: every effect in this pipeline is per ALT allele.
-Rows without BETA_TOTAL / SE_TOTAL (below the MAC gate, or a failed test) are left out.
-The file starts with "## key=value" lines naming the source columns (beta_source=BETA_TOTAL);
+Rows without BETA_TOTAL / the SE (below the MAC gate, or a failed test) are left out.
+The file starts with "## key=value" lines naming the source columns (beta_source=BETA_TOTAL, se_source=SE_P_TOTAL);
 MR-MEGA itself must be given a copy without them (slurm/submit_mrmega.sh strips them).
+
+--testable_out FILE: each converted row's validity flag (MARKERNAME, TESTABLE = the input's TESTABLE_TOTAL), with the
+input's '## model=' line: bin/mrmega_lead_snps.sh keeps an MR-MEGA lead of a survival or binary trait only when every
+stratum's estimate behind it is testable (decision SP-3, 1 Dec 2026).
 
 --variants: the handoff bundle's variant table (.bim, IDs chr:pos:ref:alt). Every output row whose
 MARKERNAME is in it must have NEA == its ref and EA == its alt; a row the other way round stops the
@@ -64,7 +71,11 @@ def convert(args):
     missing = [c for c in need if c not in ss.columns]
     if missing:
         sys.exit(f"ERROR: {args.input} lacks {', '.join(missing)} (written by the adapter since CP-19)")
-    ok = ss["BETA_TOTAL"].notna() & ss["SE_TOTAL"].notna() & (ss["SE_TOTAL"] > 0)
+    se_col = "SE_P_TOTAL" if "SE_P_TOTAL" in ss.columns else "SE_TOTAL"
+    if se_col == "SE_TOTAL":
+        print(f"NOTE: {args.input} has no SE_P_TOTAL (a table written before 1 Dec 2026): the model SE_TOTAL is MR-MEGA's SE, "
+              "which ignores the saddlepoint correction of P_TOTAL")
+    ok = ss["BETA_TOTAL"].notna() & ss[se_col].notna() & (ss[se_col] > 0)
     out = pd.DataFrame({
         "MARKERNAME": ss.loc[ok, "ID"],
         "CHROMOSOME": ss.loc[ok, "CHR"].str.replace("^chr", "", regex=True),
@@ -74,7 +85,7 @@ def convert(args):
         "EAF": ss.loc[ok, "EAF"],
         "N": ss.loc[ok, "N"],
         "BETA": ss.loc[ok, "BETA_TOTAL"],
-        "SE": ss.loc[ok, "SE_TOTAL"],
+        "SE": ss.loc[ok, se_col],
     })
     checked = 0
     if args.variants:
@@ -99,11 +110,18 @@ def convert(args):
         print(f"orientation: {checked} of {len(out)} rows checked against {args.variants}: EA = alt, NEA = ref on all; "
               f"{len(out) - checked} not in the variant table")
     src = {m.split("=", 1)[0][3:].strip(): m.split("=", 1)[1] for m in meta_lines(args.input) if "=" in m}
-    meta = ["## beta_source=BETA_TOTAL", "## se_source=SE_TOTAL", "## ea=ALT", "## nea=REF",
+    se_desc = ("SE_P_TOTAL (the SE that agrees with the corrected P_TOTAL, |BETA| / qnorm(1 - P/2); SP-4)" if se_col == "SE_P_TOTAL"
+               else "SE_TOTAL (the model SE: the input has no SE_P_TOTAL)")
+    meta = ["## beta_source=BETA_TOTAL", f"## se_source={se_desc}", "## ea=ALT", "## nea=REF",
             f"## input={args.input}", f"## stratum={src.get('stratum', 'unknown')}",
             f"## orientation_checked={checked}" + (f" (against {args.variants})" if args.variants else " (no --variants)")]
     write_with_meta(out, args.output, meta)
-    print(f"{args.output}: {len(out)} variants (of {len(ss)}; {int((~ok).sum())} without BETA_TOTAL / SE_TOTAL left out)")
+    print(f"{args.output}: {len(out)} variants (of {len(ss)}; {int((~ok).sum())} without BETA_TOTAL / {se_col} left out)")
+    if args.testable_out:
+        flag = ss.loc[ok, "TESTABLE_TOTAL"] if "TESTABLE_TOTAL" in ss.columns else pd.Series(float("nan"), index=out.index)
+        tdf = pd.DataFrame({"MARKERNAME": out["MARKERNAME"], "TESTABLE": flag.astype("Int64")})
+        write_with_meta(tdf, args.testable_out, [f"## model={src.get('model', 'unknown')}", f"## stratum={src.get('stratum', 'unknown')}",
+                                                 "## flag=TESTABLE_TOTAL of the stratum's total-dose test (NA: the input has none)"])
 
 
 def fixed_effect(args):
@@ -132,7 +150,8 @@ def fixed_effect(args):
     out = out.sort_values("P", na_position="last")
     meta = ["## pc_axes=0: fixed-effect meta-analysis, not MR-MEGA",
             "## method=inverse-variance fixed effect of BETA_TOTAL across K=2 strata; a variant in one stratum only is not pooled (NA)",
-            f"## strata={args.strata or ','.join(files)}", "## beta_source=BETA_TOTAL"]
+            f"## strata={args.strata or ','.join(files)}", "## beta_source=BETA_TOTAL",
+            "## se_source=the inputs' SE (SE_P_TOTAL, the p-consistent SE, unless an input's header says otherwise)"]
     write_with_meta(out, args.output, meta)
     print(f"{args.output}: {len(out)} variants, {int(both.sum())} in both strata (fixed effect, K=2); "
           f"{int((~both).sum())} in one stratum only, not pooled (NA)")
@@ -146,6 +165,7 @@ def main():
     ap.add_argument("--fixed_effect", action="store_true", help="pool two MR-MEGA inputs (K = 2)")
     ap.add_argument("--inputs", default=None, help="with --fixed_effect: two MR-MEGA input files, comma-separated")
     ap.add_argument("--strata", default=None, help="with --fixed_effect: the two strata, for the header")
+    ap.add_argument("--testable_out", default=None, help="also write each converted row's TESTABLE_TOTAL (MARKERNAME, TESTABLE), with the model")
     args = ap.parse_args()
     if args.fixed_effect:
         fixed_effect(args)

@@ -7,6 +7,12 @@ significant ones (--significant), and a locus table (--loci; M-05). Loci are dis
 LD-based: per stratum (STRATUM column, if any), the variant with the lowest P is an index variant
 and every not-yet-assigned suggestive variant within --window-kb of it on its chromosome joins its
 locus; repeat with the lowest remaining P. The locus table says so in its "##" header lines.
+
+The validity floor (decision SP-3, 1 Dec 2026): variants are tested from MAC_MIN, but in a table of a survival or binary
+trait (its '## model=' line) a variant enters the suggestive and significant lists only when the flag of the test the
+P column belongs to is 1 (P_TOTAL: TESTABLE_TOTAL, P_<anc>: TESTABLE_<anc>, P_JOINT: TESTABLE_JOINT). How many were left
+out is printed and written in the locus table's '##' lines. A quantitative trait, a table of another tool (no
+'## model=' line) and a table without the flag column are not filtered, and say so.
 """
 
 import argparse
@@ -35,6 +41,30 @@ def p_joint_is_fisher(meta: list) -> bool:
     """The table's "## P_JOINT=" line says its P_JOINT is Fisher's combination of the strata's P_JOINT
     (the pooled file, bin/meta_analyze_strata.R): descriptive, not a test (30 Nov 2026)."""
     return any(m[2:].lstrip().startswith("P_JOINT=Fisher") for m in meta)
+
+
+def meta_value(meta: list, key: str):
+    """The value of a "## key=value" line, or None."""
+    for m in meta:
+        k = m[2:].lstrip()
+        if k.startswith(key + "="):
+            return k.split("=", 1)[1].strip()
+    return None
+
+
+def validity_floor(df: pd.DataFrame, meta: list, p_col: str):
+    """(keep mask or None, note): the rows whose test is testable, for a survival or binary trait (SP-3)."""
+    model = meta_value(meta, "model")
+    if model not in ("survival", "binary"):
+        return None, f"not applied (model {model or 'not stated'}: the floor concerns survival and binary traits)"
+    up = p_col.upper()
+    if not up.startswith("P_"):
+        return None, f"not applied (no TESTABLE flag belongs to {p_col})"
+    flag = "TESTABLE_" + p_col[2:]
+    if flag not in df.columns:
+        since = "1 Dec 2026" if flag == "TESTABLE_JOINT" else "30 Nov 2026"
+        return None, f"not applied: no {flag} column (a table written before {since})"
+    return df[flag].fillna(0).astype(float) == 1, f"applied ({model} trait): a variant is listed only when {flag} = 1"
 
 
 def detect_columns(df: pd.DataFrame, p_col: str = None, fisher: bool = False) -> dict:
@@ -190,11 +220,20 @@ def filter_gwas(
         df["P_converted"] = 10 ** (-df[p_col])
         p_col = "P_converted"
 
+    # The validity floor (SP-3): survival and binary traits list a variant only through a testable test
+    keep, floor_note = validity_floor(df, meta, p_col)
+    n_out_sugg = n_out_sig = 0
+    if keep is not None:
+        n_out_sugg = int(((df[p_col] <= suggestive_threshold) & ~keep).sum())
+        n_out_sig = int(((df[p_col] <= p_threshold) & ~keep).sum())
+        floor_note += f"; left out as untestable: {n_out_sugg} suggestive, {n_out_sig} genome-wide significant"
+    print(f"Validity floor: {floor_note}")
+
     # Filter by suggestive threshold for output
-    df_filtered = df[df[p_col] <= suggestive_threshold].copy()
+    df_filtered = df[(df[p_col] <= suggestive_threshold) & (keep if keep is not None else True)].copy()
 
     # Extract genome-wide significant
-    df_significant = df[df[p_col] <= p_threshold].copy()
+    df_significant = df[(df[p_col] <= p_threshold) & (keep if keep is not None else True)].copy()
 
     # Sort by P-value
     df_filtered = df_filtered.sort_values(p_col)
@@ -218,6 +257,7 @@ def filter_gwas(
                  f"of its index variant on the same chromosome; index variants taken lowest P first"
                  f"{', per stratum' if stratum_col else ''}\n")
         fh.write(f"## window_kb={window_kb:g}\n## p_col={p_col}\n## p_threshold={suggestive_threshold:g}\n")
+        fh.write(f"## validity_floor={floor_note}\n## n_excluded_untestable={n_out_sugg}\n")
         if len(loci):
             loci.to_csv(fh, sep="\t", index=False)
         else:

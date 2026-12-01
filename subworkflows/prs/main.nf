@@ -31,6 +31,7 @@ workflow PRS_WORKFLOW {
     ld_ref               // file: LD reference dir (PRS-CSx / SDPR), or []
     run_validation       // boolean
     ancestry_col         // string
+    ch_relatedness       // value: [decision table, kept list, kinship] of the POOLED analysis (UNRELATED_SET), or []
 
     main:
     ch_versions = Channel.empty()
@@ -96,7 +97,7 @@ workflow PRS_WORKFLOW {
             .map { meta, files -> [meta, files.flatten()] }
             .combine(ch_pheno_single)
 
-        PRS_VALIDATE_STRATIFIED(ch_val_input, ancestry_col)
+        PRS_VALIDATE_STRATIFIED(ch_val_input, ancestry_col, ch_relatedness)
         ch_validation = PRS_VALIDATE_STRATIFIED.out.validation
         ch_versions = ch_versions.mix(PRS_VALIDATE_STRATIFIED.out.versions)
 
