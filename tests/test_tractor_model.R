@@ -471,13 +471,13 @@ mg <- merge_study_groups(c(A = 12L, B = 20L), NULL, NULL, 10)
 mg1 <- merge_study_groups(c(REDIAL = 3L), NULL, NULL, 10)
 check("no group below the minimum, or one group only (below it): no merge, no enrolment period needed, an empty log",
       !mg$needed && nrow(mg$log) == 0 && identical(unname(mg$map), c("A", "B")) && !mg1$needed && nrow(mg1$log) == 0 && mg1$groups$group == "REDIAL")
-# this study's periods (config/study_periods.tsv, 2 Dec 2026): REDIAL's 2000-2024 covers every trial's whole enrolment
+# this study's periods (config/study_periods.tsv, 2 Dec 2026): REDIAL's 2000-2025 covers every trial's whole enrolment
 SP <- read_study_periods(file.path(here, "..", "config", "study_periods.tsv"))
 ev_txv <- c(COG_P9900 = 40L, COG_AALL0232_0331 = 60L, SJ_TXV = 4L, REDIAL = 30L)
 m_sh <- merge_study_groups(ev_txv, NULL, SP, 10); m_yr <- merge_study_groups(ev_txv, NULL, SP, 10, "years")
-check("this study's periods: SJ_TXV with 4 events joins COG_P9900 by share (4.92 of 7.67 years = 0.641), REDIAL by years (7.42 years, a share of 0.297)",
+check("this study's periods: SJ_TXV with 4 events joins COG_P9900 by share (4.92 of 7.67 years = 0.641), REDIAL by years (7.42 years, a share of 0.285)",
       m_sh$log$into == "COG_P9900" && m_sh$log$overlap_share == 0.641 && m_sh$log$overlap_years == 4.92 &&
-      m_yr$log$into == "REDIAL" && m_yr$log$overlap_years == 7.42 && m_yr$log$overlap_share == 0.297)
+      m_yr$log$into == "REDIAL" && m_yr$log$overlap_years == 7.42 && m_yr$log$overlap_share == 0.285)
 m_afr <- merge_study_groups(c(COG_P9900 = 7L, COG_AALL0232_0331 = 30L, SJ_TXV = 5L, REDIAL = 40L), NULL, SP, 10)
 m_afr_yr <- merge_study_groups(c(COG_P9900 = 7L, COG_AALL0232_0331 = 30L, SJ_TXV = 5L, REDIAL = 40L), NULL, SP, 10, "years")
 check("... SJ_TXV (5) and COG_P9900 (7) both short: by share one merge, the two early-2000s trials together (12 events); by years both go into REDIAL",

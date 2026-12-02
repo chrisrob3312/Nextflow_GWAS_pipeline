@@ -26,9 +26,9 @@
 #   4. the merged group's period is the span of both; its events and samples are the sums
 # Why a share by default: a long-running cohort overlaps a shorter study for the shorter study's whole period, so
 # in years of overlap it takes every small study, whatever its era. With this study's periods
-# (config/study_periods.tsv), SJ_TXV (2000-06 to 2007-10) overlaps REDIAL (2000 to 2024) by 7.4 years and
+# (config/study_periods.tsv), SJ_TXV (2000-06 to 2007-10) overlaps REDIAL (2000 to 2025) by 7.4 years and
 # COG_P9900 (2000-03 to 2005-04) by 4.9, so in years it would join REDIAL; as a share of the combined span
-# COG_P9900 is the closest (0.64; REDIAL 0.30), the trial of the same era.
+# COG_P9900 is the closest (0.64; REDIAL 0.29), the trial of the same era.
 # The periods come from STUDY_PERIODS (tab-separated: study_group, enrol_start, enrol_end; a year, a year and
 # month or an ISO date; both ends included, so 2000-2004 is five years; config/study_periods.template.tsv).
 # They are read only when a merge is needed. A merge without the table, or without a row for a study group of

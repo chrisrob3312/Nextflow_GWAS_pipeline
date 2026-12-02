@@ -336,8 +336,9 @@ repeatedly, until every group has at least that many events (or one group is lef
    span** (first start to last end; `STUDY_MERGE_OVERLAP=share`, decided 2 Dec 2026) or in years (`years`); if it
    overlaps none, the group **nearest in time** (the smallest gap between the two periods). The share is the default
    because a long-running cohort overlaps every shorter study for that study's whole period: in years, SJ_TXV
-   (2000-06 to 2007-10) would join REDIAL (2000 to 2024, 7.4 years of overlap) rather than COG_P9900 (2000-03 to
-   2005-04, 4.9 years); as a share it joins COG_P9900 (0.64 against 0.30), the trial of its own era;
+   (2000-06 to 2007-10) would join REDIAL (2000 to 2025, 7.4 years of overlap) rather than COG_P9900 (2000-03 to
+   2005-04, 4.9 years); as a share it joins COG_P9900 (0.64 against 0.29), the trial of its own era. Smoke tests on
+   the toy data (study groups REDIAL and COG) set `STUDY_PERIODS=config/study_periods.smoke.tsv`;
 3. remaining ties: the closer period midpoint, then the group with fewer events (then the name);
 4. the merged group's period is the **span of both**, its events and children the sums; then the next round.
 

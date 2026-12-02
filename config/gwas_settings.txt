@@ -165,13 +165,15 @@ COX_STUDY_TERM = strata
 MIN_EVENTS_PER_STUDY = 10
 # STUDY_MERGE_OVERLAP: how "overlaps it the most" is measured (decided 2 Dec 2026). share = the overlap as a share of
 #   the two periods' combined span (first start to last end): the closest era. years = the overlap in years, which
-#   here sends every small trial into REDIAL, whose 2000-2024 span covers each trial's whole enrolment (SJ_TXV with
-#   few events: into REDIAL by years, 7.4 of 25 years; into COG_P9900 by share, 4.9 of 7.7 years = 0.64).  [share | years]
+#   here sends every small trial into REDIAL, whose 2000-2025 span covers each trial's whole enrolment (SJ_TXV with
+#   few events: into REDIAL by years, 7.4 of 26 years; into COG_P9900 by share, 4.9 of 7.7 years = 0.64).  [share | years]
 STUDY_MERGE_OVERLAP = share
 # STUDY_PERIODS: the enrolment periods, a tab-separated table study_group / enrol_start / enrol_end (years or ISO
 #   dates), from the repo root; start from config/study_periods.template.tsv. Read only when a merge is needed.
 #   Not set (or no row for a study group) and a merge needed: that analysis stops, naming what is missing; the
 #   groups are never merged by another rule.  [a path, or empty]
+#   Smoke tests on the toy data (study groups REDIAL and COG): STUDY_PERIODS=config/study_periods.smoke.tsv on the
+#   command line (an environment value beats this file), so this line keeps the real table for the real run.
 STUDY_PERIODS = config/study_periods.tsv
 
 ## Subset arms (overall, MRD-positive, MRD-negative) ----------------------------
