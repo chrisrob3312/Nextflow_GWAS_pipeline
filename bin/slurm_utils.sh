@@ -192,6 +192,39 @@ bundle_strata() {
     awk -F'\t' 'NR > 1 && $2 != "" {print $2}' "$f" | sort -u | paste -sd, -
 }
 
+# The owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026; docs/WORKFLOW.md section 10, "Step 0").
+# exclusion_rows FILE: one line per listed sample, "ID<TAB>reason<TAB>line number", in file order. The first word of a
+# line is the ID, the rest (after a tab or a space) its reason; '#' lines and blank lines are skipped; a first line whose
+# first word is sample_id or IID is a header. bin/qc_assert.R (read_sample_exclusions) reads the file the same way.
+# Fails (status 1, the reason on stderr, without the file's name: the caller says which file) when the file cannot be
+# read or names an ID twice.
+exclusion_rows() {
+    [[ -f "$1" && -r "$1" ]] || { echo "does not exist or cannot be read" >&2; return 1; }
+    awk '{ sub(/\r$/, "") }
+         /^[ \t]*(#|$)/ { next }
+         { l = $0; sub(/^[ \t]+/, "", l); id = l; sub(/[ \t].*$/, "", id); rest = ""
+           if (match(l, /[ \t]/)) { rest = substr(l, RSTART + 1); gsub(/\t/, " ", rest); gsub(/^ +| +$/, "", rest) }
+           if (!n_lines++ && (id == "sample_id" || id == "IID")) next
+           if (id in at) { printf "line %d: sample %s is listed twice (also line %d)\n", NR, id, at[id] > "/dev/stderr"; bad = 1; exit }
+           at[id] = NR; row[++n] = id "\t" rest "\t" NR }
+         END { if (bad) exit 1; for (i = 1; i <= n; i++) print row[i] }' "$1"     # rows only when the whole list reads
+}
+# exclusion_ids_md5 FILE: md5 of the listed IDs, sorted and unique, one per line: the digest the GWAS writes in its
+# '## sample_exclusion=' line (bin/qc_assert.R, exclusion_ids_md5), so STEP 2b can tell which list a table was made with
+exclusion_ids_md5() {
+    local rows; rows="$(exclusion_rows "$1")" || return 1
+    { [[ -z "$rows" ]] || cut -f1 <<< "$rows"; } | LC_ALL=C sort -u | md5sum | cut -d' ' -f1
+}
+# exclusion_file: the list a job applies: the launch's copy in its run record (GWAS_EXCLUDE_FILE, which the launcher
+# checked against the cohort and froze), else EXCLUDE_SAMPLES (a job submitted by hand; relative: from the repo root);
+# nothing when no exclusion is set
+exclusion_file() {
+    if [[ -n "${GWAS_EXCLUDE_FILE:-}" ]]; then printf '%s' "${GWAS_EXCLUDE_FILE}"; return 0; fi
+    local f="${EXCLUDE_SAMPLES-$(rr_default EXCLUDE_SAMPLES)}"
+    [[ -z "$f" || "$f" == /* ]] || f="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/${f}"
+    printf '%s' "$f"
+}
+
 trait_is_survival() { [[ ",${SURVIVAL_TRAITS-$(rr_default SURVIVAL_TRAITS)}," == *",$1,"* ]]; }
 trait_is_quantitative() { [[ ",${QUANTITATIVE_TRAITS-$(rr_default QUANTITATIVE_TRAITS)}," == *",$1,"* ]]; }
 

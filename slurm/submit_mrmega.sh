@@ -64,6 +64,22 @@ else
 fi
 [[ "${DRY_RUN}" == 1 ]] && exit 0
 
+# The owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026): the MR-MEGA input is the strata's GWAS tables, so each must
+# have been made with this launch's list: its '## sample_exclusion=' line carries the list's ids md5 (none: no list). A
+# table made with another list, e.g. one left from an earlier launch for a stratum skipped below MIN_STRATUM_N now, would
+# bring back samples this launch leaves out: refused, naming it. A table from before 2 Dec 2026 has no such line, which
+# passes only when no list is set.
+EXCL_FILE="$(exclusion_file)"; EXCL_MD5=none
+if [[ -n "${EXCL_FILE}" ]]; then
+    EXCL_MD5="$(exclusion_ids_md5 "${EXCL_FILE}")" || { echo "ERROR: EXCLUDE_SAMPLES list ${EXCL_FILE} cannot be read" >&2; exit 1; }
+fi
+for s in "${PRESENT[@]}"; do
+    line="$( { zcat "${GWAS_DIR}/${s}.sumstats.gz" 2>/dev/null || true; } | awk '/^## sample_exclusion=/ {print; exit} !/^##/ {exit}')"
+    got=none; [[ "$line" == *"(ids md5 "* ]] && { got="${line#*(ids md5 }"; got="${got%%)*}"; }
+    [[ "$got" == "${EXCL_MD5}" ]] || { echo "ERROR: ${GWAS_DIR}/${s}.sumstats.gz was not made with this launch's sample exclusions (its list: ${got}; this launch: ${EXCL_MD5}$([[ -n "${EXCL_FILE}" ]] && echo ", ${EXCL_FILE}"); EXCLUDE_SAMPLES): rerun its GWAS, or remove the file if the stratum is no longer analysed" >&2; exit 1; }
+done
+echo "MR-MEGA ${TRAIT}: every stratum's table was made with this launch's sample exclusions ($([[ "${EXCL_MD5}" == none ]] && echo "none" || echo "${EXCL_FILE}, ids md5 ${EXCL_MD5}"))"
+
 # One effect per variant and stratum: BETA_TOTAL / SE_TOTAL (the total-dose test), as MR-MEGA input,
 # EA = ALT and NEA = REF checked against the bundle's variant table (bin/sumstats_to_mrmega.py, CP-19)
 CONVERT="${SCRIPT_DIR}/bin/sumstats_to_mrmega.py"

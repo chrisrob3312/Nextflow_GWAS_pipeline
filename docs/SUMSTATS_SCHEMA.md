@@ -12,7 +12,7 @@ Every effect is per **ALT** allele (`ALT` is the effect allele, `REF` the other)
 |---|---|
 | `STRATUM` | the stratum (`--stratum`); the first column |
 | `CHR`, `POS`, `ID`, `REF`, `ALT` | the variant, from the Tractor files (`ID` = `chr:pos:ref:alt`) |
-| `N` | samples in the test (complete cases; sporadic missing doses are mean-imputed; without the bundle's heterozygosity outliers when they are left out, `## heterozygosity=`; for a survival trait fitted on its analysis's unrelated set, members of that set only: `## relatedness=`) |
+| `N` | samples in the test (complete cases; sporadic missing doses are mean-imputed; without the samples of the owner's exclusion list, `## sample_exclusion=`; without the bundle's heterozygosity outliers when they are left out, `## heterozygosity=`; for a survival trait fitted on its analysis's unrelated set, members of that set only: `## relatedness=`) |
 | `MAC_STRATUM` | minor allele count in the stratum, `min(ALT, 2N - ALT)`; below `MAC_MIN` nothing is tested |
 | `EAF` | ALT allele frequency in the stratum, `ALT / 2N` |
 | `BETA_TOTAL`, `SE_TOTAL`, `P_TOTAL` | the **total-dose 1-df score test**: the summed ALT dose of all ancestries, no local-ancestry term, the same null model (CP-19). One effect per variant and stratum, the standard single-effect GWAS test; what MR-MEGA pools. With one ancestry it is the conditional test itself (`BETA_TOTAL` = `BETA_<anc>`) |
@@ -166,6 +166,7 @@ A table may start with lines `## key=value` (no tab in them) before its column h
 | `null_warnings` | the adapter, only when the null fit warned | the fit's warnings, ` \| `-separated (e.g. coxph's "coefficient may be infinite", with the covariate named) |
 | `relatedness` | the adapter, every survival table (1 Dec 2026; decisions GW-11, RL-1, auto), after `validity_floor`; `meta_analyze_strata.R` (pooled file) | which model handled relatives, and why: the model's word first (`unrelated`, `frailty`, `none`), then, in brackets, the reason from step 1a's decision table (the analysis's share removed and the rule), then the model in words. E.g. `unrelated (SURVIVAL_RELATEDNESS=auto: 2 of 812 candidates (0.25 %) leave the unrelated set at kinship > 0.0884, at most SURVIVAL_REMOVED_WARN_SHARE 0.05 (5.00 %)): Cox (coxph) on this analysis's unrelated set unrelated.EUR.kept.txt: of each pair with kinship > 0.0884 (2nd degree or closer) one sample was removed before any fit, among this analysis's candidates, without the phenotypes (ties: the lower call rate, then the seeded random pick, seed 20261201); no GRM in the null`, or `frailty (SURVIVAL_RELATEDNESS=auto: 60 of 800 candidates (7.50 %) would leave ..., more than ...): Cox mixed model (coxme) with a frailty on the GRM, every sample, relatives kept; no joint-test refit, and the saddlepoint's CGF ignores the relatedness (SPAGRM, PMID 39915470, ...)`; with an explicit `SURVIVAL_RELATEDNESS=unrelated` / `frailty` the bracket says so. The share is the analysis's, so every chromosome of a stratum carries the same line, and the pooled file one line per stratum when they differ (`relatedness_<stratum>`). Without `--survival_relatedness` (a run by hand): `frailty on the GRM (coxme), every sample ...` or `none: ...`. Binary and quantitative tables have no such line (the GRM in the GENESIS null, unchanged) |
 | `heterozygosity` | the adapter, every table (1 Dec 2026; QC-3), after `sample_subset`; `meta_analyze_strata.R` (pooled file) | the bundle's heterozygosity outliers among the analysis's samples: `outliers excluded (robust \|z\| > 4 within the GrafAnc group): 2 of 812 (1 outlier_high_F, 1 outlier_low_F); the review group (3 < \|z\| <= 4) kept: 5; heterozygosity_flags.tsv` (`HET_OUTLIERS=exclude`), `everyone kept (HET_OUTLIERS=keep, the sensitivity arm): ...` (`keep`), or `not applied: no --het_flags ...` |
+| `sample_exclusion` | the adapter, every table of a run with a list (2 Dec 2026; none without one, as `sample_subset`), after `sample_subset`, before `heterozygosity`; `meta_analyze_strata.R` (pooled file: `sample_exclusion_<stratum>`, as each stratum counts its own) | the owner's sample exclusions (`EXCLUDE_SAMPLES`, below): `EXCLUDE_SAMPLES excluded_samples.tsv: 3 sample(s) listed (ids md5 <32 hex>); 1 of them among the 812 samples here, left out`. The md5 is of the listed IDs, sorted and unique, one per line: STEP 2b (`slurm/submit_mrmega.sh`) refuses a stratum's table whose md5 is not this launch's list (a table without the line passes only when this launch has no list) |
 | `study_term` | the adapter, every survival table (1 Dec 2026), after `relatedness`; `meta_analyze_strata.R` (pooled file) | the study term of the main model, in words, and the sensitivity form fitted for the lead SNPs: `strata (the main model, decided 1 Dec 2026): Cox stratified on study_group, a baseline hazard per study group and one SNP effect from all of them; sensitivity, for the lead SNPs (study_term_sensitivity.tsv): study_group as a factor covariate (reference: the largest group)` (`COX_STUDY_TERM=strata`), `covariate (the main model): ...` (`=covariate`), `strata on study_group: a no-op here, one study group ...`, or `none: no study term ...` (`=none`, or `--study_term` not given: the Nextflow path). The same in every stratum (except a no-op), so the pooled file keeps it once |
 | `study_groups` | the adapter, every survival table (1 Dec 2026), the last line; `meta_analyze_strata.R` (`study_groups_<stratum>`) | the study groups the model used, after any merge, each with its children and events, the number of merges with `MIN_EVENTS_PER_STUDY` (and the periods file), and, for the covariate form, the factor's reference group; e.g. `COG_P9900 (n=60, events=37); SJ_TXV (n=40, events=31); COG_AALL0232_0331+REDIAL (n=60, events=32); 1 merge at MIN_EVENTS_PER_STUDY=10 (enrolment periods from study_periods.tsv; each merge in study_merges.tsv)`; `not used (no study term)` without one. The same on every chromosome of a stratum (the combine step checks it), per stratum in the pooled file |
 | `covariates` | the adapter, every table; kept once by the combine step; `meta_analyze_strata.R` | the covariate list the null model used, global-ancestry columns included (`none` when there are none); `covariates_<stratum>` per stratum in the pooled file when the strata differ |
@@ -178,3 +179,53 @@ A table may start with lines `## key=value` (no tab in them) before its column h
 `data.table::fread` skips these lines by itself; `bin/sumstats_io.R` reads them
 (`sumstats_meta()`) and writes them (`fwrite_sumstats()`); `bin/sumstats_utils.R` (the plots' reader) and
 `bin/filter_gwas_results.py` skip them by count and read the `## P_JOINT=` line.
+
+## Step 0's sex review (`results/qc/sex_review.tsv`, 2 Dec 2026)
+
+Written by the launcher (`slurm/submit_full_pipeline.sh`, step 0's bundle intake) at every launch that is not a dry run,
+always (header only when nothing is to review, or the bundle has no sex check), so a review of another bundle is never
+left behind; a copy goes into the run record (`results/run_record/<run_id>/sex_review.tsv`). One file for every
+`RUN_LABEL`, as step 0's other outputs (`results/pcair/`, `results/strata/`). **Nobody is removed by it**: the owner
+reads it and chooses, with `EXCLUDE_SAMPLES` (below). `docs/WORKFLOW.md` section 10, "Step 0".
+
+It compares the harmonization run's sex check (the bundle's `qc/sex_check.tsv`: per sample, the sex from the genotypes of
+its own chip's chromosome X against the reported sex upstream; `docs/HANDOFF_CONTRACT.md`) with the phenotype file's sex
+(`SEX_COL`, default `sex`, coded per `SEX_CODES`, default `male:1,female:2`; `NA` or empty is unknown, and a value the codes
+do not name stops the launch). A sample is listed when
+
+- the harmonization check flagged it (`sex_check_status` `PROBLEM`: its genotype sex is not the reported sex, or is
+  ambiguous), or
+- its genotype sex (`male`, `female`, or `ambiguous`: chromosome X F between the female and the male cut-offs upstream)
+  is not the phenotype file's `male` / `female`.
+
+Not compared, so never listed for it: `TOO_FEW_X_SNPS` (too few informative X SNPs: no genotype sex) and a sample whose
+phenotype sex is unknown. `## key=value` lines come first: `table`, `rule`, `sex_check` (the file read, or why there is
+none), `phenotype` (the file, `SEX_COL`, `SEX_CODES`), `counts` (the line of the launch log and of `params.tsv`'s
+`SEX_REVIEW`), `run`, `next` (how to exclude). Then the columns:
+
+| column | what |
+|---|---|
+| `sample_id` | the sample (the `.fam` IID) |
+| `platform` | the genotyping chip whose chromosome X gave the genotype sex |
+| `genotype_sex` | `male`, `female` or `ambiguous`, from the chip's chromosome X (upstream `plink --check-sex`) |
+| `phenotype_sex` | `male`, `female` or `unknown` from `SEX_COL` and `SEX_CODES`; `not in the phenotype file` when it has no row |
+| `reported_sex`, `reported_sex_source` | what the harmonization check compared with (`male`, `female`, `unknown`; from `reported_sex_file`, `fam` or `none`) |
+| `F`, `x_snps`, `y_calls` | the chromosome X inbreeding coefficient, the informative X SNPs called for the sample, its called Y genotypes (`NA`: no Y SNP on the chip) |
+| `sex_check_status` | the harmonization status: `PROBLEM`, `OK`, `NO_REPORTED_SEX` |
+| `flagged_by` | `sex_check` (the harmonization check only: the phenotype file agrees with the genotypes, or has no sex for it), `phenotype` (the phenotype file only), `both` |
+| `reason` | in words, e.g. `flagged by the harmonization sex check: the genotypes say male (chromosome X F 0.99), but the reported sex is female (from the input .fam); the phenotype file says male (sex = 1), as the genotypes do`, or `the genotypes say male (chromosome X F 0.95), but the phenotype file says female (sex = 2); the harmonization sex check did not flag it (OK: the reported sex is male, from the input .fam)` |
+
+## The sample exclusion list (`EXCLUDE_SAMPLES`, 2 Dec 2026)
+
+A plain text file: one sample ID per line, the first word; the rest of the line, after a tab or a space, is its reason
+(optional); `#` lines and blank lines are ignored; a first line `sample_id reason` (or `IID ...`) is a header. An ID
+twice is refused. `bin/make_exclusion_list.sh` writes it from the sex review (`--all`, or `--ids A,B,...`; `--append`
+adds), header `sample_id<TAB>reason` and the review's reason for each unless `--reason` gives one. The launcher reads it
+as every step does (`bin/slurm_utils.sh` `exclusion_rows`, `bin/qc_assert.R` `read_sample_exclusions`), refuses an ID
+that is not a sample of the bundle (its `.fam`), and writes the list it applies into the run record,
+`excluded_samples.tsv`: `##` lines (`table`, `source` and who set it, `n`, `ids_md5`, `cohort`), then `sample_id reason`
+(`(no reason given)` where there was none). Every job of the launch reads that copy (`GWAS_EXCLUDE_FILE`). The listed
+samples leave the GWAS (accounting step `sample_exclusion`, `## sample_exclusion=` above every table, `n_excluded_samples`
+in `run_counts.tsv`), the unrelated sets of step 1a (not candidates), GxG (`gxg_sample_exclusion`, `sample_exclusion` in
+`<prefix>.gxg.analysis.tsv`) and PRS validation (`prs_validation_sample_exclusion`, `sample_exclusion` in
+`<prefix>.validation_analysis.tsv`).

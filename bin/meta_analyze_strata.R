@@ -23,7 +23,8 @@
 #                         --output results/gwas/os/POOLED.ivw_descriptive.sumstats.gz
 # The output starts with "##" lines: strata= (pooled), strata_skipped= (below MIN_STRATUM_N, from
 # --strata_skipped), backgrounds= (the ancestry backgrounds pooled), method=, sorted_on=, covariates=,
-# heterozygosity= (the outliers left out or kept, QC-3), and, for a survival trait, relatedness= (how each stratum
+# heterozygosity= (the outliers left out or kept, QC-3), sample_exclusion= (the owner's EXCLUDE_SAMPLES list, 2 Dec
+# 2026; per stratum, as each counts its own), and, for a survival trait, relatedness= (how each stratum
 # handled relatives: its model and why), study_term= and study_groups= (its study term and study groups, 1 Dec 2026);
 # each once when the strata agree, per stratum (<key>_<stratum>=) when they differ.
 # ============================================================================
@@ -61,6 +62,7 @@ cat("Method:", method_label, "\n\n")
 # the stratum the file is pooled as.
 dt_list <- list(); cov_by_stratum <- c(); rel_by_stratum <- c(); st_by_stratum <- c(); sg_by_stratum <- c(); het_by_stratum <- c()
 model_by_stratum <- c(); has_se_p <- c()
+excl_by_stratum <- c()     # the owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026), as each stratum's table says
 for (s in strata) {
     f <- file.path(opt$input_dir, gsub("\\{stratum\\}", s, opt$pattern))
     if (!file.exists(f)) { cat("  ", s, ": missing (", f, ")\n"); next }
@@ -70,6 +72,7 @@ for (s in strata) {
     st_by_stratum[s] <- sumstats_meta_value(m_s, "study_term")       # survival tables (the study term, 1 Dec 2026)
     sg_by_stratum[s] <- sumstats_meta_value(m_s, "study_groups")
     het_by_stratum[s] <- sumstats_meta_value(m_s, "heterozygosity")   # every table (QC-3, 1 Dec 2026)
+    excl_by_stratum[s] <- sumstats_meta_value(m_s, "sample_exclusion") # every table (2 Dec 2026)
     model_by_stratum[s] <- sumstats_meta_value(m_s, "model")          # survival / binary / quantitative (the validity floor)
     d <- fread(f)
     has_se_p[s] <- "SE_P_TOTAL" %in% names(d)
@@ -261,6 +264,7 @@ carry_meta <- function(by_stratum, key) {
 }
 meta <- c(carry_meta(model_by_stratum, "model"), carry_meta(cov_by_stratum, "covariates"), carry_meta(het_by_stratum, "heterozygosity"), carry_meta(rel_by_stratum, "relatedness"),
           carry_meta(st_by_stratum, "study_term"), carry_meta(sg_by_stratum, "study_groups"))
+meta <- c(meta, carry_meta(excl_by_stratum, "sample_exclusion"))   # per stratum: how many of the list each analysed
 # Scope (CP-22) and method (CP-23)
 meta <- c(strata = paste(names(dt_list), collapse = ","),
           strata_skipped = if (nzchar(opt$strata_skipped)) opt$strata_skipped else "none",

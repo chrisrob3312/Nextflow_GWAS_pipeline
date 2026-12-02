@@ -327,6 +327,8 @@ if (any(grepl("^--file=.*unrelated_set\\.R$", commandArgs(FALSE)))) {
         make_option("--het_flags", type = "character", default = NULL, help = "the bundle's qc/heterozygosity_flags.tsv"),
         make_option("--het_exclude", type = "character", default = "none",
                     help = "outliers: the heterozygosity outliers are not candidates (HET_OUTLIERS=exclude); none: everyone (HET_OUTLIERS=keep) [default: none]"),
+        make_option("--sample_exclusions", type = "character", default = NULL,
+                    help = "the owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026: one ID per line, a reason after it): no listed sample is a candidate"),
         make_option("--call_rate_bed", type = "character", default = NULL,
                     help = "PLINK prefix whose .bed gives the call rates of the tie-break (the bundle's genotypes/cohort.hardcall.maf01)"),
         make_option("--out_prefix", type = "character", default = NULL, help = "writes <prefix>.<analysis>.kept.txt, <prefix>.removed.tsv, <prefix>.counts.tsv"),
@@ -372,6 +374,13 @@ if (any(grepl("^--file=.*unrelated_set\\.R$", commandArgs(FALSE)))) {
         if (!"removed_iid" %in% names(dx)) refuse(opt$exclude, " has no removed_iid column (kept_iid removed_iid kinship reason)")
         n0 <- length(elig); elig <- setdiff(elig, dx$removed_iid)
         elig_notes <- c(elig_notes, sprintf("less %d duplicate / MZ sample(s) removed by step 0 (%s)", n0 - length(elig), basename(opt$exclude)))
+    }
+    # the owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026): no listed sample is a candidate, so none costs a relative a place
+    excl_note <- NULL
+    if (!is.null(opt$sample_exclusions)) {
+        sx <- tryCatch(sample_exclusion(elig, read_sample_exclusions(opt$sample_exclusions), opt$sample_exclusions), error = function(e) refuse(conditionMessage(e)))
+        elig <- setdiff(elig, sx$drop); excl_note <- sx$note
+        elig_notes <- c(elig_notes, paste("sample exclusions:", sx$note))
     }
     het_note <- "not applied (--het_exclude none: no heterozygosity flags read)"
     if (opt$het_exclude == "outliers" || !is.null(opt$het_flags)) {
@@ -475,6 +484,7 @@ if (any(grepl("^--file=.*unrelated_set\\.R$", commandArgs(FALSE)))) {
                      tie_break = "the lower call rate, then the seeded random pick (one uniform draw per sample of the kinship matrix, with the seed; the lowest draw goes); never the ID",
                      warn_share = format(opt$warn_share), sample_subset = opt$sample_subset %||% "none", het_exclude = opt$het_exclude,
                      heterozygosity = het_note, candidates = cand_rule, call_rate = cr_src, pairs_by_degree = deg_txt, pairs_split_across_strata = split_txt)
+    if (!is.null(excl_note)) common_meta <- c(common_meta, sample_exclusion = excl_note)      # EXCLUDE_SAMPLES (2 Dec 2026)
     fwrite_sumstats(rem, removed_file, c(table = "samples removed from the survival analyses as relatives, per analysis (decisions GW-11, RL-1, 1 Dec 2026)",
                                          rule = rule, common_meta[c("mode", "threshold", "removes", "seed", "tie_break", "sample_subset", "het_exclude", "call_rate")],
                                          analyses = paste(analyses, collapse = ","), n_removed = nrow(rem)))

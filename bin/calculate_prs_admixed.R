@@ -128,6 +128,8 @@ option_list <- list(
     make_option(c("--het_flags"), type = "character", default = NULL, help = "The bundle's qc/heterozygosity_flags.tsv"),
     make_option(c("--het_exclude"), type = "character", default = "none",
                 help = "outliers: the |z| > 4 outliers are left out of the validation (HET_OUTLIERS=exclude); none: everyone [default: none]"),
+    make_option(c("--sample_exclusions"), type = "character", default = NULL,
+                help = "The owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026; one ID per line, a reason after it): left out of the validation, as of the GWAS"),
 
     # Ancestry stratification for validation
     make_option(c("--ancestry_col"), type = "character", default = NULL,
@@ -859,6 +861,15 @@ if (opt$validate && !is.null(opt$phenotype) && !is.null(opt$trait)) {
 
     if (is.na(id_col)) {
         stop("No ID column found in phenotype file")
+    }
+    # The owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026): left out as in the GWAS, counted
+    if (!is.null(opt$sample_exclusions)) {
+        sx <- sample_exclusion(as.character(pheno[[id_col]]), read_sample_exclusions(opt$sample_exclusions), opt$sample_exclusions)
+        n0 <- nrow(pheno)
+        pheno <- pheno[!as.character(get(id_col)) %in% sx$drop]
+        qc_account("prs_validation_sample_exclusion", n0, nrow(pheno), paste0("PRS validation ", opt$trait, ": ", sx$note))
+        cat("Sample exclusions:", sx$note, "\n")
+        validation_info$sample_exclusion <- sx$note
     }
     # Heterozygosity outliers (QC-3, 1 Dec 2026): left out as in the GWAS (--het_exclude outliers), counted
     if (!opt$het_exclude %in% c("outliers", "none")) stop("--het_exclude must be outliers or none")

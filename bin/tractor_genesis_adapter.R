@@ -205,6 +205,11 @@ option_list <- list(
                 help = paste("outliers: the outlier_high_F / outlier_low_F samples (robust |z| > 4) are left out and counted, the review",
                              "group (3 < |z| <= 4) stays (HET_OUTLIERS=exclude); none: everyone (HET_OUTLIERS=keep; with --het_flags the",
                              "outliers kept are counted). Written as '## heterozygosity=' [default: none]")),
+    # The owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026; bin/qc_assert.R, read_sample_exclusions)
+    make_option(c("--sample_exclusions"), type = "character", default = NULL,
+                help = paste("A list of samples to leave out, one ID per line, a reason after it (EXCLUDE_SAMPLES; on the SLURM path the",
+                             "launch's copy in the run record): every listed sample among the joined ones leaves every trait, counted.",
+                             "Written as '## sample_exclusion=' [default: none]")),
     make_option(c("-v", "--verbose"), action = "store_true", default = FALSE,
                 help = "Verbose output"),
 
@@ -619,6 +624,18 @@ if (!is.null(opt$sample_subset)) {
     acct("sample_subset", n_j, length(joined), paste0("joined samples with ", ss$column, " in {", paste(ss$values, collapse = ","), "}"))
     cat("  Sample subset ", opt$sample_subset, ": ", n_j, " -> ", length(joined), " joined samples\n", sep = "")
 }
+# The owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026; bin/qc_assert.R, sample_exclusion): every listed sample
+# leaves every trait here, counted (accounting step sample_exclusion; '## sample_exclusion=' above every table, only when
+# a list is given, as sample_subset); before the unrelated set, which step 1a chose without them as well
+excl_header <- NULL; excl_n <- 0L
+if (!is.null(opt$sample_exclusions)) {
+    sx <- tryCatch(sample_exclusion(joined, read_sample_exclusions(opt$sample_exclusions), opt$sample_exclusions),
+                   error = function(e) stop("sample exclusions: ", conditionMessage(e), call. = FALSE))
+    n_j <- length(joined)
+    joined <- setdiff(joined, sx$drop); excl_n <- sx$n_here; excl_header <- c(sample_exclusion = sx$note)
+    acct("sample_exclusion", n_j, length(joined), sx$note)
+    cat("  Sample exclusions: ", sx$note, "\n", sep = "")
+}
 # Heterozygosity outliers (QC-3, decided 1 Dec 2026; bin/qc_assert.R, het_exclusion): with --het_exclude outliers the
 # bundle's outlier_high_F / outlier_low_F samples (robust |z| > 4) leave every trait here, counted (accounting step
 # het_outliers); the review group stays. With none they stay, and --het_flags lets the tables count them. Before the
@@ -745,6 +762,7 @@ run_counts <- list(status = "ok", stratum = opt$stratum %||% NA, stratum_check =
                    relatedness_given = relatedness_given %||% NA_character_,
                    relatedness_share = if (!is.null(rel_decision)) rel_decision$share else NA_real_,
                    het_exclude = opt$het_exclude, n_het_outliers_excluded = het_n_excluded)
+run_counts$n_excluded_samples <- excl_n       # the owner's sample exclusions left out here (EXCLUDE_SAMPLES, 2 Dec 2026)
 if (n_null < opt$min_stratum_n) {
     run_counts$status <- "skipped_below_min_stratum_n"
     write_run_counts(opt$output_prefix, run_counts)
@@ -1267,6 +1285,7 @@ sumstats_header <- c(stratum = opt$stratum %||% "none", trait = opt$trait, model
                          paste0("end_of_induction (", opt$time_col, " - ", opt$eoi_col, "; left out: ", landmark_note, ")") else "diagnosis"),
                      if (length(null_warnings)) c(null_warnings = paste(null_warnings, collapse = " | ")),
                      if (!is.null(opt$sample_subset)) c(sample_subset = opt$sample_subset),
+                     excl_header,           # every table, with a list (2 Dec 2026): the owner's sample exclusions (EXCLUDE_SAMPLES)
                      het_header,            # every table (QC-3, 1 Dec 2026): the heterozygosity outliers left out, or kept
                      if (!is.null(variant_keep)) c(variant_include = paste0(basename(opt$variant_include), " (", length(variant_keep), " listed)")),
                      sumstats_header,

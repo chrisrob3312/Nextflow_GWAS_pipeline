@@ -80,6 +80,9 @@ HET_OUTLIERS="${HET_OUTLIERS:-$(rr_default HET_OUTLIERS)}"
 HET_FLAGS="${HANDOFF_DIR:-${SCRIPT_DIR}/data/handoff}/qc/heterozygosity_flags.tsv"
 if [[ "${HET_OUTLIERS}" == exclude ]]; then SURV_ARGS+=(--het_flags "${HET_FLAGS}" --het_exclude outliers); REL_IN+=("${HET_FLAGS}")
 elif [[ -s "${HET_FLAGS}" ]]; then SURV_ARGS+=(--het_flags "${HET_FLAGS}" --het_exclude none); fi
+# The owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026): left out of the validation, as of the GWAS
+EXCL_FILE="$(exclusion_file)"
+if [[ -n "${EXCL_FILE}" ]]; then SURV_ARGS+=(--sample_exclusions "${EXCL_FILE}"); REL_IN+=("${EXCL_FILE}"); fi
 
 echo "=============================================="
 echo "Trait: ${TRAIT}"

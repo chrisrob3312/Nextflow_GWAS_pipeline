@@ -107,6 +107,9 @@ HET_FLAGS="${HANDOFF_DIR:-${SCRIPT_DIR}/data/handoff}/qc/heterozygosity_flags.ts
 HET_ARGS="--het_exclude none"
 if [[ "${HET_OUTLIERS}" == exclude ]]; then HET_ARGS="--het_flags ${HET_FLAGS} --het_exclude outliers"
 elif [[ -s "${HET_FLAGS}" ]]; then HET_ARGS="--het_flags ${HET_FLAGS} --het_exclude none"; fi
+# The owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026): left out of every trait, as in the GWAS
+EXCL_ARGS=""; EXCL_FILE="$(exclusion_file)"
+[[ -n "${EXCL_FILE}" ]] && EXCL_ARGS="--sample_exclusions ${EXCL_FILE}"
 
 # Genotypes: the handoff bundle's GWAS input, HANDOFF_DIR/genotypes/cohort.hardcall.maf01.{bed,bim,fam}, as
 # the rest of the pipeline resolves it (30 Nov 2026; this read data/genotypes/cohort before, which nothing
@@ -141,7 +144,7 @@ PRUNE_MODE="${GXG_PRUNE_MODE:-$(rr_default GXG_PRUNE_MODE)}" # conditional = tes
 COND_P="${GXG_COND_P:-$(rr_default GXG_COND_P)}"                # conditional P below which an LD-correlated hit is an independent signal
 # ---------------------------------------------------------------------------
 
-rr_args "${TRAIT} ${MODEL} ${STRATUM}" "${PHENO}" "${GXG_GENO}.fam" "${SUMSTATS_FILES[@]}"
+rr_args "${TRAIT} ${MODEL} ${STRATUM}" "${PHENO}" "${GXG_GENO}.fam" "${SUMSTATS_FILES[@]}" ${EXCL_FILE:+"${EXCL_FILE}"}
 Rscript "${SCRIPT_DIR}/bin/run_gxg_interaction.R" \
     --sumstats "${SUMSTATS}" \
     --p_threshold "${GXG_P_THRESHOLD:-$(rr_default GXG_P_THRESHOLD)}" \
@@ -156,6 +159,7 @@ Rscript "${SCRIPT_DIR}/bin/run_gxg_interaction.R" \
     ${SURV_ARGS} \
     ${REL_ARGS} \
     ${HET_ARGS} \
+    ${EXCL_ARGS} \
     --covariates "${COVARIATES}" \
     --ancestry_col "${ANCESTRY_COL}" \
     --ancestry_config "${SCRIPT_DIR}/bin/ancestry_config.R" \
@@ -192,7 +196,7 @@ Rscript "${SCRIPT_DIR}/bin/run_gxg_interaction.R" \\
     ${LOCI_ARGS} --prune_mode ${PRUNE_MODE} --cond_p_threshold ${COND_P} \\
     --geno "${GXG_GENO}" \\
     --phenotype "${PHENO}" \\
-    --trait ${TRAIT} --model ${MODEL} ${SURV_ARGS} ${HET_REL_ARGS} ${HET_ARGS} \\
+    --trait ${TRAIT} --model ${MODEL} ${SURV_ARGS} ${HET_REL_ARGS} ${HET_ARGS} ${EXCL_ARGS} \\
     --covariates ${COVARIATES} --ancestry_col ${ANCESTRY_COL} \\
     --ancestry_config "${SCRIPT_DIR}/bin/ancestry_config.R" --min_stratum_n ${MIN_STRATUM_N:-$(rr_default MIN_STRATUM_N)} \\
     --output_prefix "${RESULTS_DIR}/${TRAIT}.het" --threads 16
