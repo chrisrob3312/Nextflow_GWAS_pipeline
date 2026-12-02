@@ -32,6 +32,11 @@ sumstats_meta_value <- function(meta, key) {
 # test, so a reader that picks a P column takes P_TOTAL there instead (30 Nov 2026)
 sumstats_p_joint_is_fisher <- function(meta) isTRUE(grepl("^Fisher", sumstats_meta_value(meta, "P_JOINT")))
 
+# sumstats_p_joint_not_tested(meta): TRUE when the table's "## P_JOINT=" line says its P_JOINT was not tested (a survival
+# table of SURVIVAL_RELATEDNESS=spagrm, 2 Dec 2026: SPAGRM tests the total dose only and the Tractor terms are NA), so a
+# reader that picks a P column takes P_TOTAL there, as on the pooled file, and an explicit P_JOINT is refused
+sumstats_p_joint_not_tested <- function(meta) isTRUE(grepl("^not tested", sumstats_meta_value(meta, "P_JOINT")))
+
 # fwrite_sumstats(x, file, meta): the "## key=value" lines named in meta (a named character
 # vector, c(covariates = "sex,PC1")), then the table; gzip when file ends in .gz
 fwrite_sumstats <- function(x, file, meta = character()) {

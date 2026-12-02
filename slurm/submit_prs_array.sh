@@ -64,12 +64,23 @@ SAMPLE_SUBSET="${SAMPLE_SUBSET-$(rr_default SAMPLE_SUBSET)}"
 [[ -n "${SAMPLE_SUBSET}" ]] && SURV_ARGS+=(--sample_subset "${SAMPLE_SUBSET}")
 # The survival GWAS's children (RL-3, decided 1 Dec 2026): the validation of a survival trait keeps the children of the
 # primary survival model of the whole-cohort analysis (POOLED in step 1a's decision table): its unrelated set where
-# that model is Cox on it, everyone where it is the frailty model (the validation has no kinship model, and says so)
+# that model is Cox on it, everyone where it is the frailty model or SURVIVAL_RELATEDNESS=spagrm (the validation has no
+# kinship model, and says so)
 REL_IN=()
+# A binary trait (BINARY_RELATEDNESS, decided 2 Dec 2026): the binary GWAS's children of POOLED the same way
+if ! trait_is_survival "${TRAIT}" && ! trait_is_quantitative "${TRAIT}"; then
+    BIN_REL="${BINARY_RELATEDNESS:-$(rr_default BINARY_RELATEDNESS)}"
+    SURV_ARGS+=(--binary_relatedness "${BIN_REL}")
+    if [[ "${BIN_REL}" != grm ]]; then
+        REL_DECISION="${GWAS_RESULTS}/relatedness/unrelated.counts.tsv"
+        [[ -s "${REL_DECISION}" ]] || { echo "ERROR: ${REL_DECISION} is missing (step 1a writes it; BINARY_RELATEDNESS=${BIN_REL})" >&2; exit 1; }
+        SURV_ARGS+=(--relatedness_decision "${REL_DECISION}" --relatedness_analysis POOLED); REL_IN=("${REL_DECISION}")
+    fi
+fi
 if trait_is_survival "${TRAIT}"; then
     SURV_REL="${SURVIVAL_RELATEDNESS:-$(rr_default SURVIVAL_RELATEDNESS)}"
     SURV_ARGS+=(--survival_relatedness "${SURV_REL}")
-    if [[ "${SURV_REL}" != frailty ]]; then
+    if [[ "${SURV_REL}" != frailty && "${SURV_REL}" != spagrm ]]; then
         REL_DECISION="${GWAS_RESULTS}/relatedness/unrelated.counts.tsv"
         [[ -s "${REL_DECISION}" ]] || { echo "ERROR: ${REL_DECISION} is missing (step 1a writes it; SURVIVAL_RELATEDNESS=${SURV_REL})" >&2; exit 1; }
         SURV_ARGS+=(--relatedness_decision "${REL_DECISION}" --relatedness_analysis POOLED); REL_IN=("${REL_DECISION}")

@@ -120,7 +120,11 @@ option_list <- list(
     make_option(c("--survival_relatedness"), type = "character", default = NULL,
                 help = paste("Survival validation: the GWAS's SURVIVAL_RELATEDNESS. auto / unrelated: --relatedness_decision names the",
                              "analysis's primary model (step 1a): unrelated = its unrelated set only; frailty = everyone (the validation's",
-                             "Cox model has no kinship model, said so). frailty: everyone, said so")),
+                             "Cox model has no kinship model, said so). frailty, spagrm: everyone, said so")),
+    make_option(c("--binary_relatedness"), type = "character", default = NULL,
+                help = paste("Binary validation (2 Dec 2026): the GWAS's BINARY_RELATEDNESS. auto / unrelated: --relatedness_decision's",
+                             "binary decision of the analysis: unrelated = its unrelated set only; grm = everyone (the validation's",
+                             "model has no kinship model, said so). grm: everyone, said so")),
     make_option(c("--relatedness_decision"), type = "character", default = NULL,
                 help = "Step 1a's decision table (<results>/relatedness/unrelated.counts.tsv)"),
     make_option(c("--relatedness_analysis"), type = "character", default = "POOLED",
@@ -613,6 +617,11 @@ run_la_partial <- function(weights_file, tractor_prefix, ancestries, output_pref
     if (lw$source == "prscsx") cat("  Using shrunk per-ancestry posterior weights (", nrow(w), " variants)\n", sep = "")
     if (is_tractor) {
         sel_col <- "P_JOINT"
+        # a survival table of SURVIVAL_RELATEDNESS=spagrm (2 Dec 2026): its Tractor terms (the per-ancestry betas these
+        # weights are) were not tested, NA; refused rather than weighted with nothing
+        if (sumstats_p_joint_not_tested(lw$meta %||% character()))
+            stop("--weights ", weights_file, ": its P_JOINT and per-ancestry terms were not tested (its '## P_JOINT=' line: ",
+                 "SURVIVAL_RELATEDNESS=spagrm), so it has no per-ancestry betas to weight by; use a primary-model table")
         if (sumstats_p_joint_is_fisher(lw$meta %||% character())) {
             if (!"P_TOTAL" %in% names(w)) stop("--weights ", weights_file, ": its P_JOINT is Fisher's combination of the strata's ",
                                                 "(descriptive, its '## P_JOINT=' line) and it has no P_TOTAL to select variants on")
@@ -948,10 +957,11 @@ if (opt$validate && !is.null(opt$phenotype) && !is.null(opt$trait)) {
     # validation's coxph has no kinship model: the relatives are treated as independent, said so). Binary and
     # quantitative traits are unchanged.
     if (is_survival && !is.null(opt$survival_relatedness)) {
-        if (!opt$survival_relatedness %in% c("auto", "unrelated", "frailty")) stop("--survival_relatedness must be auto, unrelated or frailty")
+        if (!opt$survival_relatedness %in% c("auto", "unrelated", "frailty", "spagrm")) stop("--survival_relatedness must be auto, unrelated, frailty or spagrm")
         no_kin <- "everyone, relatives kept: the validation's Cox model (C-index, hazard ratio) has no kinship model, so it treats them as independent"
-        if (opt$survival_relatedness == "frailty") {
-            validation_info$relatedness <- paste0("frailty (SURVIVAL_RELATEDNESS=frailty): ", no_kin)
+        if (opt$survival_relatedness %in% c("frailty", "spagrm")) {
+            # spagrm (2 Dec 2026): the GWAS kept everyone (SPAGRM corrects its P_TOTAL); the validation keeps them too
+            validation_info$relatedness <- paste0(opt$survival_relatedness, " (SURVIVAL_RELATEDNESS=", opt$survival_relatedness, "): ", no_kin)
         } else {
             if (is.null(opt$relatedness_decision)) stop("--survival_relatedness ", opt$survival_relatedness, " needs --relatedness_decision (step 1a's unrelated.counts.tsv)")
             dec <- read_relatedness_decision(opt$relatedness_decision, opt$relatedness_analysis)
@@ -967,6 +977,33 @@ if (opt$validate && !is.null(opt$phenotype) && !is.null(opt$trait)) {
                 validation_info$relatedness <- sprintf("unrelated (%s): the unrelated set of %s, %s, as the survival GWAS", why, opt$relatedness_analysis, basename(dec$kept_file))
             } else {
                 validation_info$relatedness <- sprintf("frailty (%s): %s", why, no_kin)
+            }
+        }
+        cat("Relatives:", validation_info$relatedness, "\n")
+    }
+    # A binary trait (BINARY_RELATEDNESS, decided 2 Dec 2026: the survival rule): the binary GWAS's children of POOLED, the
+    # same way (the decision table's binary_primary): the unrelated set, or everyone with the GRM mixed model (said so)
+    if (!is_survival && !is.null(opt$binary_relatedness)) {
+        if (!opt$binary_relatedness %in% c("auto", "unrelated", "grm")) stop("--binary_relatedness must be auto, unrelated or grm")
+        no_kin_b <- "everyone, relatives kept: the validation's logistic model (AUC, odds ratio) has no kinship model, so it treats them as independent"
+        if (opt$binary_relatedness == "grm") {
+            validation_info$relatedness <- paste0("grm (BINARY_RELATEDNESS=grm): ", no_kin_b)
+        } else {
+            if (is.null(opt$relatedness_decision)) stop("--binary_relatedness ", opt$binary_relatedness, " needs --relatedness_decision (step 1a's unrelated.counts.tsv)")
+            dec <- read_relatedness_decision(opt$relatedness_decision, opt$relatedness_analysis)
+            if (is.na(dec$binary_primary) || dec$binary_primary == "none") stop(basename(opt$relatedness_decision), " carries no binary decision (rerun step 1a with BINARY_RELATEDNESS)")
+            mism <- decision_matches(dec, opt$sample_subset, opt$het_exclude)
+            if (!is.null(mism)) stop(basename(opt$relatedness_decision), " was chosen for another analysis than this validation's (", mism, ")")
+            why <- sub(": the primary model is .*$", "", dec$binary_reason)
+            if (dec$binary_primary == "unrelated") {
+                keep <- read_kept(dec$kept_file, allow_empty = dec$n_candidates == 0)
+                n0 <- nrow(pheno)
+                pheno <- pheno[as.character(get(id_col)) %in% keep]
+                qc_account("prs_validation_unrelated_set", n0, nrow(pheno),
+                           paste0("PRS validation ", opt$trait, ": the binary GWAS's unrelated set of ", opt$relatedness_analysis, " (", basename(dec$kept_file), ")"))
+                validation_info$relatedness <- sprintf("unrelated (%s): the unrelated set of %s, %s, as the binary GWAS", why, opt$relatedness_analysis, basename(dec$kept_file))
+            } else {
+                validation_info$relatedness <- sprintf("grm (%s): %s", why, no_kin_b)
             }
         }
         cat("Relatives:", validation_info$relatedness, "\n")

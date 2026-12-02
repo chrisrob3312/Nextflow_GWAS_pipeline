@@ -46,7 +46,7 @@ workflow GWAS_WORKFLOW {
     survival_analysis  // boolean: run survival/time-to-event analysis
     time_col           // value: time column for survival analysis
     event_col          // value: event column for survival analysis
-    survival_relatedness // value: auto | unrelated | frailty (RL-4: as the SLURM path's SURVIVAL_RELATEDNESS)
+    survival_relatedness // value: auto | unrelated | frailty | spagrm (RL-4: as the SLURM path's SURVIVAL_RELATEDNESS)
     unrelated_kinship  // path: PC-Relate kinship, scaleKin = 1, that chooses each analysis's unrelated set, or []
 
     main:
@@ -285,18 +285,20 @@ workflow GWAS_WORKFLOW {
 
         // The survival traits' unrelated set of each analysis (each Tractor group: AAC, LATINO), and the model it
         // implies, with the same script and rules as the SLURM path's step 1a (RL-4, 1 Dec 2026): one UNRELATED_SET per
-        // group, whatever the number of survival traits; frailty chooses no set
+        // group, whatever the number of survival traits; frailty and spagrm choose no set
         ch_relatedness = Channel.empty()
-        if (survival_relatedness != 'frailty') {
+        // the binary traits (2 Dec 2026, binary_relatedness auto | unrelated) read the same sets and their own decision
+        def bin_sets = params.binary_relatedness != 'grm'
+        if (!(survival_relatedness in ['frailty', 'spagrm']) || bin_sets) {
             ch_unrel_in = ch_tractor_groups
-                .filter { meta, bed, bim, fam, la -> meta.survival }
+                .filter { meta, bed, bim, fam, la -> (meta.survival && !(survival_relatedness in ['frailty', 'spagrm'])) || (meta.binary && bin_sets) }
                 .map { meta, bed, bim, fam, la -> [[group: meta.tractor_group], bed, bim, fam] }
                 .unique { it[0].group }
             UNRELATED_SET(
                 ch_unrel_in,
                 ch_phenotypes.map { meta, pheno -> pheno }.first(),
                 unrelated_kinship,
-                survival_relatedness
+                survival_relatedness in ['auto', 'unrelated'] ? survival_relatedness : 'none'   // the survival decision; none: no survival trait reads it
             )
             ch_versions = ch_versions.mix(UNRELATED_SET.out.versions.first())
             ch_relatedness = UNRELATED_SET.out.decision
@@ -305,23 +307,30 @@ workflow GWAS_WORKFLOW {
         }
 
         // Tractor-GENESIS for every trait: binary, quantitative and time-to-event. A survival trait gets its group's
-        // decision table, kept list and kinship (relatedness/); every other task none
+        // decision table, kept list and kinship (relatedness/); with survival_relatedness = spagrm (2 Dec 2026) its
+        // group's PLINK hard calls instead (the relatives' pairwise IBD; the GRM comes as kinship_matrix); every
+        // other task none
         ch_tractor_genesis_input = TRACTOR_EXTRACT_TRACTS.out.ancestry_dosages
             .join(TRACTOR_EXTRACT_TRACTS.out.haplotype_counts)
             .combine(ch_phenotypes.map { meta, pheno -> pheno })
             .branch { meta, dos, hap, pheno ->
-                surv:  meta.survival && survival_relatedness != 'frailty'
-                other: true
+                spagrm: meta.survival && survival_relatedness == 'spagrm'
+                surv:   (meta.survival && survival_relatedness != 'frailty') || (meta.binary && params.binary_relatedness != 'grm')
+                other:  true
             }
         ch_tg_surv = ch_tractor_genesis_input.surv
             .map { meta, dos, hap, pheno -> [meta.tractor_group, meta, dos, hap, pheno] }
             .combine(ch_relatedness, by: 0)
             .map { group, meta, dos, hap, pheno, rel -> [meta, dos, hap, pheno, rel] }
+        ch_tg_spagrm = ch_tractor_genesis_input.spagrm
+            .map { meta, dos, hap, pheno -> [meta.tractor_group, meta, dos, hap, pheno] }
+            .combine(ch_tractor_groups.map { meta, bed, bim, fam, la -> [meta.tractor_group, [bed, bim, fam]] }.unique { it[0] }, by: 0)
+            .map { group, meta, dos, hap, pheno, plink -> [meta, dos, hap, pheno, plink] }
         ch_tg_other = ch_tractor_genesis_input.other
             .map { meta, dos, hap, pheno -> [meta, dos, hap, pheno, []] }
 
         TRACTOR_GENESIS(
-            ch_tg_surv.mix(ch_tg_other),
+            ch_tg_surv.mix(ch_tg_spagrm).mix(ch_tg_other),
             kinship_matrix,
             covariate_cols
         )

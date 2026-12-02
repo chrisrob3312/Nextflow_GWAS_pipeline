@@ -212,13 +212,24 @@ workflow {
     // analysis (bin/unrelated_set.R, UNRELATED_SET) and, with survival_relatedness = auto, Cox on it where at most
     // survival_removed_warn_share of the analysis leaves it, else coxme on the GRM. The set needs the PC-Relate
     // kinship (scaleKin = 1): PC-AiR's, or unrelated_kinship when run_pcair = false
-    if (!(params.survival_relatedness in ['auto', 'unrelated', 'frailty'])) {
-        error "survival_relatedness = '${params.survival_relatedness}': use auto, unrelated or frailty"
+    if (!(params.survival_relatedness in ['auto', 'unrelated', 'frailty', 'spagrm'])) {
+        error "survival_relatedness = '${params.survival_relatedness}': use auto, unrelated, frailty or spagrm"
     }
-    def needs_unrelated_set = survival_traits && params.survival_relatedness != 'frailty'
+    // spagrm (2 Dec 2026): everyone, Cox without a frailty, P_TOTAL by SPAGRM (GRAB) on the GRM's related pairs and their
+    // pairwise IBD (from each Tractor group's PLINK hard calls); no unrelated set. It needs the GRM
+    if (survival_traits && params.survival_relatedness == 'spagrm' && !params.run_pcair && !params.kinship_matrix) {
+        error "survival_relatedness = spagrm takes SPAGRM's sparse GRM from the GRM: set run_pcair = true, or kinship_matrix = <GRM .rds>"
+    }
+    // The binary traits (2 Dec 2026, as the SLURM path's BINARY_RELATEDNESS): the same unrelated sets, their own decision
+    if (!(params.binary_relatedness in ['auto', 'unrelated', 'grm'])) {
+        error "binary_relatedness = '${params.binary_relatedness}': use auto, unrelated or grm"
+    }
+    def binary_traits_on = params.binary_traits ? true : false
+    def needs_unrelated_set = (survival_traits && !(params.survival_relatedness in ['frailty', 'spagrm'])) ||
+                              (binary_traits_on && params.binary_relatedness != 'grm')
     if (needs_unrelated_set && !params.run_pcair && !params.unrelated_kinship) {
-        error "survival_relatedness = ${params.survival_relatedness} chooses each analysis's unrelated set on the PC-Relate kinship " +
-              "(scaleKin = 1): set run_pcair = true, or unrelated_kinship = <kinship .rds>; survival_relatedness = frailty fits coxme on the GRM instead"
+        error "survival_relatedness = ${params.survival_relatedness} / binary_relatedness = ${params.binary_relatedness} choose each analysis's unrelated set on the PC-Relate kinship " +
+              "(scaleKin = 1): set run_pcair = true, or unrelated_kinship = <kinship .rds>; survival_relatedness = frailty fits coxme on the GRM instead, binary_relatedness = grm the GENESIS mixed model"
     }
 
     // =========================================================================
@@ -429,7 +440,7 @@ workflow {
             ch_qc_genotypes.first().map { meta, bed, bim, fam -> [[group: 'POOLED'], bed, bim, fam] },
             ch_phenotypes.first(),
             ch_unrel_kinship,
-            params.survival_relatedness
+            params.survival_relatedness in ['auto', 'unrelated'] ? params.survival_relatedness : 'none'
         )
         ch_rel_pooled = UNRELATED_SET_POOLED.out.decision
             .combine(ch_unrel_kinship)

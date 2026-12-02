@@ -100,7 +100,11 @@ option_list <- list(
     make_option("--survival_relatedness", type = "character", default = NULL,
                 help = paste("Survival traits: the GWAS's SURVIVAL_RELATEDNESS. auto / unrelated: --relatedness_decision names this",
                              "analysis's primary model (step 1a): unrelated = its unrelated set only; frailty = everyone (GxG has no kinship",
-                             "model: Cox without the kinship matrix, said so). frailty: everyone, said so")),
+                             "model: Cox without the kinship matrix, said so). frailty, spagrm: everyone, said so")),
+    make_option("--binary_relatedness", type = "character", default = NULL,
+                help = paste("Binary traits (2 Dec 2026): the GWAS's BINARY_RELATEDNESS. auto / unrelated: --relatedness_decision's binary",
+                             "decision of this analysis: unrelated = its unrelated set only; grm = everyone (GxG's logistic fits have no",
+                             "kinship model, said so). grm: everyone, said so")),
     make_option("--relatedness_decision", type = "character", default = NULL,
                 help = "Step 1a's decision table (<results>/relatedness/unrelated.counts.tsv), with --survival_relatedness auto / unrelated"),
     make_option("--relatedness_analysis", type = "character", default = NULL,
@@ -251,12 +255,17 @@ select_hits <- function() {
             pos_col <- find_col(ss, c("POS", "GENPOS", "BP", "pos", "position"))
             # The pooled file's P_JOINT is Fisher's combination of the strata's (descriptive; its "## P_JOINT="
             # line): hits are taken on P_TOTAL there, and an explicit --p_col P_JOINT is refused (30 Nov 2026)
-            fisher <- local({ con <- gzfile(f, "r"); on.exit(close(con)); h <- readLines(con, n = 100)
-                              any(grepl("^## *P_JOINT=Fisher", h[cumprod(startsWith(h, "##")) == 1])) })
+            # A stratum's table of SURVIVAL_RELATEDNESS=spagrm (2 Dec 2026): its "## P_JOINT=not tested" line (the Tractor
+            # terms are NA): hits are taken on P_TOTAL, as on the pooled file
+            hdr <- local({ con <- gzfile(f, "r"); on.exit(close(con)); h <- readLines(con, n = 100); h[cumprod(startsWith(h, "##")) == 1] })
+            fisher <- any(grepl("^## *P_JOINT=Fisher", hdr)); untested <- any(grepl("^## *P_JOINT=not tested", hdr))
             if (fisher && identical(toupper(opt$p_col %||% ""), "P_JOINT"))
                 stop("--p_col P_JOINT: in ", f, " P_JOINT is Fisher's combination of the strata's P_JOINT (descriptive), not a test; use P_TOTAL")
-            p_col   <- opt$p_col %||% find_col(ss, c(if (fisher) "P_TOTAL" else "P_JOINT", "P", "PVAL", "pvalue", "p.value", "P_META"))
+            if (untested && identical(toupper(opt$p_col %||% ""), "P_JOINT"))
+                stop("--p_col P_JOINT: in ", f, " P_JOINT was not tested (SURVIVAL_RELATEDNESS=spagrm: the Tractor terms are NA); use P_TOTAL")
+            p_col   <- opt$p_col %||% find_col(ss, c(if (fisher || untested) "P_TOTAL" else "P_JOINT", "P", "PVAL", "pvalue", "p.value", "P_META"))
             if (fisher) cat("  ", basename(f), ": P_JOINT is Fisher's combination (descriptive): hits on", p_col, "\n")
+            if (untested) cat("  ", basename(f), ": P_JOINT was not tested (SURVIVAL_RELATEDNESS=spagrm): hits on", p_col, "\n")
             log10p  <- find_col(ss, c("LOG10P"))
 
             if (is.na(id_col)) { cat("  WARNING: no ID column in", f, "\n"); next }
@@ -425,10 +434,12 @@ if (!is.null(opt$het_flags)) {
 # (GxG keeps the same children), or the frailty model on everyone (GxG keeps everyone: it has no kinship model, so its
 # Cox fits treat the relatives as independent, and says so). Binary and quantitative traits are unchanged.
 if (opt$model == "survival" && !is.null(opt$survival_relatedness)) {
-    if (!opt$survival_relatedness %in% c("auto", "unrelated", "frailty")) stop("--survival_relatedness must be auto, unrelated or frailty")
+    if (!opt$survival_relatedness %in% c("auto", "unrelated", "frailty", "spagrm")) stop("--survival_relatedness must be auto, unrelated, frailty or spagrm")
     no_kin <- "everyone, relatives kept: GxG has no kinship (frailty) model, so its Cox fits treat them as independent"
-    if (opt$survival_relatedness == "frailty") {
-        analysis_info$relatedness <- paste0("frailty (SURVIVAL_RELATEDNESS=frailty): ", no_kin)
+    if (opt$survival_relatedness %in% c("frailty", "spagrm")) {
+        # spagrm (2 Dec 2026): the GWAS kept everyone (SPAGRM corrects its P_TOTAL); GxG keeps them too, without a correction
+        analysis_info$relatedness <- paste0(opt$survival_relatedness, " (SURVIVAL_RELATEDNESS=", opt$survival_relatedness, "): ", no_kin,
+                                            if (opt$survival_relatedness == "spagrm") " (SPAGRM corrects the GWAS's P_TOTAL only)" else "")
     } else {
         if (is.null(opt$relatedness_decision)) stop("--survival_relatedness ", opt$survival_relatedness, " needs --relatedness_decision (step 1a's unrelated.counts.tsv)")
         ra <- opt$relatedness_analysis %||% opt$stratum %||% "POOLED"
@@ -444,6 +455,33 @@ if (opt$model == "survival" && !is.null(opt$survival_relatedness)) {
             analysis_info$relatedness <- sprintf("unrelated (%s): the unrelated set of %s, %s, as the survival GWAS", why, ra, basename(dec$kept_file))
         } else {
             analysis_info$relatedness <- sprintf("frailty (%s): %s", why, no_kin)
+        }
+    }
+    cat("Relatives:", analysis_info$relatedness, "\n")
+}
+# A binary trait (BINARY_RELATEDNESS, decided 2 Dec 2026: the survival rule): the binary GWAS's children, the same way
+# (the decision table's binary_primary): its unrelated set, or everyone where it is the GRM mixed model (said so)
+if (opt$model == "binary" && !is.null(opt$binary_relatedness)) {
+    if (!opt$binary_relatedness %in% c("auto", "unrelated", "grm")) stop("--binary_relatedness must be auto, unrelated or grm")
+    no_kin_b <- "everyone, relatives kept: GxG has no kinship model, so its logistic fits treat them as independent"
+    if (opt$binary_relatedness == "grm") {
+        analysis_info$relatedness <- paste0("grm (BINARY_RELATEDNESS=grm): ", no_kin_b)
+    } else {
+        if (is.null(opt$relatedness_decision)) stop("--binary_relatedness ", opt$binary_relatedness, " needs --relatedness_decision (step 1a's unrelated.counts.tsv)")
+        ra <- opt$relatedness_analysis %||% opt$stratum %||% "POOLED"
+        dec <- read_relatedness_decision(opt$relatedness_decision, ra)
+        if (is.na(dec$binary_primary) || dec$binary_primary == "none") stop(basename(opt$relatedness_decision), " carries no binary decision (rerun step 1a with BINARY_RELATEDNESS)")
+        mism <- decision_matches(dec, opt$sample_subset, opt$het_exclude)
+        if (!is.null(mism)) stop(basename(opt$relatedness_decision), " was chosen for another analysis than this GxG task's (", mism, ")")
+        why <- sub(": the primary model is .*$", "", dec$binary_reason)
+        if (dec$binary_primary == "unrelated") {
+            keep <- read_kept(dec$kept_file, allow_empty = dec$n_candidates == 0)
+            n0 <- nrow(pheno)
+            pheno <- pheno[get(id_col) %in% keep]
+            qc_account("gxg_unrelated_set", n0, nrow(pheno), paste0(gxg_where, ": the binary GWAS's unrelated set of ", ra, " (", basename(dec$kept_file), ")"))
+            analysis_info$relatedness <- sprintf("unrelated (%s): the unrelated set of %s, %s, as the binary GWAS", why, ra, basename(dec$kept_file))
+        } else {
+            analysis_info$relatedness <- sprintf("grm (%s): %s", why, no_kin_b)
         }
     }
     cat("Relatives:", analysis_info$relatedness, "\n")

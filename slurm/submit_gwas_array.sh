@@ -17,15 +17,22 @@
 #                              1 < 0.01%, 2 0.01-0.099%, 3 0.1-0.99%, 4 >= 1%, as a linear trend)
 #   efs       -> survival     (time-to-event; SURVIVAL_RELATEDNESS, below)
 #   os        -> survival
-# Relatives (decisions GW-11, 30 Nov 2026; RL-1 and the auto switch, 1 Dec 2026): a binary or quantitative trait
-# keeps the GRM in its GENESIS null. A survival trait reads, when it runs, step 1a's decision for its analysis
+# Relatives (decisions GW-11, 30 Nov 2026; RL-1 and the auto switch, 1 Dec 2026): a quantitative trait keeps the GRM in
+# its GENESIS linear null. A binary trait (BINARY_RELATEDNESS, decided 2 Dec 2026: the survival rule) reads step 1a's
+# binary decision for its analysis: auto (this study) = logistic regression (the GENESIS null without the GRM) on the
+# analysis's unrelated set when at most SURVIVAL_REMOVED_WARN_SHARE of its candidates left it, else the GENESIS logistic
+# mixed model with the GRM, everyone (P_JOINT then the uncorrected score test, said in its table); unrelated = the set;
+# grm = the GRM, everyone (ARM=binary_grm). A survival trait reads, when it runs, step 1a's decision for its analysis
 # (this stratum; <results>/relatedness/unrelated.counts.tsv, slurm/submit_unrelated_set.sh): with
 # SURVIVAL_RELATEDNESS=auto (this study) the task gets BOTH inputs, the analysis's unrelated set
 # (unrelated.<stratum>.kept.txt, re-checked against the PC-Relate kinship) and the GRM, and the adapter fits Cox
 # (coxph) on the set when at most SURVIVAL_REMOVED_WARN_SHARE of the analysis's candidates left it, else coxme on
 # the GRM, everyone; with unrelated, Cox on the set; its QC gate also requires step 1a's verdict (unrelated_set).
 # With SURVIVAL_RELATEDNESS=frailty (ARM=survival_frailty) it gets the GRM and a coxme frailty on every sample.
-# Either coxme route stops if coxme is not installed.
+# Either coxme route stops if coxme is not installed. With SURVIVAL_RELATEDNESS=spagrm (2 Dec 2026; ARM=survival_spagrm)
+# it gets the GRM (SPAGRM's sparse GRM) and the bundle's PLINK hard calls (GENO, default
+# $HANDOFF_DIR/genotypes/cohort.hardcall.maf01: the related pairs' pairwise IBD probabilities), Cox on every sample
+# without a frailty, and P_TOTAL by SPAGRM (it stops if the R package GRAB is not installed); no step 1a.
 # Heterozygosity outliers (QC-3, 1 Dec 2026): HET_OUTLIERS=exclude leaves the bundle's |z| > 4 outliers
 # (qc/heterozygosity_flags.tsv) out of every trait, the review group stays; keep (ARM=het_keep_all) keeps everyone.
 # The owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026): every sample of the list leaves every trait.
@@ -143,6 +150,12 @@ fi
 # set and the decision come from step 1a. Every other task: the GRM.
 SURV_REL=""
 if [[ "${MODEL}" == survival ]]; then SURV_REL="${SURVIVAL_RELATEDNESS:-$(rr_default SURVIVAL_RELATEDNESS)}"; fi
+# A binary trait (2 Dec 2026): the same step 1a inputs under its own setting; REL_OPT is the adapter's option for this trait
+BIN_REL=""; REL_OPT="--survival_relatedness"; REL_VAR=SURVIVAL_RELATEDNESS
+if [[ "${MODEL}" == binary ]]; then
+    BIN_REL="${BINARY_RELATEDNESS:-$(rr_default BINARY_RELATEDNESS)}"; REL_OPT="--binary_relatedness"; REL_VAR=BINARY_RELATEDNESS
+    [[ "${BIN_REL}" == grm ]] || SURV_REL="${BIN_REL}"      # auto / unrelated: the same inputs and gate as a survival trait
+fi
 if [[ "${SURV_REL}" == unrelated || "${SURV_REL}" == auto ]]; then
     REL_DIR="${GWAS_RESULTS}/relatedness"                            # step 1a (slurm/submit_unrelated_set.sh)
     REL_DECISION="${REL_DIR}/unrelated.counts.tsv"                    # each analysis's set, share and primary model
@@ -150,9 +163,13 @@ if [[ "${SURV_REL}" == unrelated || "${SURV_REL}" == auto ]]; then
     UNREL_KIN="${PCAIR_DIR}/cohort.pcrelate.kinship.rds"            # the kinship it was chosen on (scaleKin = 1)
     UNREL_THRESH="${SURVIVAL_KIN_THRESH:-$(rr_default SURVIVAL_KIN_THRESH)}"
 fi
+SPAGRM_PLINK=""
+if [[ "${SURV_REL}" == spagrm ]]; then
+    SPAGRM_PLINK="${GENO:-${HANDOFF_DIR}/genotypes/cohort.hardcall.maf01}"   # the related pairs' pairwise IBD (GRAB::getPairwiseIBD)
+fi
 if [[ "${SURV_REL}" == unrelated ]]; then
     echo "Phenotype: ${PHENO}"
-    echo "Relatives: SURVIVAL_RELATEDNESS=unrelated: no GRM; Cox on this analysis's unrelated set ${UNREL_KEEP} (kinship > ${UNREL_THRESH})"
+    echo "Relatives: ${REL_VAR}=unrelated: no GRM; $([[ "${MODEL}" == binary ]] && echo "logistic regression" || echo "Cox") on this analysis's unrelated set ${UNREL_KEEP} (kinship > ${UNREL_THRESH})"
 else
     if [[ -z "${KINSHIP:-}" ]]; then
         KINSHIP="${PCAIR_DIR}/cohort.pcrelate.grm.rds"
@@ -168,12 +185,25 @@ else
     fi
     echo "Phenotype: ${PHENO}"; echo "GRM: ${KINSHIP}"
     if [[ "${SURV_REL}" == frailty ]]; then echo "Relatives: SURVIVAL_RELATEDNESS=frailty: coxme frailty on the GRM, every sample"; fi
+    if [[ "${SURV_REL}" == spagrm ]]; then
+        echo "Relatives: SURVIVAL_RELATEDNESS=spagrm: Cox on every sample, no frailty; P_TOTAL by SPAGRM on the GRM's related pairs, their pairwise IBD from ${SPAGRM_PLINK}.bed; the Tractor terms not tested"
+        if [[ ! -s "${SPAGRM_PLINK}.bed" && "${DRY_RUN}" != 1 ]]; then
+            echo "ERROR: SURVIVAL_RELATEDNESS=spagrm reads the PLINK hard calls ${SPAGRM_PLINK}.bed/.bim/.fam (the relatives' pairwise IBD), which do not exist (GENO overrides the path)" >&2
+            exit 1
+        fi
+    fi
+    if [[ "${BIN_REL}" == grm ]]; then echo "Relatives: BINARY_RELATEDNESS=grm: the GENESIS logistic mixed model with the GRM, every sample (P_JOINT the uncorrected score test)"; fi
     if [[ "${SURV_REL}" == auto ]]; then
-        echo "Relatives: SURVIVAL_RELATEDNESS=auto: decided when the adapter runs, from step 1a's ${REL_DECISION} (analysis ${STRATUM}):" \
-             "Cox on ${UNREL_KEEP} when at most SURVIVAL_REMOVED_WARN_SHARE=${SURVIVAL_REMOVED_WARN_SHARE:-$(rr_default SURVIVAL_REMOVED_WARN_SHARE)} of its candidates left it, else coxme on the GRM above, everyone"
+        if [[ "${MODEL}" == binary ]]; then
+            echo "Relatives: BINARY_RELATEDNESS=auto: decided when the adapter runs, from step 1a's ${REL_DECISION} (analysis ${STRATUM}):" \
+                 "logistic regression on ${UNREL_KEEP} when at most SURVIVAL_REMOVED_WARN_SHARE=${SURVIVAL_REMOVED_WARN_SHARE:-$(rr_default SURVIVAL_REMOVED_WARN_SHARE)} of its candidates left it, else the GENESIS logistic mixed model with the GRM above, everyone"
+        else
+            echo "Relatives: SURVIVAL_RELATEDNESS=auto: decided when the adapter runs, from step 1a's ${REL_DECISION} (analysis ${STRATUM}):" \
+                 "Cox on ${UNREL_KEEP} when at most SURVIVAL_REMOVED_WARN_SHARE=${SURVIVAL_REMOVED_WARN_SHARE:-$(rr_default SURVIVAL_REMOVED_WARN_SHARE)} of its candidates left it, else coxme on the GRM above, everyone"
+        fi
         if [[ "${DRY_RUN}" != 1 && -s "${REL_DECISION}" ]]; then
-            awk -F'\t' -v a="${STRATUM}" '/^##/ {next} !h {h = 1; for (i = 1; i <= NF; i++) c[$i] = i; next}
-                $c["analysis"] == a {print "Relatives: step 1a decided for " a ": " $c["primary"] " (" $c["reason"] ")"}' "${REL_DECISION}"
+            awk -F'\t' -v a="${STRATUM}" -v b="$([[ "${MODEL}" == binary ]] && echo 1 || echo 0)" '/^##/ {next} !h {h = 1; for (i = 1; i <= NF; i++) c[$i] = i; next}
+                $c["analysis"] == a {print "Relatives: step 1a decided for " a ": " (b ? $c["binary_primary"] " (" $c["binary_reason"] ")" : $c["primary"] " (" $c["reason"] ")")}' "${REL_DECISION}"
         fi
     fi
 fi
@@ -271,12 +301,14 @@ ANC_INDEX_MAP="${ANC_INDEX_MAP:-${HANDOFF_DIR}/local_ancestry/flare_index_map.ts
 CMD+=(--ancestries "${STRATUM_ANCESTRIES}"
     --ref_ancestry "${REF_ANCESTRY}")
 if [[ "${SURV_REL}" == unrelated || "${SURV_REL}" == auto ]]; then
-    CMD+=(--survival_relatedness "${SURV_REL}" --relatedness_decision "${REL_DECISION}" --unrelated_keep "${UNREL_KEEP}"
+    CMD+=("${REL_OPT}" "${SURV_REL}" --relatedness_decision "${REL_DECISION}" --unrelated_keep "${UNREL_KEEP}"
           --unrelated_kinship "${UNREL_KIN}" --unrelated_kin_thresh "${UNREL_THRESH}")
     [[ "${SURV_REL}" == auto ]] && CMD+=(--kinship "${KINSHIP}")      # both inputs: the decision is read when the task runs
 else
     CMD+=(--kinship "${KINSHIP}")
     if [[ "${SURV_REL}" == frailty ]]; then CMD+=(--survival_relatedness frailty); fi
+    if [[ "${SURV_REL}" == spagrm ]]; then CMD+=(--survival_relatedness spagrm --spagrm_plink "${SPAGRM_PLINK}"); fi
+    if [[ "${BIN_REL}" == grm ]]; then CMD+=(--binary_relatedness grm); fi
 fi
 # Heterozygosity outliers (QC-3): every trait. exclude: the bundle's |z| > 4 outliers leave the analysis; keep: they
 # stay, and the tables count them
@@ -313,7 +345,8 @@ CMD+=(--covariates "${COVARIATES}"
     --verbose)
 
 # QC gate (CP-11): the structure step's verdicts must be there and must not have failed; a survival task with
-# SURVIVAL_RELATEDNESS auto or unrelated also needs step 1a's (unrelated_set: its kept lists hold no related pair)
+# SURVIVAL_RELATEDNESS auto or unrelated, or a binary task with BINARY_RELATEDNESS auto or unrelated, also needs step
+# 1a's (unrelated_set: its kept lists hold no related pair)
 GATE="${QC_REQUIRE_STRUCTURE}"
 if [[ "${SURV_REL}" == unrelated || "${SURV_REL}" == auto ]]; then GATE="${GATE},${QC_REQUIRE_UNRELATED}"; fi
 if [[ "${DRY_RUN}" == 1 ]]; then
@@ -328,6 +361,7 @@ qc_gate_or_exit "${GATE}" "GWAS ${TRAIT} / ${STRATUM} chr${CHR}"
 case "${SURV_REL}" in
     unrelated) REL_INPUTS=("${REL_DECISION}" "${UNREL_KEEP}" "${UNREL_KIN}") ;;
     auto)      REL_INPUTS=("${REL_DECISION}" "${UNREL_KEEP}" "${UNREL_KIN}" "${KINSHIP}") ;;
+    spagrm)    REL_INPUTS=("${KINSHIP}" "${SPAGRM_PLINK}.bim" "${SPAGRM_PLINK}.fam") ;;
     *)         REL_INPUTS=("${KINSHIP}") ;;
 esac
 INPUTS=("${PHENO}" "${REL_INPUTS[@]}" "${ANC_FILE}" "${STRATA_FILE}" "${TRACTOR_PREFIX}".*)

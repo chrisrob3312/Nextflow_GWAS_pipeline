@@ -7,9 +7,10 @@
 # Workflow:
 #   0. Structure: ingest the bundle's PCs and GRM (STRUCTURE_SOURCE=bundle, default), or
 #      compute them with PC-AiR / PC-Relate (=compute); skip with SKIP_PCAIR=true
-#   1a. Unrelated sets: the survival traits' unrelated set of each analysis (each stratum, and POOLED) from
-#      step 0's PC-Relate kinship, and the primary model it implies (SURVIVAL_RELATEDNESS=auto | unrelated;
-#      decisions GW-11, RL-1 and the auto switch); every survival GWAS waits on it
+#   1a. Unrelated sets: the survival and binary traits' unrelated set of each analysis (each stratum, and POOLED)
+#      from step 0's PC-Relate kinship, and the primary models it implies (SURVIVAL_RELATEDNESS=auto | unrelated;
+#      decisions GW-11, RL-1 and the auto switch; BINARY_RELATEDNESS=auto | unrelated, 2 Dec 2026); every survival /
+#      binary GWAS waits on it (none with frailty or spagrm / grm)
 #   1. GWAS: Run Tractor-GENESIS for each ancestry stratum (22 chr × 5 strata)
 #   2. Combine: Merge chromosomes, run meta-analysis for OTHER; with LEAD_SNP_PRIMARY (the
 #      study-cohort arm) also the lead-SNP comparison table (bin/lead_snp_comparison.sh)
@@ -89,12 +90,19 @@ export LOG_DIR
 #                                           strata (the main model) or as a factor covariate; the other form for the lead
 #                                           SNPs; a study group with < MIN_EVENTS_PER_STUDY events merged with a neighbouring
 #                                           study period (STUDY_PERIODS, a table of enrolment periods)
-#   SURVIVAL_RELATEDNESS=auto|unrelated|frailty  survival only (decisions GW-11, RL-1, auto: 1 Dec 2026): step 1a
+#   SURVIVAL_RELATEDNESS=auto|unrelated|frailty|spagrm  survival only (decisions GW-11, RL-1, auto: 1 Dec 2026): step 1a
 #                                           chooses an unrelated set within each analysis (SURVIVAL_KIN_THRESH 0.0884;
 #                                           ties: call rate, then SURVIVAL_TIE_SEED); auto (this study) = per analysis
 #                                           Cox on that set when at most SURVIVAL_REMOVED_WARN_SHARE leaves it, else
 #                                           coxme on the GRM, everyone; unrelated / frailty = one model everywhere
-#                                           (ARM=survival_unrelated, ARM=survival_frailty: the sensitivity analyses)
+#                                           (ARM=survival_unrelated, ARM=survival_frailty: the sensitivity analyses);
+#                                           spagrm (2 Dec 2026) = Cox on everyone, P_TOTAL by SPAGRM (GRAB), the
+#                                           Tractor terms NA, no step 1a (ARM=survival_spagrm)
+#   BINARY_RELATEDNESS=auto|unrelated|grm   binary only (2 Dec 2026, the survival rule): auto (this study) = per
+#                                           analysis logistic regression on step 1a's set when at most
+#                                           SURVIVAL_REMOVED_WARN_SHARE leaves it, else the GENESIS logistic mixed
+#                                           model with the GRM, everyone; unrelated / grm = one model everywhere
+#                                           (ARM=binary_unrelated, ARM=binary_grm); quantitative traits keep the GRM
 #   HET_OUTLIERS=exclude|keep               the bundle's heterozygosity outliers (|z| > 4) leave every analysis
 #                                           (exclude, QC-3), or stay (keep: ARM=het_keep_all)
 #   FACTOR_COVARIATES=cyto_risk:favorable   categorical covariates, column:reference level (or column:@largest)
@@ -194,11 +202,26 @@ done
 # Relatives in the survival traits (decisions GW-11, 30 Nov 2026; RL-1 and auto, 1 Dec 2026): SURVIVAL_RELATEDNESS=auto
 # (this study) or unrelated runs step 1a, an unrelated set within each analysis, and fits the survival traits on it
 # without the GRM (auto: where at most SURVIVAL_REMOVED_WARN_SHARE leaves it; else coxme on the GRM, everyone);
-# frailty fits coxme on the GRM, every sample, in every analysis. A launch whose value is not the settings file's
+# frailty fits coxme on the GRM, every sample, in every analysis; spagrm (2 Dec 2026) fits Cox on every sample and takes
+# P_TOTAL from SPAGRM (GRAB), the Tractor terms not tested. A launch whose value is not the settings file's
 # (the study's primary analysis) writes a sensitivity analysis, so it needs its own RUN_LABEL (ARM=survival_frailty
 # and ARM=survival_unrelated give one), or it would overwrite the primary results.
-SURV_TRAITS_RUN=()
-for trait in "${TRAITS[@]}"; do if trait_is_survival "$trait"; then SURV_TRAITS_RUN+=("$trait"); fi; done
+SURV_TRAITS_RUN=(); BIN_TRAITS_RUN=()
+for trait in "${TRAITS[@]}"; do
+    if trait_is_survival "$trait"; then SURV_TRAITS_RUN+=("$trait"); elif ! trait_is_quantitative "$trait"; then BIN_TRAITS_RUN+=("$trait"); fi
+done
+# The binary traits (BINARY_RELATEDNESS, decided 2 Dec 2026: the survival rule): another value than the settings file's
+# is a sensitivity analysis, so it needs a RUN_LABEL as well (ARM=binary_grm and ARM=binary_unrelated give one)
+if [[ ${#BIN_TRAITS_RUN[@]} -gt 0 && -z "${RUN_LABEL:-}" ]]; then
+    _bin_primary="$(gs_value BINARY_RELATEDNESS || (unset ARM; rr_default BINARY_RELATEDNESS))"
+    [[ "${BINARY_RELATEDNESS}" == "${_bin_primary}" ]] \
+        || { echo "REFUSED: BINARY_RELATEDNESS=${BINARY_RELATEDNESS}, but this study's primary analysis is ${_bin_primary} (${GS_FILE:-the built-in default}): run it as an arm (ARM=binary_grm writes results/binary_grm/) or with a RUN_LABEL, so the primary results are not overwritten" >&2; exit 2; }
+fi
+# Step 1a's two decisions (the modes passed to slurm/submit_unrelated_set.sh): a trait type's mode when it runs in this
+# launch and its rule reads the unrelated sets (auto or unrelated), else none
+UNREL_SURV_MODE=none; UNREL_BIN_MODE=none
+[[ ${#SURV_TRAITS_RUN[@]} -gt 0 && ( "${SURVIVAL_RELATEDNESS}" == auto || "${SURVIVAL_RELATEDNESS}" == unrelated ) ]] && UNREL_SURV_MODE="${SURVIVAL_RELATEDNESS}"
+[[ ${#BIN_TRAITS_RUN[@]} -gt 0 && ( "${BINARY_RELATEDNESS}" == auto || "${BINARY_RELATEDNESS}" == unrelated ) ]] && UNREL_BIN_MODE="${BINARY_RELATEDNESS}"
 if [[ ${#SURV_TRAITS_RUN[@]} -gt 0 && -z "${RUN_LABEL:-}" ]]; then
     _rel_primary="$(gs_value SURVIVAL_RELATEDNESS || (unset ARM; rr_default SURVIVAL_RELATEDNESS))"
     [[ "${SURVIVAL_RELATEDNESS}" == "${_rel_primary}" ]] \
@@ -425,13 +448,26 @@ fi
 # Step 1a reads step 0's kinship (results/pcair/cohort.pcrelate.kinship.rds): with SKIP_PCAIR=true it must be
 # there already, and with SURVIVAL_RELATEDNESS=auto the GRM too (an analysis whose share is above the warn share
 # fits the frailty model on it); a dry run warns, a launch refuses
-if [[ ${#SURV_TRAITS_RUN[@]} -gt 0 && "${SURVIVAL_RELATEDNESS}" != frailty && "${SKIP_PCAIR}" == true ]]; then
+if [[ ( "${UNREL_SURV_MODE}" != none || "${UNREL_BIN_MODE}" != none ) && "${SKIP_PCAIR}" == true ]]; then
     _s1a=("${REPO}/results/pcair/cohort.pcrelate.kinship.rds" "${REPO}/results/pcair/cohort.removed_duplicates.tsv")
-    [[ "${SURVIVAL_RELATEDNESS}" == auto ]] && _s1a+=("${KINSHIP:-${REPO}/results/pcair/cohort.pcrelate.grm.rds}")
+    [[ "${UNREL_SURV_MODE}" == auto || "${UNREL_BIN_MODE}" == auto ]] && _s1a+=("${KINSHIP:-${REPO}/results/pcair/cohort.pcrelate.grm.rds}")
     for f in "${_s1a[@]}"; do
         if [[ ! -e "$f" ]]; then
             if [[ $DRY_RUN == 1 ]]; then echo "WARNING: missing ${f} (SKIP_PCAIR=true: step 1a, the unrelated set, reads it; a launch would refuse)"
             else echo "REFUSED: missing ${f} (SKIP_PCAIR=true: step 1a, the unrelated set of the survival traits, reads it; run step 0 first)" >&2; exit 2; fi
+        fi
+    done
+fi
+# SURVIVAL_RELATEDNESS=spagrm (2 Dec 2026): every survival GWAS task reads the bundle's PLINK hard calls (GENO, default
+# genotypes/cohort.hardcall.maf01) for the related pairs' pairwise IBD probabilities; they must be there (a dry run
+# warns, a launch refuses), as the GRM (step 0 links it; with SKIP_PCAIR=true it must be there already)
+if [[ ${#SURV_TRAITS_RUN[@]} -gt 0 && "${SURVIVAL_RELATEDNESS}" == spagrm ]]; then
+    _sg=("${GENO:-${HANDOFF_DIR}/genotypes/cohort.hardcall.maf01}".{bed,bim,fam})
+    [[ "${SKIP_PCAIR}" == true ]] && _sg+=("${KINSHIP:-${REPO}/results/pcair/cohort.pcrelate.grm.rds}")
+    for f in "${_sg[@]}"; do
+        if [[ ! -s "$f" ]]; then
+            if [[ $DRY_RUN == 1 ]]; then echo "WARNING: missing ${f} (SURVIVAL_RELATEDNESS=spagrm reads it in every survival GWAS task; a launch would refuse)"
+            else echo "REFUSED: missing ${f} (SURVIVAL_RELATEDNESS=spagrm reads it in every survival GWAS task: SPAGRM's GRM and the relatives' pairwise IBD)" >&2; exit 2; fi
         fi
     done
 fi
@@ -670,6 +706,7 @@ if [[ ${#SURV_TRAITS_RUN[@]} -gt 0 ]]; then
     case "${SURVIVAL_RELATEDNESS}" in
         auto)      SURVIVAL_ANALYSIS="${_set}; per analysis the primary model is Cox (coxph) on that set, no GRM (${_spa}; ${_joint}), when at most SURVIVAL_REMOVED_WARN_SHARE=${SURVIVAL_REMOVED_WARN_SHARE} of its candidates leave it, else ${_frailty}; each analysis's decision and share in relatedness.tsv" ;;
         unrelated) SURVIVAL_ANALYSIS="${_set}; Cox (coxph) on that set in every analysis, no GRM; ${_spa}; ${_joint}; a warning where more than ${SURVIVAL_REMOVED_WARN_SHARE} of an analysis's candidates go" ;;
+        spagrm)    SURVIVAL_ANALYSIS="Cox (coxph) on everyone, relatives kept, no frailty, in every analysis; P_TOTAL by SPAGRM (PMID 39915470, R package GRAB; SPA_CUTOFF=${SPA_CUTOFF}): the relatives' genotypes dependent through the GRM's pairs above 0.05 and their pairwise IBD probabilities (GRAB::getPairwiseIBD on ${GENO:-${HANDOFF_DIR}/genotypes/cohort.hardcall.maf01}); the Tractor terms (P_<anc>, P_JOINT, P_HET) not tested (NA: SPAGRM tests one genotype per variant); no unrelated set" ;;
         *)         SURVIVAL_ANALYSIS="${_frailty}, in every analysis; no unrelated set" ;;
     esac
     RR_EXTRA_PARAMS+="$(printf '\nSURVIVAL_ANALYSIS\t%s\tderived' "${SURVIVAL_ANALYSIS}")"
@@ -683,6 +720,21 @@ if [[ ${#SURV_TRAITS_RUN[@]} -gt 0 ]]; then
     _sp_desc="${STUDY_PERIODS}"; [[ -n "${_sp_desc}" ]] || _sp_desc="not set: an analysis that needs a merge stops, naming what is missing"
     [[ "${COX_STUDY_TERM}" == none ]] || SURVIVAL_STUDY_TERM+="; in each analysis a study group with fewer than ${MIN_EVENTS_PER_STUDY} events is merged with the study period closest to its own (STUDY_MERGE_OVERLAP=${STUDY_MERGE_OVERLAP:-$(rr_default STUDY_MERGE_OVERLAP)}; STUDY_PERIODS=${_sp_desc})"
     RR_EXTRA_PARAMS+="$(printf '\nSURVIVAL_STUDY_TERM\t%s\tderived' "${SURVIVAL_STUDY_TERM}")"
+fi
+# What the binary traits fit, in words (BINARY_RELATEDNESS, decided 2 Dec 2026: the survival rule), for the run record
+# and the launch log
+BINARY_ANALYSIS=""
+if [[ ${#BIN_TRAITS_RUN[@]} -gt 0 ]]; then
+    _bspa="1-df tests: $([[ "${SPA_METHOD}" == none ]] && echo "normal approximation" || echo "fastSPA saddlepoint")"
+    _bjoint="$([[ "${ASSOC_MODEL}" == standard ]] && echo "no joint test (ASSOC_MODEL=standard)" || { [[ "${JOINT_REFIT}" == true ]] && echo "joint test refitted below ${JOINT_REFIT_P} (glm, or Firth)" || echo "joint test: score (JOINT_REFIT=false)"; })"
+    _bset="step 1a's unrelated set of each analysis (each stratum, and POOLED; the survival traits' rule: kinship > ${SURVIVAL_KIN_THRESH}, ties: the lower call rate, then the seeded random pick, SURVIVAL_TIE_SEED=${SURVIVAL_TIE_SEED})"
+    _bgrm="the GENESIS logistic mixed model with the GRM, everyone (relatives kept; ${_bspa} with the GRM's variance; P_JOINT the score test, uncorrected: no likelihood-ratio refit with a GRM)"
+    case "${BINARY_RELATEDNESS}" in
+        auto)      BINARY_ANALYSIS="${_bset}; per analysis the primary model is logistic regression (the GENESIS null without the GRM) on that set (${_bspa}; ${_bjoint}), when at most SURVIVAL_REMOVED_WARN_SHARE=${SURVIVAL_REMOVED_WARN_SHARE} of its candidates leave it, else ${_bgrm}; each analysis's decision and share in relatedness.tsv (binary_primary)" ;;
+        unrelated) BINARY_ANALYSIS="${_bset}; logistic regression on that set in every analysis, no GRM; ${_bspa}; ${_bjoint}; a warning where more than ${SURVIVAL_REMOVED_WARN_SHARE} of an analysis's candidates go" ;;
+        *)         BINARY_ANALYSIS="${_bgrm}, in every analysis; no unrelated set" ;;
+    esac
+    RR_EXTRA_PARAMS+="$(printf '\nBINARY_ANALYSIS\t%s\tderived' "${BINARY_ANALYSIS}")"
 fi
 
 DEFERRED=()
@@ -753,6 +805,7 @@ echo "QC flags:  ${QC_FLAGS_DESC}"
 echo "Sex check: ${SEX_REVIEW_DESC}"
 [[ -z "${SEX_WARN}" ]] || echo "WARNING: ${SEX_WARN}"
 echo "Excluded:  EXCLUDE_SAMPLES: ${EXCL_DESC}"
+[[ -z "${BINARY_ANALYSIS}" ]] || echo "Binary:    BINARY_RELATEDNESS=${BINARY_RELATEDNESS}: ${BINARY_ANALYSIS}"
 [[ -z "${SURVIVAL_ANALYSIS}" ]] || echo "Survival:  SURVIVAL_RELATEDNESS=${SURVIVAL_RELATEDNESS}: ${SURVIVAL_ANALYSIS}"
 [[ -z "${SURVIVAL_ANALYSIS}" ]] || echo "Study term: COX_STUDY_TERM=${COX_STUDY_TERM}: ${SURVIVAL_STUDY_TERM}"
 if [[ ${STUDY_TERM_ON} == 1 && "${SAMPLE_SUBSET%%=*}" == "${STUDY_GROUP_COL}" && "${SAMPLE_SUBSET#*=}" != *,* ]]; then
@@ -863,7 +916,7 @@ if [[ "${RUN_TRACTOR_PREP}" == true ]]; then
 fi
 
 # ============================================================================
-# STEP 1a: the unrelated set of each analysis, for the survival traits      SURVIVAL_RELATEDNESS=auto | unrelated
+# STEP 1a: the unrelated set of each analysis, survival and binary traits   SURVIVAL_RELATEDNESS / BINARY_RELATEDNESS=auto | unrelated
 # ============================================================================
 # Decisions GW-11 (30 Nov 2026), RL-1 and the auto switch (1 Dec 2026). Once per launch, after step 0 and before
 # any survival fit, slurm/submit_unrelated_set.sh (bin/unrelated_set.R) chooses an unrelated set within each
@@ -871,19 +924,33 @@ fi
 # HET_OUTLIERS leaves out): of each pair whose PC-Relate kinship is above SURVIVAL_KIN_THRESH one goes (ties: the
 # lower call rate, then the seeded random pick), no outcome read; and, per analysis, the primary model (auto:
 # Cox on the set when at most SURVIVAL_REMOVED_WARN_SHARE leaves it, else coxme on the GRM, everyone). Every
-# survival GWAS array waits on it and reads its analysis's decision when it runs. Binary and quantitative traits
-# do not wait (they keep the GRM). With SURVIVAL_RELATEDNESS=frailty there is no set.
+# survival GWAS array waits on it and reads its analysis's decision when it runs. Quantitative traits do not wait
+# (they keep the GRM). With SURVIVAL_RELATEDNESS=frailty or spagrm there is no set for the survival traits. The binary
+# traits (BINARY_RELATEDNESS=auto | unrelated, decided 2 Dec 2026) read the same sets and their own decision column;
+# with grm they keep everyone and do not wait. The two modes passed say which decisions the table carries.
 J_UNREL=""
-if [[ ${#SURV_TRAITS_RUN[@]} -gt 0 && "${SURVIVAL_RELATEDNESS}" != frailty ]]; then
+if [[ "${UNREL_SURV_MODE}" != none || "${UNREL_BIN_MODE}" != none ]]; then
     echo ""
-    echo "STEP 1a: Submitting the unrelated set of each analysis for the survival traits (SURVIVAL_RELATEDNESS=${SURVIVAL_RELATEDNESS}, kinship > ${SURVIVAL_KIN_THRESH}, seed ${SURVIVAL_TIE_SEED})..."
-    submit "unrelated sets (survival traits)" ${DEPEND_PCAIR:+"$DEPEND_PCAIR"} \
+    _for=""; [[ "${UNREL_SURV_MODE}" != none ]] && _for="the survival traits (SURVIVAL_RELATEDNESS=${SURVIVAL_RELATEDNESS})"
+    [[ "${UNREL_BIN_MODE}" != none ]] && _for="${_for:+${_for} and }the binary traits (BINARY_RELATEDNESS=${BINARY_RELATEDNESS})"
+    echo "STEP 1a: Submitting the unrelated set of each analysis for ${_for}, kinship > ${SURVIVAL_KIN_THRESH}, seed ${SURVIVAL_TIE_SEED}..."
+    submit "unrelated sets (survival / binary traits)" ${DEPEND_PCAIR:+"$DEPEND_PCAIR"} \
         --output="${LOG_DIR}/unrelated_set_%j.out" --error="${LOG_DIR}/unrelated_set_%j.err" \
-        "${SCRIPT_DIR}/submit_unrelated_set.sh"
+        "${SCRIPT_DIR}/submit_unrelated_set.sh" "${UNREL_SURV_MODE}" "${UNREL_BIN_MODE}"
     J_UNREL="$JOB"
+fi
+_no1a="STEP 1a: no unrelated set"; [[ -n "${J_UNREL}" ]] && _no1a="STEP 1a: the survival traits read no unrelated set"
+if [[ "${UNREL_SURV_MODE}" != none ]]; then
+    :
+elif [[ ${#SURV_TRAITS_RUN[@]} -gt 0 && "${SURVIVAL_RELATEDNESS}" == spagrm ]]; then
+    echo ""
+    echo "${_no1a} (SURVIVAL_RELATEDNESS=spagrm: the survival traits keep every sample, Cox without a frailty, P_TOTAL by SPAGRM)"
 elif [[ ${#SURV_TRAITS_RUN[@]} -gt 0 ]]; then
     echo ""
-    echo "STEP 1a: no unrelated set (SURVIVAL_RELATEDNESS=frailty: the survival traits keep every sample, coxme on the GRM)"
+    echo "${_no1a} (SURVIVAL_RELATEDNESS=frailty: the survival traits keep every sample, coxme on the GRM)"
+fi
+if [[ ${#BIN_TRAITS_RUN[@]} -gt 0 && "${UNREL_BIN_MODE}" == none ]]; then
+    echo "STEP 1a: the binary traits read no unrelated set (BINARY_RELATEDNESS=grm: every sample, the GENESIS logistic mixed model with the GRM)"
 fi
 
 # ============================================================================
@@ -900,8 +967,8 @@ declare -A GWAS_JOBS
 
 for trait in "${TRAITS[@]}"; do
     model=$(trait_model "$trait")
-    dep="${DEPEND_GWAS_IN}"       # a survival trait with SURVIVAL_RELATEDNESS=unrelated also waits on step 1a
-    if [[ "${model}" == survival && -n "${J_UNREL}" ]]; then
+    dep="${DEPEND_GWAS_IN}"       # a survival / binary trait whose rule reads step 1a's sets also waits on it
+    if [[ -n "${J_UNREL}" && ( ( "${model}" == survival && "${UNREL_SURV_MODE}" != none ) || ( "${model}" == binary && "${UNREL_BIN_MODE}" != none ) ) ]]; then
         if [[ -n "${dep}" ]]; then dep="${dep}:${J_UNREL}"; else dep="--dependency=afterok:${J_UNREL}"; fi
     fi
     for stratum in "${STRATA[@]}"; do
@@ -1024,6 +1091,10 @@ for stratum in ${ANALYSED[@]+"${ANALYSED[@]}"}; do
     for pc in P_JOINT P_TOTAL; do
         if ! grep -qxF "${pc}" <<< "${cols}"; then
             echo "QQ ${GWAS_TRAIT} / ${stratum}: no ${pc} column in ${SS} (a table from before CP-19): not plotted"; continue
+        fi
+        # SURVIVAL_RELATEDNESS=spagrm (2 Dec 2026): the table's '## P_JOINT=not tested' line, its Tractor terms NA
+        if [[ "${pc}" == P_JOINT ]] && grep -q '^## *P_JOINT=not tested' <<< "$(meta "${SS}")"; then
+            echo "QQ ${GWAS_TRAIT} / ${stratum}: P_JOINT was not tested (SURVIVAL_RELATEDNESS=spagrm: the Tractor terms are NA): not plotted"; continue
         fi
         pre="${QQ_DIR}/${stratum}.${pc}"
         Rscript "${SCRIPT_DIR}/bin/create_qq_plot.R" --sumstats "${SS}" --p-col "${pc}" --output-prefix "${pre}" --title "${GWAS_TRAIT} / ${stratum}"

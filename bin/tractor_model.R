@@ -20,6 +20,8 @@
 #   acat                             Cauchy combination (P_JOINT_ACAT, a cross-check)
 #   test_opts / testable_flag / carrier_events   the per-run settings, the validity-floor flags
 #   se_from_p                        the SE that agrees with a test's reported p (SE_P_*, for the meta-analyses; 1 Dec 2026)
+#   (2 Dec 2026) test_opts(total_only = TRUE): the total-dose test only, the Tractor terms not tested (NA), for
+#   SURVIVAL_RELATEDNESS=spagrm, whose P_TOTAL bin/spagrm.R replaces with SPAGRM's
 # ============================================================================
 `%||%` <- function(a, b) if (is.null(a)) b else a
 
@@ -148,10 +150,13 @@ empty_result <- function(ancestries, n_dose, mac, mac_stratum, status, total = N
 #   floor_mac, floor_events   TESTABLE_* = MAC >= floor_mac and expected events among the minor-allele
 #                             carriers (carriers x events / N) >= floor_events
 #   assoc_model  "tractor" (LA + per-ancestry doses) or "standard" (the total dose only)
+#   total_only   TRUE: the total-dose test only, whatever assoc_model: the Tractor terms (BETA / SE / Z / P_<anc>,
+#                P_JOINT, P_HET) are not tested and stay NA in the tractor layout (SURVIVAL_RELATEDNESS=spagrm, 2 Dec 2026:
+#                SPAGRM tests one genotype per variant and has no published form for them)
 test_opts <- function(spa = NULL, refit = NULL, refit_p = 1e-4, firth_events = 10, events = NULL,
-                      floor_mac = 20, floor_events = 1, assoc_model = "tractor")
+                      floor_mac = 20, floor_events = 1, assoc_model = "tractor", total_only = FALSE)
     list(spa = spa, refit = refit, refit_p = refit_p, firth_events = firth_events, events = events,
-         floor_mac = floor_mac, floor_events = floor_events, assoc_model = assoc_model)
+         floor_mac = floor_mac, floor_events = floor_events, assoc_model = assoc_model, total_only = total_only)
 
 # testable_flag(mac, ev, opts): the validity-floor flag of one test (1 / 0; NA when the test did not run):
 # MAC >= floor_mac and (survival / binary) expected events among the minor-allele carriers, carriers x
@@ -650,7 +655,9 @@ test_variant_tractor <- function(
         total$ev <- carrier_events(G, rep(2, n), opts$events)
         total$testable <- testable_flag(mac_stratum, total$ev, opts)
     }
-    if (identical(opts$assoc_model, "standard"))      # the standard GWAS: the total dose only, no local-ancestry term
+    # the standard GWAS: the total dose only, no local-ancestry term; total_only (SURVIVAL_RELATEDNESS=spagrm): the same
+    # test, the Tractor terms left NA in the tractor layout
+    if (identical(opts$assoc_model, "standard") || isTRUE(opts$total_only))
         return(empty_result(ancestries, n_dose, mac, mac_stratum, if (is.na(total$p)) "error" else "ok", total, eaf, n - n_missing))
     testable <- ancestries[mac >= mac_min & apply(D[, paste0("Dose_", ancestries), drop = FALSE], 2, var) > 1e-10]
     if (length(testable) == 0) return(empty_result(ancestries, n_dose, mac, mac_stratum, "mac", total, eaf, n - n_missing))
@@ -824,12 +831,13 @@ slice_chunk <- function(td, idx) list(
     dosage   = lapply(td$dosage,   function(x) x[idx, , drop = FALSE]))
 
 # test_chunk(ch, ...): every variant of a chunk -> list(dt = its rows, status = per-variant status,
-# counts = SPA / refit counts for the run record)
+# counts = SPA / refit counts for the run record; spagrm_na: filled by the adapter, SURVIVAL_RELATEDNESS=spagrm)
+CHUNK_COUNTS0 <- c(spa = 0, spa_failed = 0, refit = 0, firth = 0, spagrm_na = 0)
 test_chunk <- function(ch, null_ops, ancestries, ref_anc, mac_min, stratum = NULL, opts = NULL) {
     non_ref <- setdiff(ancestries, ref_anc)
     nv <- nrow(ch$variant_info)
     rows <- vector("list", nv); status <- character(nv)
-    cnt <- c(spa = 0, spa_failed = 0, refit = 0, firth = 0)
+    cnt <- CHUNK_COUNTS0
     am <- opts$assoc_model %||% "tractor"
     for (v in seq_len(nv)) {
         dose_vec <- lapply(setNames(ancestries, ancestries), function(a) ch$dosage[[a]][v, ])

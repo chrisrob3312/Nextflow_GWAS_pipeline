@@ -82,10 +82,10 @@ finite under monotone likelihood; penalized likelihood-ratio tests preferred ove
 |---|---|---|
 | SPACox (PMID 32589924) | skewed score, unrelated, one population | **Weak.** Assumes i.i.d. residuals; fails when hazard varies by ancestry (PMID 41102819) — exactly our case (Native American ancestry and relapse, PMID 21297632). Kept as `SPA_METHOD=empirical`. |
 | SPAmix / SPAmix_local (PMID 41102819) | skewed score in admixed samples; local-ancestry-specific tests; any trait via residuals | **Best fit; adopted** (`SPA_METHOD=retrospective`, default), made conditional on the allele counts (section 5). Our Tractor files give h and q per background directly. |
-| SPAGRM (PMID 39915470) | the retrospective approach with related samples (joint genotype distribution from the GRM) | Needed only if relatives stay in: an analysis is fitted on its unrelated people unless more than 5 % of its candidates are related, when `SURVIVAL_RELATEDNESS=auto` fits the frailty model instead (section 8 item 6). Not implemented: the published route if many relatives must stay. |
+| SPAGRM (PMID 39915470) | the retrospective approach with related samples (joint genotype distribution from the GRM) | Needed only if relatives stay in: an analysis is fitted on its unrelated people unless more than 5 % of its candidates are related, when `SURVIVAL_RELATEDNESS=auto` fits the frailty model instead (section 8 item 6). **An option since 2 Dec 2026** (`SURVIVAL_RELATEDNESS=spagrm`, `ARM=survival_spagrm`; section 10): `P_TOTAL` only. |
 | GATE (PMID 36114182) | frailty (GRM) Cox + SPA + variance ratio | The coxme path is the primary model only where more than 5 % of an analysis is related (`SURVIVAL_RELATEDNESS=auto`), else the sensitivity arm; its variance ratio needs the frailty model's attenuation term (supplement), not implemented. |
 | WtCoxG (PMID 40940456) | weighted Cox for case ascertainment, external MAFs, SPA | Not our problem: trial cohorts, no case ascertainment. |
-| GRAB (R package; listed by PMID 41102819) | implements SPACox, SPAmix, SPAGRM, WtCoxG | Owner's decision: no package call; its methods were read for correctness only. |
+| GRAB (R package; listed by PMID 41102819) | implements SPACox, SPAmix, SPAGRM, WtCoxG | Owner's decision (30 Nov): no package call; its methods were read for correctness only. **2 Dec 2026: SPAGRM is run through GRAB 0.2.5** (conda-forge `r-grab`, GPL >= 2; section 10), its exported functions only; SPACox and SPAmix stay our own code (section 5). To confirm (section 10, "For the owner"). |
 | Firth / penalized LRT (PMIDs 11252585, 12210625, 23788246) | separation, few events, rare variants | **Adopted for the joint-test refit**; too slow genome-wide (SPACox reports Firth > 6,000× slower), so only below the score screen. |
 | Efficient resampling (PMID 26363037; with SPA, PMID 31866045) | exact-ish p by permuting only carriers; mid-p | A check for top hits; the retrospective SPA approximates exactly this (genotypes random given residuals). Not implemented. |
 | Logistic LRT in related samples (PMID 33542345) | rare binary variants, families | LRT best calibrated; consistent with refitting the joint test. |
@@ -431,10 +431,12 @@ retrospective test lose the same amount.
    GRM (`## relatedness=unrelated ...`; `P_JOINT_METHOD` shows the refit); above it, the **Cox frailty model** (coxme)
    on everyone with the GRM. That route has **no joint-test refit**, and **its saddlepoint ignores the relatedness**: the
    frailty-model residuals are used, the CGF treats the people as independent, and GATE's variance ratio (it needs the
-   attenuation term of its supplement) is not applied; SPAGRM (PMID 39915470) remains the published route if many
-   relatives must stay in a primary analysis. Every table, the log and the run record say which model ran and why (the
+   attenuation term of its supplement) is not applied; SPAGRM (PMID 39915470), the published route if many relatives
+   must stay, is an option since 2 Dec 2026 (`SURVIVAL_RELATEDNESS=spagrm`; section 10, with null simulations in
+   families that also cover this frailty route). Every table, the log and the run record say which model ran and why (the
    share). The model auto did not choose is the sensitivity analysis (`ARM=survival_frailty`, `ARM=survival_unrelated`);
    `SURVIVAL_RELATEDNESS=unrelated` / `frailty` choose one model for every analysis (`docs/WORKFLOW.md`, section 3).
+   The binary traits follow the same rule, with the same sets, since 2 Dec 2026 (`BINARY_RELATEDNESS`, section 11).
 7. **Not corrected:** `P_HET` (χ², normal theory); quantitative traits (normal approximation, by design).
    Efficient resampling (PMID 26363037) of the final top hits would be an independent check.
 
@@ -493,3 +495,267 @@ about the cells of `COX_STRATA` × study (empty in this study). (2) The last tie
 order, is ours: the decision's ties end at "the group with fewer events". (3) The covariate form's reference is the
 largest group (as `study_group:@largest`, 18 Nov 2026). (4) Whether the side-by-side table needs a "holds" rule like the
 study-cohort table's.
+
+## 10. SPAGRM: relatives kept in the survival analysis (2 Dec 2026)
+
+**What it is, in plain words.** Every survival test here asks how surprising a SNP's association with the Cox model's
+residuals is (the residuals say who had more or fewer events than expected). The pipeline's default answer
+(sections 3-5) treats the genotypes as random and the people as unrelated. Two sibs, or a parent and child, carry
+copies of the same DNA, so their genotypes are not independent; if their outcomes are alike too (a shared
+predisposition, a shared environment), a test that treats them as strangers is anti-conservative. SPAGRM (Xu et al.,
+*Nature Communications* 2025, "SPAGRM: effectively controlling for sample relatedness in large-scale genome-wide
+association studies of longitudinal traits", PMID 39915470) keeps the relatives and draws their genotypes **together**:
+from the GRM it knows who is related and how closely, and from the pairs' identity-by-descent probabilities how often
+they share one or two copies of a stretch of DNA. Its saddlepoint is then taken on that joint distribution.
+
+### 10.1 What the pipeline runs
+
+`SURVIVAL_RELATEDNESS=spagrm`, `ARM=survival_spagrm`; `bin/spagrm.R`, the adapter:
+
+| piece | what | where it comes from |
+|---|---|---|
+| null model | coxph on **every** analysed sample, the analysis's covariates and study term (strata or indicators, section 9), no frailty; its martingale residuals R | the adapter (`fit_cox_null`), as every other survival null |
+| sparse GRM Φ | each analysed sample's GRM diagonal (1 + F) and every pair with GRM value (2 × kinship) above 0.05 (`--spagrm_grm_cutoff`, GRAB's `getSparseGRM` default: kinship 0.025, about 4th degree); pairs at or below it, negative estimates among them, are treated as unrelated | the bundle's GRM (`cohort.pcrelate.grm.rds`, PC-Relate) |
+| pairwise IBD (pa, pb, pc) = P(IBD 2, 1, 0) of each related pair | GRAB's `getPairwiseIBD`: P(IBD 0) by moments from the pair's opposite-homozygote rate (its estimator), the other two from it and the pair's GRM value; up to 50,000 evenly spaced autosomal markers with MAF > 0.01 among the analysed samples | the bundle's hard calls (`genotypes/cohort.hardcall.maf01`), through a thinned `.bed` the adapter writes for the related samples; or a table (`--spagrm_ibd`) |
+| the null object | GRAB's `SPAGRM.NullModel`: families = connected components of Φ's related pairs (split at the weakest links above 5 members); residual outliers by Tukey's fences (1.5 IQR); `ControlOutlier = FALSE` (no 5 % cap: with 10-30 % events nearly every event is beyond the upper fence, and a cap would send most of them back to the normal approximation); other settings GRAB's defaults | GRAB 0.2.5 |
+| each variant's test | GRAB's `GRAB.Marker` on the **total dose** (the sum of the ancestry doses: hard calls, 0 / 1 / 2), written per chunk to a temporary PLINK `.bed`; `P_TOTAL` = its p; `SPA_CUTOFF` its cutoff (2); `SPA_METHOD=none`: its normal approximation throughout | GRAB 0.2.5 |
+
+The statistic is S = Σᵢ Gᵢ Rᵢ, centred at 2p̂ Σᵢ Rᵢ, with variance 2p̂(1 − p̂) R′ΦR: the relatives enter through the
+off-diagonal of Φ (`tests/test_tractor_model.R` recomputes GRAB's z from this formula to 1e-14). For the saddlepoint
+the cumulant generating function is the sum of independent parts: unrelated samples whose residual is an outlier
+(Binomial(2, p̂) each); pairs with an outlier, whose two genotypes are drawn jointly (each of the pair's two allele
+"slots" shared with probability ρ₁, ρ₂, ρ₁ρ₂ = pa, (ρ₁ + ρ₂)/2 = pa + pb/2); families of three or more with an outlier,
+whose joint genotype distribution is approximated by a Chow-Liu tree of the pairwise distributions (built per MAF grid
+point); and everything else, normal with the remaining mean and variance. All of that is GRAB's code, called, not
+copied; the plumbing (sparse GRM, thinned `.bed`, per-chunk `.bed`, alignment by sample ID) is ours, and
+`tests/test_tractor_model.R` checks it: through our `.bed` writer `spagrm_test` gives `GRAB.Marker`'s p and z on GRAB's
+own example (1000 samples, 50 families, 1100 markers) exactly, and `getPairwiseIBD` on gene-dropped families recovers
+the sibs' (0.25, 0.5, 0.25) and the parent-child pairs' (0, 1, 0). GRAB installs in the pipeline's env (conda-forge
+`r-grab=0.2.5`, an `r-base` 4.5 build of 3 Jul 2026, GPL (>= 2); `envs/gwas-r.yml`, after two pins the env needed
+anyway: 10.4).
+
+`BETA_TOTAL` / `SE_TOTAL` stay the Cox model's one-step estimate and its information-based SE, which treat the relatives
+as independent (the SE is too small for them); `P_TOTAL_NORMAL` is that SE's normal p, a diagnostic of what ignoring the
+relatives gives. `SE_P_TOTAL`, the SE that agrees with SPAGRM's p (decision SP-4), is what the meta-analyses weight by,
+so a stratum's weight follows the corrected p. The validity floor (`TESTABLE_*`) is unchanged; it was derived for the
+unrelated-sample saddlepoint (section 7.4), not re-derived for SPAGRM.
+
+### 10.2 What it does not cover, and when to choose it
+
+* **The Tractor terms.** SPAGRM tests one genotype per variant. The ancestry-specific doses (`P_<anc>`), the joint test
+  and `P_HET` have no published SPAGRM form (none in the SPAGRM paper, GRAB, or the SPAmix papers, which handle local
+  ancestry without relatives), so under `spagrm` they are **not tested**: `NA`, said in `## tractor_terms=` and in a
+  `## P_JOINT=not tested` line from which every reader takes `P_TOTAL` (`docs/SUMSTATS_SCHEMA.md`). Nothing was
+  invented in their place. `MAC_<anc>` / `EAF_<anc>` are kept.
+* **Admixture.** SPAGRM draws every genotype from one allele frequency p̂ (the analysed samples'). In an admixed stratum
+  the frequency varies with each person's ancestry; the covariates (PCs) keep the residuals orthogonal to it, but the
+  variance and the tails still assume one frequency. SPAmix (and our retrospective default, section 5) model the
+  individual frequency but not relatives; no published method does both. The IBD estimator also uses one frequency
+  (the analysed samples'), which biases P(IBD 0) for pairs of unusual ancestry; it is bounded by the pair's GRM value
+  (GRAB clamps it) and affects the tails only, not the variance.
+* **The Nextflow route** mirrors the setting (`survival_relatedness = 'spagrm'`; TRACTOR_GENESIS gets each Tractor
+  group's PLINK set for the IBD), as the SLURM route.
+* **Rare variants.** With p̂ plugged in, the binomial model treats the variant's allele count as random, as our first,
+  unconditional retrospective form did (section 7.2): valid but **conservative** for low-frequency variants (10.3).
+* **Binary and quantitative traits** are unaffected (SPAGRM here is survival only; binary traits: section 11).
+
+**When to choose it.** Many relatives in an analysis (where `auto` would fit the frailty model), and you want the
+relatives kept in an ordinary Cox model (no coxme fit, no frailty variance to estimate) with a test whose relatedness
+correction is exact and published; or as a sensitivity analysis beside `auto` (`ARM=survival_spagrm`). Not when the
+ancestry-specific (Tractor) terms are the question: it does not test them.
+
+### 10.3 Null simulations in families (`tests/sim/sim_spagrm.R`)
+
+n = 1000, 55 % in families: 100 full-sib pairs, 100 parent-child pairs, 50 parent-parent-child trios (families of three:
+the Chow-Liu tree), 450 unrelated; genotypes by gene dropping, independent of the outcome; hazard 0.1·exp(0.5 x1 +
+0.5 x2 + b) with a polygenic family effect b ~ N(0, s² GRM), 20 % events; 10 outcome replicates × 20,000 variants per
+scenario (200,000 tests; 20 expected at 1e-4). Every p from the pipeline's code (or GRAB): `cox_all_normal` coxph on
+everyone, relatives treated as independent, normal p; `cox_all_spa` the same with the default retrospective
+saddlepoint; `unrelated` coxph on `bin/unrelated_set.R`'s set (each trio's child, one of each pair) with it;
+`frailty_normal` / `frailty` coxme on the GRM, everyone, score test (normal / retrospective saddlepoint, as the adapter);
+`spagrm` GRAB with the pedigree's GRM and IBD (or, `estimated`, the IBD from 20,000 simulated genome-wide markers, as the
+adapter estimates it). O/E (observed / expected count) at α = 0.05 / 0.01 / 1e-3 / 1e-4:
+
+| s² | MAF | coxph, everyone, normal | coxph, everyone, SPA | unrelated set | frailty, normal | frailty | **spagrm** |
+|---|---|---|---|---|---|---|---|
+| 1 | 0.2 | 1.08 / 1.12 / 1.29 / 1.35 | 1.07 / 1.09 / 1.18 / 0.95 | 1.01 / 1.01 / 0.97 / 1.10 | 0.77 / 0.65 / 0.60 / 0.50 | 1.02 / 1.00 / 1.05 / 0.80 | **1.00 / 0.99 / 1.01 / 0.80** |
+| 2 | 0.2 | 1.11 / 1.15 / 1.44 / 1.95 | 1.09 / 1.10 / 1.26 / 1.35 | 1.00 / 1.03 / 1.10 / 0.85 | 0.70 / 0.56 / 0.49 / 0.35 | 1.02 / 1.00 / 1.07 / 1.00 | **1.01 / 0.98 / 1.01 / 0.90** |
+| 1 | 0.05 | 1.07 / 1.19 / 1.63 / 2.45 | 1.04 / 1.08 / 0.99 / 0.80 | 0.99 / 1.01 / 0.78 / 0.55 | 0.78 / 0.73 / 0.81 / 0.95 | 0.99 / 1.01 / 0.87 / 0.75 | **0.99 / 0.98 / 0.72 / 0.45** |
+| 1 | 0.05, IBD estimated | 1.07 / 1.21 / 1.69 / 3.65 | 1.04 / 1.10 / 1.22 / 1.25 | 1.00 / 1.02 / 1.01 / 1.15 | 0.83 / 0.81 / 0.99 / 1.60 | 1.00 / 1.03 / 1.08 / 1.00 | **1.00 / 0.98 / 0.94 / 0.70** |
+| 2 | 0.05 | 1.10 / 1.28 / 1.89 / 3.05 | 1.07 / 1.16 / 1.24 / 1.05 | 0.99 / 0.99 / 1.06 / 0.95 | 0.70 / 0.59 / 0.59 / 0.40 | 1.00 / 1.04 / 1.05 / 0.80 | **0.99 / 0.98 / 0.84 / 0.55** |
+| 1 | 0.01 | 1.06 / 1.59 / 4.37 / 14.30 | 0.99 / 1.07 / 1.24 / 1.15 | 0.93 / 0.99 / 1.04 / 1.10 | 0.81 / 1.09 / 2.55 / 7.50 | 0.95 / 1.01 / 1.15 / 1.05 | **0.95 / 0.83 / 0.68 / 0.45** |
+
+Reading (the Monte-Carlo SD of an O/E is about 1/√expected: ±0.01 at 0.05, ±0.07 at 1e-3, ±0.22 at 1e-4, and more,
+since the variants of one replicate share its outcome):
+
+* **Ignoring the relatives inflates**, and more with a stronger family effect: coxph on everyone, normal p, 1.29-1.44 at
+  1e-3 for common variants. The unrelated-sample saddlepoint does not fix it (1.18-1.26 at 1e-3, MAF 0.2): it corrects
+  skewness, not dependence.
+* **SPAGRM controls it**: 0.98-1.01 at 0.05-1e-3 for common variants, at every s². For low-frequency variants it is
+  **conservative** at small α (0.68-0.94 at 1e-3, 0.45-0.70 at 1e-4, MAF ≤ 0.05), as expected of a binomial model with
+  the frequency plugged in (section 7.2): valid, some power lost there. The estimated IBD gives the same calibration as
+  the true one.
+* **The two existing routes hold too** in these families: the unrelated set (0.97-1.10 at 1e-3) and, notably, the frailty
+  model with the default saddlepoint (1.05-1.15 at 1e-3, 0.75-1.05 at 1e-4), although its CGF ignores the relatedness:
+  the frailty absorbs the family effect, so its residuals are nearly independent between relatives. Without the
+  saddlepoint the frailty route is conservative for common variants (0.49-0.81 at 1e-3) and anti-conservative for rare
+  ones (2.55 at 1e-3, MAF 0.01).
+
+So SPAGRM is a valid way to keep relatives in an ordinary Cox model; in these simulations it is not better calibrated
+than the frailty route, and it is more conservative for rare variants. Rerun:
+`Rscript tests/sim/sim_spagrm.R <s2> 0.2 <maf> 10 20000 <out.rds> <seed> [true | estimated]`, then
+`Rscript tests/sim/sim_spagrm.R --summary <dir>` (about 10 min per scenario; needs coxme and GRAB).
+
+### 10.4 The environment
+
+`envs/gwas-r.yml` gained `r-grab=0.2.5`. A full solve (micromamba 2.10.0, conda-forge + bioconda) showed that the env as
+pinned on 9 Nov **did not solve**, for two reasons that have nothing to do with GRAB: bcftools 1.25 has only builds
+against gsl 2.6 while r-base 4.5 needs gsl 2.7 (bcftools 1.24 is built against gsl 2.7), and `r-matrix=1.7_6` cannot sit
+beside lme4, which every R 4.5 build pins to Matrix 1.7_4 or 1.7_5 and which `bioconductor-seqvartools` pulls in
+(logistf → mice → mitml → jomo → lme4), as does GRAB. With `bcftools=1.24` and `r-matrix=1.7_5` the env solves (309
+packages) and was created; GRAB 0.2.5, coxme 2.2.22, survival 3.8.12, GENESIS 2.40.0, Matrix 1.7.5 and lme4 2.0.6 load
+under R 4.5.3. `bin/check_envs.sh` fails without GRAB.
+
+### 10.5 For the owner
+
+1. **GRAB as a dependency.** Section 4 recorded your 30 Nov decision "no package call" for GRAB. SPAGRM is called from
+   GRAB 0.2.5 here (the alternative, re-implementing its families' joint genotype distributions and Chow-Liu trees,
+   would copy a large published code base without its authors' tests). Confirm, or say to re-implement.
+2. **The sparse GRM cutoff** is GRAB's default, GRM > 0.05 (kinship 0.025, about 4th degree; the unrelated sets use
+   0.0884, 2nd degree). Pairs below it are treated as unrelated. A setting is easy if you want one.
+3. **The pairwise IBD** comes from the bundle's hard calls, by GRAB's estimator with the analysed samples' allele
+   frequencies (10.2, "Admixture"). PC-Relate's own k0 / k2 (ancestry-adjusted) would be better and could be
+   shipped in the bundle (a contract change); the adapter already reads such a table (`--spagrm_ibd`).
+4. **The Tractor terms are NA under spagrm** (no published method). If ancestry-specific tests with relatives matter,
+   the frailty route (which tests them, with the caveats of section 8 item 6) or the unrelated set remain.
+5. **Rare variants are conservative under SPAGRM** (10.3). A conditional form (given the allele count, as our default,
+   section 5 (d)) is not published for families.
+
+## 11. The binary traits follow the survival rule (`BINARY_RELATEDNESS`, 2 Dec 2026)
+
+**What changed, in plain words.** Until 2 Dec 2026 every binary trait (MRD here) was fitted with the GENESIS logistic
+mixed model with the GRM, on every sample. The GRM puts the relatives' resemblance into the null model, but two of the
+corrections of sections 3-5 have no form with it. The joint test (`P_JOINT`, two or more dose terms) cannot be refitted
+by likelihood ratio (ML or Firth) with a GRM, so it stayed the k-df score test, which ran 4-27 times the nominal rate at
+1e-4 in the null simulations (7.6, the binary rows); and fastSPA treats the people as independent (its variance is the
+mixed model's G′PG, SAIGE's rescaling, but its tails are those of independent Bernoulli outcomes). The owner decided on
+2 Dec 2026 that the binary traits follow the survival rule (section 8, item 6), so that the MRD and survival analyses
+are methodologically parallel.
+
+### 11.1 What the pipeline runs
+
+`BINARY_RELATEDNESS` (`config/gwas_settings.txt`; the built-in default and this study's setting: `auto`):
+
+| value | model | `P_TOTAL` | `P_JOINT` |
+|---|---|---|---|
+| `auto` | per analysis, from step 1a's decision: `unrelated` where at most `SURVIVAL_REMOVED_WARN_SHARE` (5 %) of the analysis's candidates leave its unrelated set, `grm` above it | as the model chosen | as the model chosen |
+| `unrelated` (`ARM=binary_unrelated`) | logistic regression (the GENESIS null without the GRM) on the analysis's unrelated set | fastSPA | the score test, refitted below 1e-4 (ML, or Firth with few cases among carriers: section 5) |
+| `grm` (`ARM=binary_grm`; the rule before 2 Dec 2026) | the GENESIS logistic mixed model with the GRM, every sample | fastSPA with the mixed model's variance | the k-df score test, **uncorrected**, said in every table, the verdict and the log |
+
+The sets are the survival traits' (step 1a, `bin/unrelated_set.R --binary_mode`): within each analysis, of each pair
+with PC-Relate kinship above `SURVIVAL_KIN_THRESH` (0.0884) one sample is removed, before any fit and without the
+phenotypes; ties go by call rate, then by the seeded pick (`SURVIVAL_TIE_SEED`). The decision table
+(`unrelated.counts.tsv`) carries the binary decision (`binary_primary`, `binary_reason`) beside the survival one. One
+threshold, one share and one seed serve both trait types, so the survival and MRD analyses of a stratum leave out the
+same relatives. Everything the survival rule has, the binary rule has: the table's `## relatedness=` line (`unrelated`
+or `grm` first, then why: `docs/SUMSTATS_SCHEMA.md`); `adapter_relatedness` (PASS once the set is re-checked against the
+kinship; INFO naming the GRM route's uncorrected joint test); step 1a's verdict `unrelated_set` in the binary task's
+gate (with `auto` or `unrelated`); the run record (`BINARY_RELATEDNESS`, an enum of auto, unrelated and grm, in
+`params.tsv`, with `BINARY_ANALYSIS` in words, and the summary's "Relatives in the survival and binary analyses"); the
+launcher refusing any other value, and refusing a value other than the settings file's without a `RUN_LABEL` (an arm
+gives one); the Nextflow route (`binary_relatedness`; UNRELATED_SET gets `--binary_mode`). GxG and PRS validation of a
+binary trait keep its GWAS's children (RL-3). Under `SURVIVAL_RELATEDNESS=spagrm` the binary traits are unaffected:
+SPAGRM is for survival traits here, and `BINARY_RELATEDNESS` applies as set.
+
+**Quantitative traits** (MRD level) keep the GENESIS linear mixed model with the GRM. For a near-normal outcome the
+linear mixed model is the model of the relatives' resemblance, and its score test, with the GRM in the null, is well
+calibrated: the residuals are not skewed (no saddlepoint is needed) and the joint test needs no refit, so there is
+nothing for an unrelated set to fix (section 8, item 7).
+
+### 11.2 Two faults of the binary GENESIS route, fixed
+
+GENESIS is not in the test environment, so the binary and quantitative nulls had never run in this repository's tests.
+Running them in the gwas-r env showed two faults:
+
+1. GWASTools' `ScanAnnotationDataFrame` refuses a column named `sex` unless it holds M / F, so the study's numeric sex
+   covariate (0 / 1, CP-08) stopped **every binary and quantitative null**. In GENESIS's annotation only, the column is
+   now named `sex_covariate`; the model is the same.
+2. GENESIS 2.40's mixed model returns `fit$fitted.values` = Xβ, on the **logit** scale, not probabilities (checked on a
+   toy fit: equal to Xβ to the last digit, range −2.1 to 1.4), so fastSPA's μ was not a probability (`NaN` p-values
+   where it fell outside (0, 1)) wherever the GRM's variance component was estimated above zero. μ is now expit of
+   `fit$linear.predictor` (Xβ plus the random effects: SAIGE's μ), and the adapter stops if any μ is outside (0, 1).
+   Without the GRM (and when GENESIS falls back to a GLM, a variance component of zero) `fitted.values` were already
+   probabilities.
+
+### 11.3 Null simulations in families (`tests/sim/sim_binary_relatedness.R`)
+
+The families of 10.3 (n = 1000; 100 full-sib pairs, 100 parent-child pairs, 50 parent-parent-child trios, 450
+unrelated), here with local ancestry: every founder haplotype carries a background (A or B, probability 0.5 each) and an
+allele drawn with that background's frequency (the MAF on A, twice it on B), passed on whole, so relatives share alleles
+and backgrounds. The outcome: logit P(case) = a + 0.5 x1 + 0.5 x2 + b, with a polygenic family effect b ~ N(0, s² GRM),
+s² = 2 on the logit scale (about 0.38 of the liability's variance), a tuned to 10 % or 20 % cases; independent of every
+genotype, so every test is null. Per scenario 200,000 total-dose tests (`P_TOTAL`, 1 df; 20 expected at 1e-4) and about
+20,000 joint tests (`P_JOINT`, the two background doses given local ancestry, 2 df; 2 expected at 1e-4), in 10 outcome
+replicates (MAF 0.02: 20 smaller ones). Every p from the pipeline's code (`bin/tractor_model.R`) with the GENESIS nulls
+as the adapter fits them: `everyone`, logistic regression on everyone with the relatives treated as independent (normal
+p, and fastSPA); `unrelated set`, logistic regression on `bin/unrelated_set.R`'s set (each trio's child and one of each
+pair leave: 25 % of the sample, so `auto` would choose the GRM here), fastSPA and the refit; `GRM mixed model`, the
+GENESIS logistic mixed model with the GRM on everyone, fastSPA with its variance, the joint test uncorrected. `reported`
+is `P_JOINT` as written: the score test, replaced below 1e-4 by the refit where the null has no GRM. O/E (observed /
+expected count) at α = 0.05 / 0.01 / 1e-3 / 1e-4:
+
+`P_TOTAL`:
+
+| MAF (A; B twice it) | cases | everyone, normal | everyone, fastSPA | **unrelated set** | **GRM mixed model** |
+|---|---|---|---|---|---|
+| 0.02 | 10 % | 0.99 / 1.04 / 2.00 / 3.75 | 0.99 / 1.01 / 1.11 / 1.05 | **0.93 / 0.95 / 0.90 / 0.90** | **0.93 / 0.90 / 0.95 / 0.70** |
+| 0.05 | 10 % | 1.05 / 1.12 / 1.42 / 1.95 | 1.05 / 1.11 / 1.10 / 1.05 | **0.98 / 0.98 / 0.94 / 0.95** | **0.96 / 0.95 / 0.80 / 0.70** |
+| 0.2 | 20 % | 1.08 / 1.12 / 1.07 / 1.25 | 1.08 / 1.12 / 1.07 / 1.25 | **1.00 / 0.99 / 0.98 / 0.65** | **1.01 / 0.99 / 0.86 / 1.00** |
+
+`P_JOINT`:
+
+| MAF | cases | everyone, score | everyone, reported | unrelated set, score | **unrelated set, reported** | **GRM mixed model** (score = reported) |
+|---|---|---|---|---|---|---|
+| 0.02 | 10 % | 0.99 / 1.55 / 3.80 / 8.01 | 0.99 / 1.55 / 3.75 / 0.50 | 0.93 / 1.49 / 3.25 / 7.51 | **0.93 / 1.49 / 3.10 / 1.00** | **0.90 / 1.40 / 3.05 / 7.51** |
+| 0.05 | 10 % | 1.08 / 1.43 / 2.25 / 4.00 | 1.08 / 1.43 / 2.20 / 0.00 | 1.01 / 1.26 / 1.85 / 2.50 | **1.01 / 1.26 / 1.80 / 0.00** | **0.95 / 1.17 / 1.50 / 2.00** |
+| 0.2 | 20 % | 1.12 / 1.15 / 1.05 / 0.50 | 1.12 / 1.15 / 1.05 / 0.50 | 0.98 / 0.97 / 0.80 / 1.00 | **0.98 / 0.97 / 0.80 / 1.00** | **1.01 / 1.02 / 0.80 / 0.50** |
+
+Reading (Monte-Carlo SD of an O/E about 1/√expected: for `P_TOTAL` ±0.07 at 1e-3 and ±0.22 at 1e-4; for `P_JOINT` ±0.22
+at 1e-3, and at 1e-4 every hit moves it by 0.5):
+
+* **Ignoring the relatives inflates**: logistic regression on everyone, normal p, 1.07-2.00 at 1e-3. fastSPA removes the
+  skewness, not the dependence: 1.05-1.12 at 0.05 and 0.01 (MAF ≥ 0.05), 1.07-1.11 at 1e-3; less than in the survival
+  analysis (its saddlepoint 1.24-1.26 at 1e-3 at s² = 2, 10.3).
+* **Both of `auto`'s models control it for `P_TOTAL`**: the unrelated set 0.90-1.00 from 0.05 to 1e-3; the
+  GRM mixed model 0.90-1.01 at 0.05 and 0.01 and slightly conservative beyond (0.80-0.95 at 1e-3), although GENESIS's
+  penalised quasi-likelihood put the family variance far below the simulated 2 (median 0.17-0.27 per scenario; zero, and
+  a GLM fitted instead, in 3 of the 20 replicates at MAF 0.02).
+* **The joint test is where they differ.** For low-frequency variants the 2-df score test is anti-conservative in every
+  model (3.05-3.80 at 1e-3 and 7.5-8.0 at 1e-4 at MAF 0.02): the small-sample problem of 7.6, not the relatives. The
+  refit, possible only without a GRM, brings the reported `P_JOINT` on the unrelated set to 0-1.0 at 1e-4; the GRM mixed
+  model keeps its score test, 2.0-7.5 at 1e-4 for MAF ≤ 0.05. Between 1e-4 and 1e-3, where nothing is refitted, every
+  model is inflated alike (1.50-3.75 at 1e-3 for MAF ≤ 0.05), as in 7.6. For common variants (MAF 0.2) every joint test
+  holds (0.80-1.15).
+
+So in families like these the unrelated set is calibrated for both tests and the GRM mixed model for `P_TOTAL` only; the
+GRM route keeps the 25 % of the sample the set leaves out. Rerun: `Rscript tests/sim/sim_binary_relatedness.R 2 <case
+fraction> <maf> 10 20000 2000 <out.rds> <seed>` (seeds 401-403 here; about 25 min and 4 GB per scenario: run fewer
+variants per replicate where memory is short, as `20 10000 1000` here at MAF 0.02), then `Rscript
+tests/sim/sim_binary_relatedness.R --summary <dir>` (needs GENESIS and GWASTools).
+
+### 11.4 For the owner
+
+1. **The built-in default is `auto`**, as this study's setting, so another study launched without a settings line gets
+   the new rule; `grm` (the rule before 2 Dec 2026) stays a value and an arm. Confirm, or keep `grm` built in.
+2. **One threshold, share and seed for both trait types** (`SURVIVAL_KIN_THRESH`, `SURVIVAL_REMOVED_WARN_SHARE`,
+   `SURVIVAL_TIE_SEED`), so the survival and MRD analyses of a stratum leave out the same people. Separate binary
+   settings are easy if you want them to differ.
+3. **Where `auto` chooses the GRM, the joint test is not corrected** (2.0-7.5 times the nominal rate at 1e-4 for
+   low-frequency variants, 11.3; 4-27 in 7.6). Such a table says so; its `P_JOINT` hits need `P_JOINT_ACAT` (the
+   cross-check) or the unrelated-set arm (`ARM=binary_unrelated`) beside them. The 5 % switch trades the joint test's
+   calibration for sample size; `BINARY_RELATEDNESS=unrelated` as the primary rule would give up the sample instead.
+4. **GENESIS estimates a binary trait's family variance by penalised quasi-likelihood**, far below the simulated one
+   (11.3); `P_TOTAL` held regardless in these families. No change proposed.
+5. **The two faults of 11.2** mean that no binary or quantitative table with the sex covariate could have been written
+   before 2 Dec 2026, and that a binary GRM-route table without it had wrong fastSPA p-values: regenerate rather than
+   reuse any.

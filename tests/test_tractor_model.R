@@ -560,5 +560,122 @@ check("study_side_by_side: the main form's columns first (_STUDY_STRATA), then t
                                      "BETA_TOTAL_STUDY_COVARIATE", "SE_TOTAL_STUDY_COVARIATE", "P_TOTAL_STUDY_COVARIATE", "P_JOINT_STUDY_COVARIATE")) &&
       identical(sbs$SAME_DIRECTION, c("yes", "no", NA)))
 
+# --- the binary traits' relatedness rule (BINARY_RELATEDNESS, 2 Dec 2026): step 1a's binary decision -------------------
+check("binary decision: 5 of 100 (5 %) -> unrelated, 6 of 100 -> grm; unrelated mode stays unrelated; none -> none; the survival rule with grm for frailty",
+      binary_relatedness_primary(5, 100, 0.05, "auto") == "unrelated" && binary_relatedness_primary(6, 100, 0.05, "auto") == "grm" &&
+      binary_relatedness_primary(60, 100, 0.05, "unrelated") == "unrelated" && binary_relatedness_primary(6, 100, 0.05, "none") == "none" &&
+      relatedness_primary(6, 100, 0.05, "none") == "none" && relatedness_primary(6, 100, 0.05, "auto") == "frailty")
+check("binary reason: names BINARY_RELATEDNESS, the share and the model, with 'the primary model is' as the survival one (readers strip it the same way)",
+      grepl("^BINARY_RELATEDNESS=auto: 6 of 100 candidates \\(6.00 %\\) would leave the unrelated set at kinship > 0.0884, more than SURVIVAL_REMOVED_WARN_SHARE 0.05 \\(5.00 %\\): the primary model is the GENESIS logistic mixed model with the GRM, everyone$",
+            binary_relatedness_reason("auto", "grm", 6, 100, 0.05, 0.0884)) &&
+      sub(": the primary model is .*$", "", binary_relatedness_reason("auto", "unrelated", 5, 100, 0.05, 0.0884)) ==
+          "BINARY_RELATEDNESS=auto: 5 of 100 candidates (5.00 %) leave the unrelated set at kinship > 0.0884, at most SURVIVAL_REMOVED_WARN_SHARE 0.05 (5.00 %)" &&
+      grepl("no binary trait reads this set", binary_relatedness_reason("none", "none", 1, 10, 0.05, 0.0884)))
+dec_b <- tempfile(fileext = ".tsv")
+writeLines(c("## seed=20261201", "## binary_mode=auto",
+             "analysis\tn_candidates\tn_removed\tn_kept\tshare_removed\tprimary\tkept_file\treason\tbinary_primary\tbinary_reason",
+             "EUR\t100\t2\t98\t0.02\tnone\tunrelated.EUR.kept.txt\tno survival trait reads this set\tunrelated\tBINARY_RELATEDNESS=auto: 2 of 100",
+             "AFR\t50\t5\t45\t0.1\tnone\tunrelated.AFR.kept.txt\tno survival trait reads this set\tgrm\tBINARY_RELATEDNESS=auto: 5 of 50"), dec_b)
+db_e <- read_relatedness_decision(dec_b, "EUR"); db_a <- read_relatedness_decision(dec_b, "AFR")
+check("read_relatedness_decision: the binary decision beside the survival one (primary none: no survival trait reads it); a table without the binary columns gives NA",
+      db_e$primary == "none" && db_e$binary_primary == "unrelated" && db_a$binary_primary == "grm" && grepl("^BINARY_RELATEDNESS=auto: 5 of 50", db_a$binary_reason) &&
+      is.na(read_relatedness_decision(dec_f, "EUR")$binary_primary))
+
+# --- SPAGRM (SURVIVAL_RELATEDNESS=spagrm, 2 Dec 2026; bin/spagrm.R): the plumbing without GRAB, then GRAB itself -----
+source(file.path(here, "..", "bin", "spagrm.R"))
+ids_g <- sprintf("G%02d", 1:8)
+grm_g <- diag(1, 8); dimnames(grm_g) <- list(ids_g, ids_g)
+sgset <- function(a, b, v) { grm_g[a, b] <<- v; grm_g[b, a] <<- v }
+sgset("G01", "G03", 0.5); sgset("G02", "G03", 0.5); sgset("G05", "G06", 0.5); sgset("G07", "G08", 0.04); sgset("G01", "G08", -0.03)
+diag(grm_g)[4] <- 1.02
+sg_t <- spagrm_sparse_grm(grm_g, ids_g, 0.05)
+check("spagrm_sparse_grm: every sample's diagonal first (G04's 1.02 kept), then each pair above 0.05 once, ID1 the later sample, ID2 the earlier; 0.04 and -0.03 left out",
+      nrow(sg_t) == 11 && identical(sg_t$ID1[1:8], ids_g) && identical(sg_t$ID1[1:8], sg_t$ID2[1:8]) && sg_t$Value[4] == 1.02 &&
+      identical(paste(sg_t$ID1[9:11], sg_t$ID2[9:11]), c("G03 G01", "G03 G02", "G06 G05")) && all(sg_t$Value[9:11] == 0.5))
+check("spagrm_sparse_grm: an analysed sample missing from the GRM is refused, named",
+      inherits(try(spagrm_sparse_grm(grm_g, c(ids_g, "G99"), 0.05), silent = TRUE), "try-error") &&
+      grepl("G99", tryCatch(spagrm_sparse_grm(grm_g, c(ids_g, "G99"), 0.05), error = conditionMessage)))
+fm_t <- spagrm_families(sg_t)
+check(sprintf("spagrm_families: 3 related pairs among 5 samples in 2 families, sizes 2 and 3 ('%s')", spagrm_family_line(fm_t)),
+      fm_t$n_pairs == 3 && fm_t$n_related == 5 && fm_t$n_families == 2 && identical(fm_t$sizes, c(`2` = 1L, `3` = 1L)) &&
+      fm_t$family[["G01"]] == fm_t$family[["G03"]] && fm_t$family[["G05"]] != fm_t$family[["G01"]] &&
+      spagrm_families(sg_t[sg_t$ID1 == sg_t$ID2, ])$n_pairs == 0)
+ibd_t <- data.table::data.table(ID1 = c("G01", "G03", "G06"), ID2 = c("G03", "G02", "G05"), pa = c(0, 0, 0.25), pb = c(1, 1, 0.5), pc = c(0, 0, 0.25))
+check("spagrm_pairs_missing: a pair is found in either order; a pair without an IBD row is named",
+      length(spagrm_pairs_missing(sg_t, ibd_t)) == 0 && identical(spagrm_pairs_missing(sg_t, ibd_t[-3]), "G06|G05"))
+f_ibd <- tempfile(fileext = ".tsv")
+data.table::fwrite(ibd_t, f_ibd, sep = "\t")
+bad_ibd <- tempfile(fileext = ".tsv"); writeLines(c("ID1\tID2\tpa\tpb\tpc", "G01\tG03\t0.2\t0.2\t0.2"), bad_ibd)
+check("read_spagrm_ibd: GRAB's layout read back; a row whose probabilities do not sum to 1 is refused",
+      isTRUE(all.equal(as.data.frame(read_spagrm_ibd(f_ibd)), as.data.frame(ibd_t))) && inherits(try(read_spagrm_ibd(bad_ibd), silent = TRUE), "try-error"))
+# the PLINK 1 .bed bytes, decoded by hand: SNP-major after the magic number; per sample two bits, the first sample lowest
+pre_t <- tempfile("bed")
+write_plink_bed(rbind(c(0, 1, 2, NA, 2), c(2, 2, 0, 0, 1)), pre_t, paste0("S", 1:5), c("v1", "v2"))
+by_t <- readBin(paste0(pre_t, ".bed"), "raw", 100)
+dec <- function(b) vapply(0:3, function(k) bitwAnd(bitwShiftR(as.integer(b), 2 * k), 3L), 0L)
+codes <- c(dec(by_t[4]), dec(by_t[5]))[1:5]; codes2 <- c(dec(by_t[6]), dec(by_t[7]))[1:5]
+check("write_plink_bed: magic 6c 1b 01, two bytes per variant for 5 samples; codes 11 / 10 / 00 / 01 for 0 / 1 / 2 ALT / missing (A1 = ALT in the .bim)",
+      identical(by_t[1:3], as.raw(c(0x6c, 0x1b, 0x01))) && length(by_t) == 7 && identical(codes, c(3L, 2L, 0L, 1L, 0L)) && identical(codes2, c(0L, 0L, 3L, 3L, 2L)) &&
+      identical(read.table(paste0(pre_t, ".bim"))$V5, c("G", "G")) && inherits(try(write_plink_bed(matrix(0.5, 1, 5), pre_t, paste0("S", 1:5), "v"), silent = TRUE), "try-error"))
+# total_only (SPAGRM): the total-dose test runs, the Tractor terms stay NA in the tractor layout
+r_to <- test_variant_tractor(list(AFR = la), list(AFR = dA, EUR = dE), list(AFR = la, EUR = 2 - la), ops0, c("AFR", "EUR"), "EUR", mac_min = 5,
+                             opts = test_opts(total_only = TRUE))
+r_tr <- test_variant_tractor(list(AFR = la), list(AFR = dA, EUR = dE), list(AFR = la, EUR = 2 - la), ops0, c("AFR", "EUR"), "EUR", mac_min = 5, opts = test_opts())
+row_to <- result_row(list(CHR = "1", POS = 1L, ID = "1:1:A:G", REF = "A", ALT = "G"), r_to, c("AFR", "EUR"), "S")
+check("test_opts(total_only = TRUE): BETA_TOTAL / SE_TOTAL as the full test's, status ok; P_JOINT, BETA_<anc>, P_<anc>, P_HET NA in the tractor layout, MAC_<anc> / EAF_<anc> kept",
+      r_to$status == "ok" && identical(r_to$total$beta, r_tr$total$beta) && identical(r_to$total$se, r_tr$total$se) &&
+      is.na(row_to$P_JOINT) && is.na(row_to$BETA_AFR) && is.na(row_to$P_EUR) && is.na(row_to$P_HET) && !is.na(row_to$MAC_AFR) && !is.na(row_to$EAF_EUR) &&
+      identical(names(row_to), names(result_row(list(CHR = "1", POS = 1L, ID = "1:1:A:G", REF = "A", ALT = "G"), r_tr, c("AFR", "EUR"), "S"))))
+if (spagrm_available()) {
+    suppressPackageStartupMessages(library(data.table))
+    ex <- function(f) system.file("extdata", f, package = "GRAB")
+    rm_g <- fread(ex("ResidMat.txt"), colClasses = list(character = "SubjID"))
+    sg_g <- fread(ex("SparseGRM.txt"), colClasses = list(character = c("ID1", "ID2")))
+    obj_g <- spagrm_null(rm_g$Resid, rm_g$SubjID, sg_g, read_spagrm_ibd(ex("PairwiseIBD.txt")))
+    gl_g <- .grab_quiet(GRAB::GRAB.ReadGeno(ex("simuPLINK.bed"), control = list(AllMarkers = TRUE, AlleleOrder = "alt-first")))
+    out_g <- tempfile(); .grab_quiet(GRAB::GRAB.Marker(obj_g, ex("simuPLINK.bed"), out_g, control = list(AlleleOrder = "alt-first")))
+    ref_g <- fread(out_g)
+    perm_g <- sample(nrow(gl_g$GenoMat))       # our PLINK writer, the samples in another order: GRAB aligns them on the IDs
+    s_g <- spagrm_test(obj_g, t(gl_g$GenoMat[perm_g, ]), rownames(gl_g$GenoMat)[perm_g], 2)
+    check(sprintf("GRAB's own SPAGRM example (1000 samples, 50 families, 1100 markers): spagrm_test through our .bed gives GRAB.Marker's p and z exactly (max |dp| %.1e)",
+                  max(abs(s_g$p - ref_g$Pvalue))), identical(s_g$p, ref_g$Pvalue) && identical(s_g$z, ref_g$zScore))
+    s_n <- spagrm_test(obj_g, t(gl_g$GenoMat[, 1:200]), rownames(gl_g$GenoMat), Inf)
+    Phi_g <- Matrix::sparseMatrix(i = pmin(match(sg_g$ID1, rm_g$SubjID), match(sg_g$ID2, rm_g$SubjID)), j = pmax(match(sg_g$ID1, rm_g$SubjID), match(sg_g$ID2, rm_g$SubjID)),
+                                  x = sg_g$Value, dims = rep(nrow(rm_g), 2), symmetric = TRUE)
+    RPR <- as.numeric(Matrix::t(rm_g$Resid) %*% Phi_g %*% rm_g$Resid)
+    z_h <- apply(gl_g$GenoMat[rm_g$SubjID, 1:200], 2, function(g) { p <- mean(g, na.rm = TRUE) / 2; g[is.na(g)] <- 2 * p
+        (sum(g * rm_g$Resid) - 2 * p * sum(rm_g$Resid)) / sqrt(2 * p * (1 - p) * RPR) })
+    check(sprintf("SPAGRM's statistic (cutoff Inf: its normal approximation): z = (sum G R - 2 p sum R) / sqrt(2 p (1 - p) R' GRM R), Xu et al.'s variance, to %.1e; p = 2 Phi(-|z|)",
+                  max(abs(z_h - s_n$z))), max(abs(z_h - s_n$z)) < 1e-10 && max(abs(s_n$p - 2 * pnorm(-abs(s_n$z)))) < 1e-12 && abs(RPR - obj_g$R_GRM_R) < 1e-8)
+    # spagrm_apply on a chunk: P_TOTAL replaced for the variants whose total-dose test ran, SE_P_TOTAL agrees with it
+    ch_g <- list(variant_info = data.table(CHR = "1", POS = 1:3, ID = paste0("1:", 1:3, ":A:G")),
+                 dosage = list(EUR = t(gl_g$GenoMat[rm_g$SubjID, 1:3])), hapcount = list(EUR = matrix(2, 3, nrow(rm_g))))
+    ch_g$dosage$EUR[is.na(ch_g$dosage$EUR)] <- 0
+    dt_g <- data.table(BETA_TOTAL = c(0.1, NA, -0.2), SE_TOTAL = 0.05, P_TOTAL = 0.5, SE_P_TOTAL = 0.05)
+    sa_g <- spagrm_apply(dt_g, ch_g, "EUR", obj_g, rm_g$SubjID, 2)
+    check("spagrm_apply: P_TOTAL from SPAGRM where the total-dose test ran (row 2 did not: NA), SE_P_TOTAL = |BETA| / qnorm(P / 2) of it",
+          !is.na(sa_g$dt$P_TOTAL[1]) && is.na(sa_g$dt$P_TOTAL[2]) && !is.na(sa_g$dt$P_TOTAL[3]) && length(sa_g$na) == 0 &&
+          max(abs(2 * pnorm(-abs(sa_g$dt$BETA_TOTAL / sa_g$dt$SE_P_TOTAL))[c(1, 3)] - sa_g$dt$P_TOTAL[c(1, 3)])) < 1e-12)
+    # the pairwise IBD estimated by GRAB::getPairwiseIBD from a .bed we write: sib pairs and parent-child pairs by gene dropping
+    set.seed(31); nf <- 40; M <- 8000; q <- runif(M, 0.1, 0.5)
+    hap <- function() matrix(rbinom(nf * M, 1, rep(q, each = nf)), nf, M)
+    pick <- function(a, b) { s <- matrix(rbinom(nf * M, 1, 0.5), nf, M); a * s + b * (1 - s) }
+    f1 <- hap(); f2 <- hap(); m1 <- hap(); m2 <- hap(); o1 <- hap(); o2 <- hap()
+    Gf <- rbind(pick(f1, f2) + pick(m1, m2), pick(f1, f2) + pick(m1, m2), f1 + f2, pick(f1, f2) + pick(o1, o2))
+    idf <- c(paste0("SA", 1:nf), paste0("SB", 1:nf), paste0("PA", 1:nf), paste0("PB", 1:nf))
+    grm_f <- diag(1, 4 * nf); dimnames(grm_f) <- list(idf, idf)
+    for (i in 1:nf) { grm_f[i, nf + i] <- grm_f[nf + i, i] <- 0.5; grm_f[2 * nf + i, 3 * nf + i] <- grm_f[3 * nf + i, 2 * nf + i] <- 0.5 }
+    pre_f <- tempfile("fam"); write_plink_bed(t(Gf), pre_f, idf, paste0("m", 1:M), chr = rep(1:20, length.out = M), pos = seq_len(M))
+    sg_f <- spagrm_sparse_grm(grm_f, idf, 0.05)
+    ibd_f <- suppressWarnings(spagrm_ibd_from_plink(pre_f, sg_f, idf, n_markers = 5000L))
+    sib_f <- ibd_f[grepl("^S", ID1)]; po_f <- ibd_f[grepl("^P", ID1)]
+    check(sprintf("spagrm_ibd_from_plink (GRAB::getPairwiseIBD on 5000 thinned markers): 40 sib pairs pa / pb / pc %.3f / %.3f / %.3f (truth 0.25 / 0.5 / 0.25), 40 parent-child pairs %.3f / %.3f / %.3f (truth 0 / 1 / 0)",
+                  mean(sib_f$pa), mean(sib_f$pb), mean(sib_f$pc), mean(po_f$pa), mean(po_f$pb), mean(po_f$pc)),
+          nrow(ibd_f) == 80 && attr(ibd_f, "markers") == 5000 && abs(mean(sib_f$pc) - 0.25) < 0.03 && abs(mean(sib_f$pa) - 0.25) < 0.03 &&
+          max(po_f$pc) < 0.03 && abs(mean(po_f$pb) - 1) < 0.03 && length(spagrm_pairs_missing(sg_f, ibd_f)) == 0)
+} else {
+    cat("SKIP the GRAB checks of bin/spagrm.R (GRAB is not installed here; envs/gwas-r.yml lists r-grab)\n")
+}
+
 cat(sprintf("\npassed %d, failed %d\n", pass, fail))
 quit(status = as.integer(fail > 0))

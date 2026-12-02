@@ -20,7 +20,7 @@ process UNRELATED_SET {
     tuple val(meta), path(bed), path(bim), path(fam)   // meta.group: the analysis (AAC, LATINO, POOLED); its genotypes
     path phenotype                                      // the phenotype rows (PC-AiR's: duplicates already left out)
     path kinship                                        // PC-Relate kinship, scaleKin = 1 (not the GRM)
-    val mode                                            // auto | unrelated
+    val mode                                            // the survival traits' rule: auto | unrelated | none (frailty, spagrm)
 
     output:
     tuple val(meta), path("unrelated.counts.tsv"), path("unrelated.${meta.group}.kept.txt"), emit: decision
@@ -32,6 +32,8 @@ process UNRELATED_SET {
 
     script:
     def args = task.ext.args ?: ''
+    // the binary traits' decision beside the survival one (2 Dec 2026): params.binary_relatedness, none with grm
+    def bin_mode  = params.binary_relatedness in ['auto', 'unrelated'] ? params.binary_relatedness : 'none'
     """
     # the analysis's members: its .fam IIDs that have a phenotype row (sample_id, else IID)
     awk -F'\\t' 'NR == FNR {split(\$0, f, /[ \\t]+/); fam[f[2]] = 1; next}
@@ -41,6 +43,7 @@ process UNRELATED_SET {
     unrelated_set.R \\
         --kinship ${kinship} \\
         --mode ${mode} \\
+        --binary_mode ${bin_mode} \\
         --analyses ${meta.group} \\
         --members members.txt \\
         --thresh ${params.survival_kin_thresh} \\

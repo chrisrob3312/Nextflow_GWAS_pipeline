@@ -45,6 +45,8 @@ process GXG_SELECT_HITS {
         # the pooled file's P_JOINT is Fisher's combination (its '## P_JOINT=' line): hits on P_TOTAL there (30 Nov 2026)
         hcon <- gzfile(f, "r"); h <- readLines(hcon, n = 100); close(hcon)
         fisher <- any(grepl("^## *P_JOINT=Fisher", h[cumprod(startsWith(h, "##")) == 1]))
+        # a stratum table of survival_relatedness = spagrm (2 Dec 2026): "## P_JOINT=not tested" (the Tractor terms NA): P_TOTAL too
+        fisher <- fisher || any(grepl("^## *P_JOINT=not tested", h[cumprod(startsWith(h, "##")) == 1]))
         idc <- find_col(ss, c("ID","SNP","variant_id","rsid"))
         pc  <- find_col(ss, c(if (fisher) "P_TOTAL" else "P_JOINT","P","PVAL","pvalue","P_META"))
         lp  <- find_col(ss, c("LOG10P"))
@@ -115,7 +117,10 @@ process GXG_TEST {
     def rel = relatedness instanceof List ? relatedness : (relatedness ? [relatedness] : [])
     def rel_counts = rel.find { it.name.endsWith('.counts.tsv') }
     def surv_rel = params.survival_relatedness ?: 'auto'
-    def rel_arg = !meta.survival ? '' : (surv_rel == 'frailty' ? '--survival_relatedness frailty' :
+    def bin_rel = params.binary_relatedness ?: 'auto'
+    def rel_arg = meta.binary ? (bin_rel == 'grm' ? '--binary_relatedness grm' :
+        (rel_counts ? "--binary_relatedness ${bin_rel} --relatedness_decision relatedness/${rel_counts.name} --relatedness_analysis POOLED" : '')) :
+        !meta.survival ? '' : (surv_rel in ['frailty', 'spagrm'] ? "--survival_relatedness ${surv_rel}" :
         (rel_counts ? "--survival_relatedness ${surv_rel} --relatedness_decision relatedness/${rel_counts.name} --relatedness_analysis POOLED" : ''))
     """
     run_gxg_interaction.R \\
@@ -187,7 +192,10 @@ process GXG_ANCESTRY_HETEROGENEITY {
     def rel = relatedness instanceof List ? relatedness : (relatedness ? [relatedness] : [])
     def rel_counts = rel.find { it.name.endsWith('.counts.tsv') }
     def surv_rel = params.survival_relatedness ?: 'auto'
-    def rel_arg = !meta.survival ? '' : (surv_rel == 'frailty' ? '--survival_relatedness frailty' :
+    def bin_rel = params.binary_relatedness ?: 'auto'
+    def rel_arg = meta.binary ? (bin_rel == 'grm' ? '--binary_relatedness grm' :
+        (rel_counts ? "--binary_relatedness ${bin_rel} --relatedness_decision relatedness/${rel_counts.name} --relatedness_analysis POOLED" : '')) :
+        !meta.survival ? '' : (surv_rel in ['frailty', 'spagrm'] ? "--survival_relatedness ${surv_rel}" :
         (rel_counts ? "--survival_relatedness ${surv_rel} --relatedness_decision relatedness/${rel_counts.name} --relatedness_analysis POOLED" : ''))
     """
     run_gxg_interaction.R \\

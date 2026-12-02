@@ -20,6 +20,8 @@
 #     source_format   tractor_genesis | regenie | saige | genesis | plink2 | spacox | bolt | mr_mega | pooled_ivw | generic
 #     p_col           the file's column P was taken from (say it wherever P is shown)
 #     fisher_p_joint  TRUE when the file's "## P_JOINT=" line says its P_JOINT is Fisher's combination
+#     p_joint_not_tested  TRUE when that line says P_JOINT was not tested (SURVIVAL_RELATEDNESS=spagrm, 2 Dec 2026):
+#                     P_TOTAL is used, as on the pooled file
 #     meta            the file's leading "## key=value" lines
 #
 # Layouts handled:
@@ -98,16 +100,21 @@ p_columns_in <- function(nm)
 #   fisher = TRUE: the file's "## P_JOINT=" line says its P_JOINT is Fisher's combination of the strata's
 #     P_JOINT (the pooled table, bin/meta_analyze_strata.R: descriptive, not a test). P_TOTAL (the pooled
 #     total-dose test) then takes P_JOINT's place, P_JOINT is never chosen, and an explicit P_JOINT is refused.
-resolve_p_col <- function(nm, requested = NULL, fisher = FALSE) {
+#   untested = TRUE (2 Dec 2026): the "## P_JOINT=" line says P_JOINT was not tested (SURVIVAL_RELATEDNESS=spagrm: the Tractor
+#     terms are NA); P_TOTAL then takes P_JOINT's place as with fisher, and an explicit P_JOINT is refused.
+resolve_p_col <- function(nm, requested = NULL, fisher = FALSE, untested = FALSE) {
     if (!is.null(requested) && nzchar(requested)) {
         hit <- c(nm[nm == requested], nm[toupper(nm) == toupper(requested)])
         if (length(hit) == 0) stop("--p-col ", requested, " is not a column (P columns: ", paste(p_columns_in(nm), collapse = ", "), ")")
         if (fisher && toupper(hit[1]) == "P_JOINT")
             stop("--p-col P_JOINT: in this file P_JOINT is Fisher's combination of the strata's P_JOINT (descriptive, ",
                  "its '## P_JOINT=' line), not a test; use P_TOTAL, the pooled total-dose test")
+        if (untested && toupper(hit[1]) == "P_JOINT")
+            stop("--p-col P_JOINT: in this file P_JOINT was not tested (its '## P_JOINT=' line: SURVIVAL_RELATEDNESS=spagrm, ",
+                 "the Tractor terms are NA); use P_TOTAL, the SPAGRM total-dose test")
         return(hit[1])
     }
-    hit <- .pick_col(nm, c(if (fisher) "P_TOTAL" else "P_JOINT", .P_NAMES, .LOG10P_NAMES))
+    hit <- .pick_col(nm, c(if (fisher || untested) "P_TOTAL" else "P_JOINT", .P_NAMES, .LOG10P_NAMES))
     if (!is.na(hit)) return(hit)
     if (fisher) stop("No P column to use: P_JOINT here is Fisher's combination (descriptive) and there is no P_TOTAL, ",
                      "P, PVALUE, P_VALUE, p.value, Score.pval, ... or LOG10P")
@@ -122,6 +129,7 @@ read_sumstats_std <- function(path, p_col = NULL, drop_invalid = TRUE) {
     if (!file.exists(path)) stop("No such file: ", path)
     meta <- sumstats_meta(path)
     fisher <- sumstats_p_joint_is_fisher(meta)
+    untested <- sumstats_p_joint_not_tested(meta)      # SURVIVAL_RELATEDNESS=spagrm (2 Dec 2026)
     skip <- if (length(meta) > 0) length(meta) else "__auto__"
     dt <- if (grepl("\\.b?gz$", path)) fread(cmd = paste("zcat", shQuote(path)), skip = skip) else fread(path, skip = skip)
     nm <- names(dt)
@@ -139,7 +147,7 @@ read_sumstats_std <- function(path, p_col = NULL, drop_invalid = TRUE) {
 
     if (is.na(chr) || is.na(pos)) stop("Could not detect required columns (CHR / CHROM, POS / BP) in ", path,
                                        " (have: ", paste(head(nm, 15), collapse = ", "), ")")
-    pc <- resolve_p_col(nm, p_col, fisher)
+    pc <- resolve_p_col(nm, p_col, fisher, untested)
 
     pv <- suppressWarnings(as.numeric(dt[[pc]]))
     P <- if (is_log10p_col(pc)) 10^(-pv) else pv
@@ -166,6 +174,7 @@ read_sumstats_std <- function(path, p_col = NULL, drop_invalid = TRUE) {
     setattr(out, "source_format", fmt)
     setattr(out, "p_col", pc)
     setattr(out, "fisher_p_joint", fisher)
+    setattr(out, "p_joint_not_tested", untested)
     setattr(out, "meta", meta)
     out
 }

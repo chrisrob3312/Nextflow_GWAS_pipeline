@@ -33,7 +33,8 @@ cat("Reading", args$sumstats, "\n")
 ss <- read_sumstats_std(args$sumstats, p_col = args$p_col)
 fmt <- attr(ss, "source_format"); p_col <- attr(ss, "p_col")
 cat("Detected format:", fmt, "|", nrow(ss), "variants\n")
-cat("P column: ", p_col, if (isTRUE(attr(ss, "fisher_p_joint"))) " (P_JOINT in this file is Fisher's combination, descriptive: not used)", "\n", sep = "")
+cat("P column: ", p_col, if (isTRUE(attr(ss, "fisher_p_joint"))) " (P_JOINT in this file is Fisher's combination, descriptive: not used)",
+    if (isTRUE(attr(ss, "p_joint_not_tested"))) " (P_JOINT in this file was not tested: SURVIVAL_RELATEDNESS=spagrm)", "\n", sep = "")
 
 p_values <- ss$P   # in (0, 1]: read_sumstats_std drops the rest
 if (length(p_values) == 0) stop("No P values in (0, 1] in column ", p_col)
