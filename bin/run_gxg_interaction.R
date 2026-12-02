@@ -109,6 +109,9 @@ option_list <- list(
     make_option("--het_flags", type = "character", default = NULL, help = "The bundle's qc/heterozygosity_flags.tsv"),
     make_option("--het_exclude", type = "character", default = "none",
                 help = "outliers: the |z| > 4 outliers are left out (HET_OUTLIERS=exclude); none: everyone [default: none]"),
+    # The owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026), as the GWAS
+    make_option("--sample_exclusions", type = "character", default = NULL,
+                help = "A list of samples to leave out, one ID per line, a reason after it (EXCLUDE_SAMPLES): every listed sample is left out, counted"),
 
     # Ancestry stratification
     make_option("--ancestry_col", type = "character", default = "GRAF_ANC",
@@ -396,6 +399,15 @@ if (!is.null(opt$unrelated_ids)) {
     pheno <- pheno[get(id_col) %in% keep]
     qc_account("gxg_unrelated_ids", n0, nrow(pheno), paste0(gxg_where, ": --unrelated_ids ", basename(opt$unrelated_ids)))
     cat("Restricted to", nrow(pheno), "unrelated samples\n")
+}
+# The owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026): left out as in the GWAS, counted
+if (!is.null(opt$sample_exclusions)) {
+    sx <- sample_exclusion(pheno[[id_col]], read_sample_exclusions(opt$sample_exclusions), opt$sample_exclusions)
+    n0 <- nrow(pheno)
+    pheno <- pheno[!get(id_col) %in% sx$drop]
+    qc_account("gxg_sample_exclusion", n0, nrow(pheno), paste0(gxg_where, ": ", sx$note))
+    cat("Sample exclusions:", sx$note, "\n")
+    analysis_info$sample_exclusion <- sx$note
 }
 # Heterozygosity outliers (QC-3): left out as in the GWAS (--het_exclude outliers), counted
 if (!opt$het_exclude %in% c("outliers", "none")) stop("--het_exclude must be outliers or none")

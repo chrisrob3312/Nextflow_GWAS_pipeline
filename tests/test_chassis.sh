@@ -2059,6 +2059,225 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
         || bad "adapter floor: $r7/$r8 NU=$NU $(grep -i 'validity\|significant' <<< "$o7$o8" | head -4)"
 fi
 
+section "The bundle checker's QC tables of 1-2 Dec 2026 (sections 7, 7b, 7c, 8, ported from the harmonization copy): checked when there, an older bundle accepted"
+MK="${C}/scripts/test/make_stub_bundle.sh"; CK="${C}/bin/check_handoff_bundle.sh"
+# remanifest_qc B: B's manifest rebuilt after a deliberate edit (its '#' lines kept; reports/ with the role report)
+remanifest_qc() { ( cd "$1" && { grep '^#' manifest.tsv; printf 'path\tsha256\tbytes\trole\n'
+    d=(); for x in genotypes ancestry structure local_ancestry phenotypes qc run_record reports; do [[ -d "$x" ]] && d+=("$x"); done
+    find "${d[@]}" -type f | LC_ALL=C sort | while read -r p; do r=other
+        case "$p" in genotypes/cohort.hardcall.maf01.*) r=hardcall_maf01;; genotypes/cohort.hardcall.nomaf.*) r=hardcall_nomaf;; reports/*) r=report;; esac
+        printf '%s\t%s\t%s\t%s\n' "$p" "$(sha256sum "$p" | cut -d' ' -f1)" "$(stat -c %s "$p")" "$r"; done; } > manifest.new && mv manifest.new manifest.tsv ); }
+ck() { "$CK" "$1" --no-sha --allow-missing-tools 2>&1; }
+QB="${W}/qcb"; rm -rf "${W:?}"/qcb*
+STUB_QC_TABLES=1 STUB_REPORTS=1 bash "$MK" "$QB" >/dev/null 2>&1
+STUB_QC_TABLES=1 STUB_SEX_CHECK=off STUB_PLATFORM_FREQ=off bash "$MK" "${QB}_off" >/dev/null 2>&1
+o1="$(ck "${C}/data/handoff")"; r1=$?; o2="$(ck "$QB")"; r2=$?; o3="$(ck "${QB}_off")"; r3=$?
+[[ $r1 -eq 0 && $r2 -eq 0 && $r3 -eq 0 ]] \
+    && has "$o1" "QC flags: none (no qc/flags_samples.tsv, qc/flags_variants.tsv or qc/qc_summary.tsv: a bundle made before 1 Dec 2026); reports: none (manifest '# reports' absent: made before 2 Dec 2026)" \
+    && has "$o2" "QC flags: 3 sample row(s), 5 variant row(s), sex check: 2 PROBLEM of 6 compared, platform frequency: 1 flagged of 6 tested in 1 comparison(s) (flag); reports: 5 step(s) accounted (1 not run), 1 sample(s) removed and 2 flagged in dropped_samples.tsv" \
+    && has "$o3" "QC flags: 1 sample row(s), 4 variant row(s), sex check off, platform frequency off; reports: none" \
+    && ok "checker: a bundle made before 1 Dec 2026 (no QC tables, no reports/) accepted as before, and said so; one with the flag tables, the sex check, the platform frequency check and reports/ checked and accepted; both checks off: accepted, said so" \
+    || bad "checker, the QC tables: $r1/$r2/$r3 $(tail -1 <<< "$o1") | $(tail -1 <<< "$o2") | $(tail -1 <<< "$o3")"
+check "checker: sections 7, 7b, 7c and 8 name the harmonization commits they were ported from" \
+    bash -c "grep -q 'harmonization ec81eec' '$CK' && grep -q 'harmonization 92f0011' '$CK' && grep -q 'harmonization d06658c' '$CK' && grep -q 'harmonization 2e250b4' '$CK' && grep -q 'b1eb603' '$CK'"
+qc_refuse() {   # NAME SOURCE CMD WANT: a copy of SOURCE broken by CMD (run inside it), the manifest rebuilt: refused with WANT
+    local b="${W}/qcb_$1" out rc; rm -rf "$b"; cp -r "$2" "$b"; (cd "$b" && eval "$3"); remanifest_qc "$b"
+    out="$(ck "$b")"; rc=$?
+    if [[ $rc -ne 0 ]] && has "$out" "$4"; then ok "checker refuses $1: '$4'"; else bad "checker $1: rc=$rc $(tail -1 <<< "$out")"; fi; }
+qc_refuse sex_problem_not_flagged "$QB" "sed -i 's/\tNA\tPROBLEM\$/\tNA\tOK/' qc/sex_check.tsv" "the sex_check rows of flags_samples.tsv are not the PROBLEM samples of sex_check.tsv"
+qc_refuse sex_rows_out_of_order "$QB" "awk 'NR == 2 {a = \$0; next} NR == 3 {print; print a; next} {print}' qc/sex_check.tsv > t && mv t qc/sex_check.tsv" "sex_check.tsv rows are not the .fam IIDs in .fam order"
+qc_refuse sex_status_unknown "$QB" "sed -i 's/\tTOO_FEW_X_SNPS\$/\tMAYBE/' qc/sex_check.tsv" "sex_check.tsv row of S007 (MAYBE): 9 tab-separated fields and a status OK, PROBLEM, NO_REPORTED_SEX or TOO_FEW_X_SNPS"
+qc_refuse sex_table_missing "$QB" "rm qc/sex_check.tsv" "qc_summary.tsv says the sex check ran (sex_check flag) but qc/sex_check.tsv is missing or empty"
+qc_refuse sex_table_but_check_off "${QB}_off" "cp '${QB}/qc/sex_check.tsv' qc/" "qc_summary.tsv says the sex check is off, but qc/sex_check.tsv is in the bundle"
+qc_refuse one_table_of_three "$QB" "rm qc/flags_variants.tsv" "qc/flags_variants.tsv is missing, but the bundle carries the other QC tables of 1 Dec 2026"
+qc_refuse old_bundle_with_sex_table "${C}/data/handoff" "cp '${QB}/qc/sex_check.tsv' qc/" "qc/sex_check.tsv is in the bundle without qc/qc_summary.tsv"
+qc_refuse removed_sample_in_fam "$QB" "sed -i 's/^S999\t/S001\t/' qc/flags_samples.tsv" "flags_samples.tsv lists S001 (sample_call_rate) as removed upstream, but it is in the .fam"
+qc_refuse summary_count_off "$QB" "sed -i 's/^\(6\t09_hwe\thwe\tvariants\tHWE p < 1e-06\tflag\t6\t\)1\t/\12\t/' qc/qc_summary.tsv" "qc_summary.tsv says check hwe (flag) flagged 2 and removed 0, but qc/flags_variants.tsv lists 1, 0 with action remove"
+qc_refuse platform_status_unknown "$QB" "sed -i 's/\tnot tested (one chip in the group)\t/\tskipped\t/' qc/platform_frequency.tsv" "platform_frequency.tsv row of major AFR chipB (skipped)"
+qc_refuse reports_undeclared "$QB" "sed -i '/^# reports\t/d' manifest.tsv" "reports/ is in the bundle but the manifest does not declare it ('# reports yes')"
+qc_refuse report_not_indexed "$QB" "printf 'x\n' > reports/notes.txt" "reports/notes.txt is in reports/ but not in reports/index.tsv"
+qc_refuse report_removals_off "$QB" "sed -i '/^S999\t/d' reports/dropped_samples.tsv" "reports/dropped_samples.tsv names 0 removed sample(s), but qc/sample_accounting.tsv removes 1"
+qc_refuse reports_without_qc_tables "${C}/data/handoff" "{ head -1 manifest.tsv; printf '# reports\tyes\n'; tail -n +2 manifest.tsv; } > m && mv m manifest.tsv; cp -r '${QB}/reports' reports" \
+    "the manifest declares reports/ ('# reports yes') but the bundle has no QC tables"
+
+section "Step 0 (2 Dec 2026): the sex review, the QC flags in the launch log, EXCLUDE_SAMPLES in every step (the bundles of the section above)"
+# The launch: step 0's bundle intake (a dry run writes nothing; a launch writes the review and its copy)
+SR="${C}/results/qc/sex_review.tsv"
+rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"
+out="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$QB" "$L" --dry-run 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] && has "$out" "QC flags:  samples 2 flagged and kept (sex_check 2), 1 removed upstream (sample_call_rate 1); variants 3 flagged and kept (hwe 1, platform_frequency 1, differential_missingness 1), 2 removed upstream (variant_call_rate 2)" \
+    && has "$out" "Sex check: 4 sample(s) to review in results/qc/sex_review.tsv: 2 flagged by the harmonization sex check (PROBLEM), 3 whose genotype sex is not the phenotype file's sex (1 of them ambiguous), 1 both; qc/sex_check.tsv: 8 samples, OK 4, PROBLEM 2, NO_REPORTED_SEX 1, TOO_FEW_X_SNPS 1 (no genotype sex: not compared); sex compared for 7 (4 agree), unknown for 0; nobody is removed" \
+    && has "$out" "Excluded:  EXCLUDE_SAMPLES: none (EXCLUDE_SAMPLES not set)" && has "$out" "Sex review: ${SR} (dry run: not written): 4 sample(s) to review" \
+    && grep -qP '^  QC_FLAGS\tsamples 2 flagged and kept \(sex_check 2\), 1 removed upstream .*\tderived$' <<< "$out" && grep -qP '^  SEX_REVIEW\t4 sample\(s\) to review .*\tderived$' <<< "$out" \
+    && grep -qP '^  EXCLUDED_SAMPLES\tnone \(EXCLUDE_SAMPLES not set\)\tderived$' <<< "$out" && grep -qP '^  SEX_COL\tsex\tdefault$' <<< "$out" && grep -qP '^  SEX_CODES\tmale:1,female:2\tdefault$' <<< "$out" \
+    && [[ ! -e "$SR" ]] \
+    && ok "step 0 (dry run): the QC flags per check and action, the sex review's counts (PROBLEM 2, the phenotype file 3 of them 1 ambiguous, 1 both, TOO_FEW_X_SNPS not compared), no exclusion: in the log and params.tsv (QC_FLAGS, SEX_REVIEW, EXCLUDED_SAMPLES); nothing written" \
+    || bad "step 0 dry run: rc=$rc $(grep -E 'QC flags|Sex check|Excluded|REFUSED|WARNING' <<< "$out" | head -5)"
+out="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$QB" "$L" 2>&1)"; rc=$?
+RX="$(ls -d "${C}"/results/run_record/*/ 2>/dev/null | head -1)"; RX="${RX%/}"
+rows="$(awk -F'\t' '/^##/ {next} !h {h = 1; next} {print $1 ":" $2 ":" $3 ":" $4 ":" $10 ":" $11}' "$SR" 2>/dev/null | paste -sd' ' -)"
+[[ $rc -eq 0 && "$rows" == "S002:chipA:male:female:PROBLEM:both S005:chipB:male:male:PROBLEM:sex_check S006:chipB:male:female:OK:phenotype S008:chipB:ambiguous:female:NO_REPORTED_SEX:phenotype" ]] \
+    && [[ "$(awk '!/^##/ {print; exit}' "$SR")" == $'sample_id\tplatform\tgenotype_sex\tphenotype_sex\treported_sex\treported_sex_source\tF\tx_snps\ty_calls\tsex_check_status\tflagged_by\treason' ]] \
+    && grep -q $'^S005\t.*; the phenotype file says male (sex = 1), as the genotypes do$' "$SR" \
+    && grep -q $'^S006\t.*\tthe genotypes say male (chromosome X F 0.95), but the phenotype file says female (sex = 2); the harmonization sex check did not flag it (OK: the reported sex is male, from the input .fam)$' "$SR" \
+    && grep -q $'^S008\t.*\tthe genotypes do not clearly say male or female (chromosome X F 0.51, ambiguous), but the phenotype file says female (sex = 2)' "$SR" \
+    && grep -q $'^S002\tchipA\tmale\tfemale\tfemale\treported_sex_file\t0.97\t405\t28\tPROBLEM\tboth\tflagged by the harmonization sex check' "$SR" \
+    && ! grep -q $'^S00[1347]\t' "$SR" && grep -q '^## counts=4 sample(s) to review' "$SR" && cmp -s "$SR" "${RX}/sex_review.tsv" \
+    && grep -qP '^SEX_REVIEW\t4 sample\(s\) to review in results/qc/sex_review.tsv: ' "${RX}/params.tsv" \
+    && ok "step 0 (launch): results/qc/sex_review.tsv lists S002 (both), S005 (the harmonization check; the phenotype file agrees with the genotypes), S006 (the phenotype file only), S008 (ambiguous against the phenotype file), each with the chip, both sexes, F, x_snps, y_calls and a reason in words; not S007 (TOO_FEW_X_SNPS) nor the agreeing ones; a copy in the run record" \
+    || bad "sex review file: rc=$rc rows='$rows' $(tail -3 <<< "$out")"
+o1="$(cd /tmp && env "${SITE[@]}" "$L" 2>&1)"; r1=$?
+o2="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="${QB}_off" "$L" --dry-run 2>&1)"; r2=$?
+[[ $r1 -eq 0 && $r2 -eq 0 ]] && has "$o1" "QC flags:  none in the bundle (no qc/flags_samples.tsv and qc/flags_variants.tsv: a bundle made before 1 Dec 2026)" \
+    && has "$o1" "Sex check: no qc/sex_check.tsv in the bundle (a bundle made before 1 Dec 2026): nothing to review" \
+    && [[ "$(grep -vc '^##' "$SR")" -eq 1 ]] && grep -q '^## sex_check=none: no qc/sex_check.tsv in the bundle' "$SR" \
+    && has "$o2" "Sex check: not checked: the harmonization run did not check sex (qc/qc_summary.tsv: sex_check off, check_sex = false); nothing to review" \
+    && has "$o2" "QC flags:  samples 0 flagged and kept, 1 removed upstream (sample_call_rate 1)" \
+    && ok "an old bundle: no flag tables and no sex check, said so; the review is rewritten header-only (no review of another bundle left behind); check_sex = false upstream: 'not checked', said so" \
+    || bad "old bundle step 0: $r1/$r2 $(grep -hE 'QC flags|Sex check' <<< "$o1$o2")"
+# SEX_CODES: the coding is checked, never guessed
+awk -F'\t' -v OFS='\t' 'NR > 1 {$10 = ($10 == 1 ? "M" : "F")} {print}' "${QB}/phenotypes/phenotypes.tsv" > "${W}/pheno_mf.tsv"
+o1="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$QB" PHENO_IN="${W}/pheno_mf.tsv" "$L" --dry-run 2>&1)"; r1=$?
+rm -rf "${C:?}/results"; o2="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$QB" PHENO_IN="${W}/pheno_mf.tsv" "$L" 2>&1)"; r2=$?
+o3="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$QB" PHENO_IN="${W}/pheno_mf.tsv" SEX_CODES=male:M,female:F "$L" --dry-run 2>&1)"; r3=$?
+[[ $r1 -eq 0 && $r2 -eq 2 && $r3 -eq 0 ]] \
+    && has "$o1" "WARNING: SEX_COL=sex: 8 value(s) of ${W}/pheno_mf.tsv are not coded by SEX_CODES=male:1,female:2, e.g. 'M' (sample S001): set SEX_CODES to the phenotype file's coding" \
+    && has "$o2" "REFUSED: SEX_COL=sex: 8 value(s) of ${W}/pheno_mf.tsv are not coded by SEX_CODES=male:1,female:2" && [[ ! -e "${C}/results/run_record" ]] \
+    && ! has "$o3" "WARNING" && has "$o3" "Sex check: 4 sample(s) to review" \
+    && ok "SEX_CODES: a phenotype file coded M/F against the default 1/2: the dry run warns, a launch refuses before anything is queued (a review on the wrong coding lists the wrong people); SEX_CODES=male:M,female:F reads it" \
+    || bad "sex codes: $r1/$r2/$r3 $(grep -hE 'SEX_|WARNING|REFUSED' <<< "$o1$o2$o3" | head -4)"
+o1="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$QB" SEX_CODES=male:2,female:1 "$L" --dry-run 2>&1)"
+o2="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$QB" SEX_CODES=man:1,female:2 "$L" --dry-run 2>&1)"
+o3="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$QB" SEX_COL=gender "$L" --dry-run 2>&1)"
+has "$o1" "WARNING: the genotype sex disagrees with sex for 4 of the 7 samples compared: is SEX_CODES=male:2,female:1 the phenotype file's coding the right way round?" \
+    && has "$o2" "WARNING: SEX_CODES=man:1,female:2: man is not male, female or unknown" \
+    && has "$o3" "WARNING: the phenotype file ${QB}/phenotypes/phenotypes.tsv has no column gender (SEX_COL): the sex review lists the harmonization check's PROBLEM samples only" \
+    && has "$o3" "Sex check: 2 sample(s) to review in results/qc/sex_review.tsv: 2 flagged by the harmonization sex check (PROBLEM), 0 whose genotype sex" \
+    && ok "SEX_CODES the wrong way round: a warning (most compared samples disagree); a key other than male / female / unknown: a problem; a SEX_COL the phenotype file lacks: a warning, the PROBLEM samples only" \
+    || bad "sex codes 2: $(grep -hE 'WARNING|Sex check' <<< "$o1$o2$o3" | head -5)"
+
+# The exclusion list: the helper writes it from the review; the launch checks it, keeps it, and every step applies it
+rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"
+(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$QB" "$L" >/dev/null 2>&1)          # the review of the bundle with the sex check
+mx() { (cd "$C" && bash bin/make_exclusion_list.sh "$@" 2>&1); }
+rm -f "${C}"/data/ex_*.tsv
+o1="$(mx --ids S002,S006 --out data/ex_a.tsv)"; r1=$?
+o2="$(mx --ids S001,S999 --out data/ex_b.tsv)"; r2=$?
+o3="$(mx --ids S008 --out data/ex_a.tsv)"; r3=$?
+o4="$(mx --ids S008,S002 --append --out data/ex_a.tsv)"; r4=$?
+[[ $r1 -eq 0 && $r2 -eq 2 && $r3 -eq 2 && $r4 -eq 0 && ! -e "${C}/data/ex_b.tsv" ]] \
+    && has "$o1" "wrote 2 sample(s) to data/ex_a.tsv: S002, S006" && has "$o1" "EXCLUDE_SAMPLES = data/ex_a.tsv in config/gwas_settings.txt" \
+    && has "$o2" "REFUSED: not in the sex review ${C}/results/qc/sex_review.tsv: S001, S999 (only its samples can be taken" \
+    && has "$o3" "REFUSED: data/ex_a.tsv exists (--append adds to it, --force replaces it)" \
+    && has "$o4" "added 1 sample(s) to data/ex_a.tsv: S008" && has "$o4" "already in the list, kept as they were: S002" \
+    && [[ "$(bash -c 'source "$1/bin/slurm_utils.sh"; exclusion_rows "$2" | cut -f1 | paste -sd, -' _ "$C" "${C}/data/ex_a.tsv")" == "S002,S006,S008" ]] \
+    && grep -q $'^S006\tsex review (phenotype): the genotypes say male (chromosome X F 0.95), but the phenotype file says female' "${C}/data/ex_a.tsv" \
+    && ok "bin/make_exclusion_list.sh: --ids S002,S006 writes them with the review's reasons; IDs not in the review refused (nothing written); an existing list refused without --append; --append adds S008, keeps S002 as it was" \
+    || bad "make_exclusion_list: $r1/$r2/$r3/$r4 $o1 | $o2 | $o3 | $o4"
+o1="$(mx --all --force --reason 'owner: sex mismatch' --out data/ex_all.tsv)"; r1=$?
+[[ $r1 -eq 0 && "$(grep -c $'\towner: sex mismatch$' "${C}/data/ex_all.tsv")" -eq 4 ]] && has "$o1" "wrote 4 sample(s) to data/ex_all.tsv: S002, S005, S006, S008" \
+    && ok "bin/make_exclusion_list.sh --all --reason: every sample of the review, each with the reason given" || bad "make_exclusion_list --all: $r1 $o1"
+printf 'sample_id\treason\nS002\tsex review\nS999 typo\n' > "${C}/data/ex_bad.tsv"
+printf 'S002\nS006 again\nS002\n' > "${C}/data/ex_dup.tsv"; printf 'sample_id\treason\n' > "${C}/data/ex_empty.tsv"
+lx() { (cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$QB" RUN_LABEL=sex_excl "$@" "$L" --dry-run 2>&1); }
+o1="$(lx EXCLUDE_SAMPLES=data/ex_bad.tsv)"; o2="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$QB" RUN_LABEL=sex_excl EXCLUDE_SAMPLES=data/ex_bad.tsv "$L" 2>&1)"; r2=$?
+o3="$(lx EXCLUDE_SAMPLES=data/ex_dup.tsv)"; o4="$(lx EXCLUDE_SAMPLES=data/ex_empty.tsv)"; o5="$(lx EXCLUDE_SAMPLES=data/ex_none.tsv)"
+o6="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$QB" EXCLUDE_SAMPLES=data/ex_a.tsv "$L" --dry-run 2>&1)"; r6=$?
+[[ $r2 -eq 2 && $r6 -eq 2 && ! -e "${C}/results/sex_excl/run_record" ]] \
+    && has "$o1" "WARNING: EXCLUDE_SAMPLES=data/ex_bad.tsv: 1 ID(s) are not samples of the cohort (${QB}/genotypes/cohort.hardcall.maf01.fam): S999 (line 3) (a typo, or a list made for another bundle?) (a launch would refuse)" \
+    && has "$o2" "REFUSED: EXCLUDE_SAMPLES=data/ex_bad.tsv: 1 ID(s) are not samples of the cohort" \
+    && has "$o3" "EXCLUDE_SAMPLES=data/ex_dup.tsv: ${C}/data/ex_dup.tsv line 3: sample S002 is listed twice (also line 1)" \
+    && has "$o4" "${C}/data/ex_empty.tsv lists no sample (unset EXCLUDE_SAMPLES to leave nobody out)" && has "$o5" "${C}/data/ex_none.tsv does not exist or cannot be read" \
+    && has "$o6" "REFUSED: EXCLUDE_SAMPLES=data/ex_a.tsv, but this study's primary analysis has EXCLUDE_SAMPLES=(empty: nobody) (${C}/config/gwas_settings.txt): put the list in the settings file" \
+    && ok "EXCLUDE_SAMPLES: an ID not in the cohort (the bundle's .fam), named with its line: the dry run warns, a launch refuses before queuing; an ID twice, an empty list, a missing file: problems; another list than the settings file's without a RUN_LABEL: refused" \
+    || bad "exclusion refusals: $r2/$r6 $(grep -hE 'EXCLUDE_SAMPLES' <<< "$o1$o2$o3$o4$o5$o6" | head -6)"
+# a launch with the list, every job run by the fake sbatch (one stratum, os): the run record keeps it, every step gets it
+printf 'sample_id\treason\nS002\tsex review: genotype male, phenotype female\nS006\n' > "${C}/data/ex_c.tsv"
+rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"
+out="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$QB" STRATA_LIST=EUR TRAITS_LIST=os EXCLUDE_SAMPLES=data/ex_c.tsv RUN_LABEL=sex_excl FAKE_SBATCH_RUN=1 RR_SACCT_WAIT=0 "$L" 2>&1)"; rc=$?
+RX="$(ls -d "${C}"/results/sex_excl/run_record/*/ 2>/dev/null | head -1)"; RX="${RX%/}"; XF="${RX}/excluded_samples.tsv"
+MD5="$(printf 'S002\nS006\n' | md5sum | cut -d' ' -f1)"
+[[ $rc -eq 0 ]] && [[ "$(grep -v '^##' "$XF" 2>/dev/null)" == $'sample_id\treason\nS002\tsex review: genotype male, phenotype female\nS006\t(no reason given)' ]] \
+    && grep -qx "## ids_md5=${MD5}" "$XF" && grep -qx "## source=${C}/data/ex_c.tsv (EXCLUDE_SAMPLES, set by environment)" "$XF" \
+    && grep -qP "^EXCLUDE_SAMPLES\tdata/ex_c.tsv\tenvironment$" "${RX}/params.tsv" \
+    && grep -qP "^EXCLUDED_SAMPLES\t2 sample\(s\) of ${C}/data/ex_c.tsv \(ids md5 ${MD5}; 2 of them in this launch's sex review\) leave the GWAS, the unrelated sets, GxG and PRS validation" "${RX}/params.tsv" \
+    && has "$out" "Excluded:  EXCLUDE_SAMPLES: 2 sample(s) of ${C}/data/ex_c.tsv" && has "$out" "every job reads ${XF}" \
+    && [[ "$(grep -l -- "--sample_exclusions ${XF} " "${C}"/logs/gwas_os_EUR_*.out 2>/dev/null | wc -l)" -eq 22 ]] \
+    && grep -q -- "--sample_exclusions ${XF}" <<< "$(awk -F'\t' '$1 == "unrelated_set" {print $10}' "${RX}/trace.tsv" 2>/dev/null)" \
+    && ok "a launch with EXCLUDE_SAMPLES (and a RUN_LABEL): the run record keeps the list, each ID with its reason ('(no reason given)'), its source and the md5 of its IDs; params.tsv EXCLUDE_SAMPLES and EXCLUDED_SAMPLES; all 22 GWAS tasks and step 1a get --sample_exclusions with that copy" \
+    || bad "exclusion launch: rc=$rc $(grep -hE 'Excluded|REFUSED|ERROR' <<< "$out" | head -3) | $(head -3 "$XF" 2>&1)"
+S="$(sed -n '/^## Step 0: the QC flags, the sex review and the sample exclusions$/,/^## Lead SNPs/p' "${RX}/summary.md" 2>&1)"
+has "$S" "- EXCLUDED_SAMPLES: 2 sample(s) of ${C}/data/ex_c.tsv" && has "$S" "| S002 | sex review: genotype male, phenotype female |" && has "$S" "| S006 | (no reason given) |" \
+    && has "$S" "- SEX_REVIEW: 4 sample(s) to review" && has "$S" "- QC_FLAGS: samples 2 flagged and kept" \
+    && ok "summary.md: a section on step 0 with QC_FLAGS, SEX_REVIEW, EXCLUDED_SAMPLES and every excluded sample with its reason" || bad "summary step 0: $S"
+if [[ -n "${REAL_RSCRIPT}" ]]; then
+    grep -q '^## sample_exclusion=EXCLUDE_SAMPLES excluded_samples.tsv: 2 sample(s) listed (ids md5 '"${MD5}"'); 2 of them among the 8 samples here, left out$' "${RX}/relatedness.tsv" \
+        && awk -F'\t' '!/^#/ && $1 == "EUR" {f = 1; n = $2} END {exit !(f && n == 2)}' "${RX}/relatedness.tsv" \
+        && ok "step 1a (real R): neither listed sample is a candidate (EUR 3 -> 2 candidates); relatedness.tsv says so ('## sample_exclusion=', the ids md5)" \
+        || bad "step 1a exclusion: $(grep -E '^## (sample_exclusion|candidates)=' "${RX}/relatedness.tsv" 2>&1) $(grep -v '^#' "${RX}/relatedness.tsv" 2>&1 | head -3)"
+    md5r="$("${REAL_RSCRIPT}" -e 'source(file.path(commandArgs(TRUE)[1], "bin", "qc_assert.R")); cat(exclusion_ids_md5(read_sample_exclusions(commandArgs(TRUE)[2])$sample_id))' "$C" "${C}/data/ex_a.tsv" 2>&1)"
+    md5b="$(bash -c 'source "$1/bin/slurm_utils.sh"; exclusion_ids_md5 "$2"' _ "$C" "${C}/data/ex_a.tsv")"
+    [[ -n "$md5b" && "$md5r" == "$md5b" ]] && ok "the ids md5: bin/qc_assert.R and bin/slurm_utils.sh read a list the same way and give the same digest (${md5b})" || bad "md5 parity: R '$md5r' bash '$md5b'"
+fi
+# GxG and PRS validation get the list; the launch's copy when there is one
+rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/logs"; mkdir -p "${C}/results/gwas/mrd" "${C}/logs"; echo x | gzip > "${C}/results/gwas/mrd/EUR.sumstats.gz"
+gp() { (cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" LOG_DIR="${C}/logs" FAKE_SBATCH_RUN=1 "$@" 2>&1 | head -1); }
+j1="$(gp EXCLUDE_SAMPLES=data/ex_c.tsv sbatch --parsable --array=0 --output="${C}/logs/gxgx_%A_%a.out" slurm/submit_gxg_array.sh mrd binary)"
+j2="$(gp GWAS_EXCLUDE_FILE="$XF" EXCLUDE_SAMPLES=data/ex_c.tsv sbatch --parsable --output="${C}/logs/prsx_%A_%a.out" slurm/submit_prs_array.sh mrd)"
+j3="$(gp sbatch --parsable --array=0 --output="${C}/logs/gxgn_%A_%a.out" slurm/submit_gxg_array.sh mrd binary)"
+grep -q -- "--het_flags ${C}/data/handoff/qc/heterozygosity_flags.tsv --het_exclude outliers --sample_exclusions ${C}/data/ex_c.tsv --covariates" "${C}/logs/gxgx_${j1}_0.out" \
+    && grep -q -- "--sample_exclusions ${XF}" "${C}/logs/prsx_${j2}_1.out" && grep -q 'stub Rscript' "${C}/logs/gxgn_${j3}_0.out" && ! grep -q -- '--sample_exclusions' "${C}/logs/gxgn_${j3}_0.out" \
+    && ok "GxG and PRS validation: --sample_exclusions with EXCLUDE_SAMPLES (relative: from the repo root), the launch's copy (GWAS_EXCLUDE_FILE) when there is one; none without a list" \
+    || bad "gxg/prs exclusion args: $(grep -h 'stub Rscript' "${C}/logs/gxgx_${j1}_0.out" "${C}/logs/prsx_${j2}_1.out" 2>&1 | head -2)"
+# STEP 2b: each stratum's table must have been made with this launch's list
+mkdir -p "${C}/results/gwas/os"; rm -f "${C}"/results/gwas/os/*.sumstats.gz
+sx_line() { printf '## sample_exclusion=EXCLUDE_SAMPLES excluded_samples.tsv: 2 sample(s) listed (ids md5 %s); 1 of them among the 3 samples here, left out\n' "$1"; }
+for s in AFR EUR; do { printf '## stratum=%s\n' "$s"; sx_line "$MD5"; printf 'CHR\tPOS\tID\n'; } | gzip > "${C}/results/gwas/os/${s}.sumstats.gz"; done
+mg() { local o j; o="$(cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" LOG_DIR="${C}/logs" FAKE_SBATCH_RUN=1 "$@" sbatch --parsable --output="${C}/logs/mmx_%j.out" slurm/submit_mrmega.sh os 2>&1)"; j="$(head -1 <<< "$o")"; cat "${C}/logs/mmx_${j}.out"; }
+o1="$(mg GWAS_EXCLUDE_FILE="$XF")"
+{ printf '## stratum=AFR\n'; sx_line 0123456789abcdef0123456789abcdef; printf 'CHR\tPOS\tID\n'; } | gzip > "${C}/results/gwas/os/AFR.sumstats.gz"
+o2="$(mg GWAS_EXCLUDE_FILE="$XF")"
+{ printf '## stratum=AFR\nCHR\tPOS\tID\n'; } | gzip > "${C}/results/gwas/os/AFR.sumstats.gz"
+o3="$(mg GWAS_EXCLUDE_FILE="$XF")"; o4="$(mg)"
+has "$o1" "MR-MEGA os: every stratum's table was made with this launch's sample exclusions (${XF}, ids md5 ${MD5})" \
+    && has "$o2" "ERROR: ${C}/results/gwas/os/AFR.sumstats.gz was not made with this launch's sample exclusions (its list: 0123456789abcdef0123456789abcdef; this launch: ${MD5}, ${XF}; EXCLUDE_SAMPLES)" \
+    && has "$o3" "AFR.sumstats.gz was not made with this launch's sample exclusions (its list: none; this launch: ${MD5}" \
+    && has "$o4" "ERROR: ${C}/results/gwas/os/EUR.sumstats.gz was not made with this launch's sample exclusions (its list: ${MD5}; this launch: none" \
+    && ok "STEP 2b (the MR-MEGA inputs): every stratum's '## sample_exclusion=' names this launch's list: passes; another list, no line with a list, or a list without one: refused, naming the table" \
+    || bad "mrmega exclusion: $(grep -h 'sample exclusions' <<< "$o1$o2$o3$o4" | head -4)"
+rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"
+# the R steps themselves (real R): the adapter and PRS validation leave the listed samples out, counted
+if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse", "survival", "Matrix"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
+    TD="${W}/excl"; rm -rf "${TD:?}"; mkdir -p "$TD"
+    "${REAL_RSCRIPT}" "${C}/tests/toy/make_toy_tractor.R" "${TD}/toy" 120 30 AFR,EUR >/dev/null
+    printf 'sample_id\treason\nT0001\tsex review\nT0002 phenotype female, genotypes male\nX9999\tnot in this analysis\n' > "${TD}/ex.tsv"
+    xa() { (cd "$TD" && GWAS_QC_DIR="${TD}/qc" "${REAL_RSCRIPT}" "${C}/bin/tractor_genesis_adapter.R" --tractor_prefix toy --phenotype toy.phenotypes.tsv \
+            --trait os --model survival --time_col os_time --event_col os_event --ancestries AFR,EUR --ref_ancestry EUR \
+            --covariates sex,age_at_diagnosis --stratum TOY --min_stratum_n 50 --chromosome 22 --mac_min 3 "$@" 2>&1); }
+    o1="$(xa --sample_exclusions ex.tsv --output_prefix x/chr22)"; r1=$?; o2="$(xa --output_prefix n/chr22)"; r2=$?
+    H1="$(zcat "${TD}/x/chr22.tractor_genesis.tsv.gz" 2>&1 | grep '^##')"; H2="$(zcat "${TD}/n/chr22.tractor_genesis.tsv.gz" 2>&1 | grep '^##')"
+    XM="$(printf 'T0001\nT0002\nX9999\n' | md5sum | cut -d' ' -f1)"
+    [[ $r1 -eq 0 && $r2 -eq 0 ]] && grep -qx '## n=118' <<< "$H1" && grep -qx '## n=120' <<< "$H2" \
+        && grep -qxF "## sample_exclusion=EXCLUDE_SAMPLES ex.tsv: 3 sample(s) listed (ids md5 ${XM}); 2 of them among the 120 samples here, left out" <<< "$H1" \
+        && ! grep -q '^## sample_exclusion=' <<< "$H2" \
+        && grep -qx $'n_excluded_samples\t2' "${TD}/x/chr22.run_counts.tsv" && grep -qx $'n_excluded_samples\t0' "${TD}/n/chr22.run_counts.tsv" \
+        && grep -q $'^sample_exclusion\tTOY\tos\t22\t120\t118\t2\tEXCLUDE_SAMPLES ex.tsv' "${TD}"/qc/accounting.d/*.tsv \
+        && ok "adapter (real R): --sample_exclusions leaves T0001 and T0002 out (n 120 -> 118; X9999, not here, counted as listed), '## sample_exclusion=' with the ids md5, accounting step sample_exclusion, n_excluded_samples; without a list no such line" \
+        || bad "adapter exclusion: $r1/$r2 $(grep -i 'exclu\|error' <<< "$o1" | head -3) | $H1"
+    o3="$(printf 'T0001\nT0001\n' > "${TD}/dup.tsv"; xa --sample_exclusions dup.tsv --output_prefix d/chr22)"; r3=$?
+    [[ $r3 -ne 0 ]] && has "$o3" "sample exclusions: dup.tsv line 2: sample T0001 is listed twice (also line 1)" \
+        && ok "adapter: a list naming a sample twice stops the task, naming the line" || bad "adapter dup list: $r3 $(tail -2 <<< "$o3")"
+    awk -F'\t' 'NR == 1 {print "#IID\tSCORE1_AVG"; next} {print $2 "\t" (NR % 7) / 7}' "${TD}/toy.phenotypes.tsv" > "${TD}/m.a.scores.sscore"
+    o4="$(cd "$TD" && GWAS_QC_DIR="${TD}/qcp" "${REAL_RSCRIPT}" "${C}/bin/calculate_prs_admixed.R" --method validate --phenotype toy.phenotypes.tsv --trait os --trait_type survival \
+            --time_col os_time --event_col os_event --sample_exclusions ex.tsv --output_prefix vx 2>&1)"; r4=$?
+    a4="$(cat "${TD}/vx.validation_analysis.tsv" 2>/dev/null)"
+    [[ $r4 -eq 0 ]] && grep -qP '^n_phenotype_rows\t118$' <<< "$a4" && grep -qP "^sample_exclusion\tEXCLUDE_SAMPLES ex.tsv: 3 sample\(s\) listed \(ids md5 ${XM}\); 2 of them among the 120 samples here, left out$" <<< "$a4" \
+        && grep -q $'^prs_validation_sample_exclusion\tNA\tNA\tNA\t120\t118\t2\t' "${TD}"/qcp/accounting.d/*.tsv \
+        && ok "PRS validation (real R): --sample_exclusions leaves the two listed samples out (120 -> 118), counted, and validation_analysis.tsv says so" \
+        || bad "prs exclusion: $r4 $(tail -3 <<< "$o4") | $a4"
+fi
+rm -f "${C}"/data/ex_*.tsv
+
 section "Study term of the survival models (1 Dec 2026): strata(study group) the main model, the covariate form for the lead SNPs, small study groups merged by enrolment period"
 # The settings, the task command lines and the launch (no R needed)
 out="$(SETTINGS_FILE=none bash -c 'source "$1/bin/run_record.sh"; printf "%s|%s|%s|[%s]" "$(rr_default COX_STUDY_TERM)" "$(rr_default MIN_EVENTS_PER_STUDY)" "$(rr_default STUDY_MERGE_OVERLAP)" "$(rr_default STUDY_PERIODS)"' _ "$C")"

@@ -280,7 +280,8 @@ stays. `HET_OUTLIERS=keep` keeps everyone: the sensitivity arm, `ARM=het_keep_al
 tables count the outliers they kept. The launcher puts the file's counts in `params.tsv` (`HET_FLAGS`) and the launch
 log, `summary.md` has a section "Heterozygosity outliers (QC-3)" with the accounting rows, and a launch with
 `HET_OUTLIERS=exclude` refuses a bundle without the file (the bundle checker accepts a bundle with or without it, as
-before). A unified `qc/flags_samples.tsv`, which the harmonization pipeline may add, is not read.
+before). The bundle's `qc/flags_samples.tsv` (1 Dec 2026) lists the heterozygosity outliers too; step 0 counts it with the
+other QC flags in the launch log (section 10, "Step 0"), and the rule still reads `qc/heterozygosity_flags.tsv`.
 
 **The study term of the survival traits (decided 1 Dec 2026).** The children come from four treatment studies
 (`study_group`: COG P9900, COG AALL0232/0331, St. Jude Total XV, REDIAL). The studies differ in protocol, era and
@@ -471,6 +472,8 @@ Each pair reports Wald and LRT p-values with Bonferroni over pairs and BH FDR.
 | Run label | (none) | `RUN_LABEL` (empty default) | a sensitivity arm's results go under `results/<RUN_LABEL>/` |
 | Relatives in the survival traits | `survival_relatedness` (`auto`), `survival_kin_thresh`, `survival_removed_warn_share`, `survival_tie_seed`, `unrelated_kinship` (RL-4: `UNRELATED_SET` per Tractor group, POOLED for GxG and PRS validation; section 11) | `SURVIVAL_RELATEDNESS` (built-in `unrelated`; this study `auto`; or `frailty`), `SURVIVAL_KIN_THRESH` (0.0884), `SURVIVAL_REMOVED_WARN_SHARE` (0.05), `SURVIVAL_TIE_SEED` (20261201); `arm.survival_frailty`, `arm.survival_unrelated` | decided 30 Nov 2026 (GW-11) and 1 Dec 2026 (RL-1, RL-2, the tie-break, auto): an unrelated set chosen within each analysis; per analysis Cox on it when at most 5 % of its candidates leave it, else coxme on the GRM, everyone (section 3); the other model as `ARM=survival_frailty` / `ARM=survival_unrelated`; a launch whose `SURVIVAL_RELATEDNESS` is not the settings file's needs a `RUN_LABEL`, so the primary results are not overwritten |
 | Heterozygosity outliers | (not applied: the Nextflow path reads no bundle) | `HET_OUTLIERS` (`exclude`, the default, or `keep`); `arm.het_keep_all` | decided 1 Dec 2026 (QC-3): the bundle's \|z\| > 4 outliers (`qc/heterozygosity_flags.tsv`) leave every analysis, the review group stays; `keep` is the sensitivity arm (`ARM=het_keep_all`); a launch whose `HET_OUTLIERS` is not the settings file's needs a `RUN_LABEL` |
+| Sex review | (none: the Nextflow path reads no bundle) | `SEX_COL` (`sex`), `SEX_CODES` (built-in `male:1,female:2`, PLINK's coding: to confirm for this study's export) | 2 Dec 2026: step 0 compares the bundle's sex check (`qc/sex_check.tsv`) with the phenotype file's sex and writes `results/qc/sex_review.tsv`; nobody is removed; a value of `SEX_COL` that `SEX_CODES` does not name stops the launch (section 10, "Step 0") |
+| Sample exclusions | (not applied) | `EXCLUDE_SAMPLES` (empty: nobody); `bin/make_exclusion_list.sh` writes the list from the sex review | 2 Dec 2026: a file of sample IDs, each with its reason; every listed sample leaves the GWAS, the unrelated sets, GxG and PRS validation, counted, and MR-MEGA checks its inputs were made with the list; an ID not in the cohort is refused; the list, with each reason, is kept in the run record; a launch whose list is not the settings file's needs a `RUN_LABEL` (section 10, "Step 0") |
 | Study term of the survival traits | (not passed: none, and every table says so) | `COX_STUDY_TERM` (built-in `none`; this study `strata`, or `covariate`), `MIN_EVENTS_PER_STUDY` (10), `STUDY_MERGE_OVERLAP` (`share`, or `years`), `STUDY_PERIODS` (built-in empty; this study `config/study_periods.tsv`; template `config/study_periods.template.tsv`); the column is `STUDY_GROUP_COL` | decided 1 Dec 2026 (section 3, "The study term"): the main model stratified on the study group, the covariate form for the lead SNPs beside it; a study group with too few events merged with a neighbouring study period, a merge without the periods refused; a launch whose `COX_STUDY_TERM` is not the settings file's needs a `RUN_LABEL`; the study column cannot also be `COX_STRATA`, in `COX_EXTRA_COVARIATES` or in `COVARIATES` (a `FACTOR_COVARIATES` entry on it is left out of the survival tasks); survival traits only |
 | Covariates | `covariate_cols`, `gxg_covariates` | `COVARIATES` (default: the bundle's `phenotypes/covariates.txt`, this study `sex, age_at_diagnosis, wbc_dx_log10, cyto_risk`, then `PC1..PC<N_PCS_MODEL>`) | the launcher refuses a name that is not a column, the adapter a non-numeric one that `FACTOR_COVARIATES` does not declare; the list used is written as `## covariates=` above every results table |
 | Categorical covariates | (none) | `FACTOR_COVARIATES` (this study `cyto_risk:favorable`) | `column:reference_level` or `column:@largest` (the level with the most analysed samples); 0/1 indicators for the other levels among the analysed samples, added to the model if `COVARIATES` lacks the column; the expansion is written as `## factor_covariates=` and filed as `adapter_factor_covariates` (INFO, with the count per level) |
@@ -608,7 +611,9 @@ flowchart TD
 ```
 
 Dashed steps are off by default and run only with their `RUN_*` variable set to `true`; every
-launch prints the ones it deferred. STEP 1a (one job, after step 0) runs whenever a survival trait runs with
+launch prints the ones it deferred. Before step 0's job is queued the launcher reads the bundle's sample QC itself (2 Dec
+2026): the QC flag tables, the sex review and the sample exclusions (`EXCLUDE_SAMPLES`), so their counts are in the launch
+log and `params.tsv`; nobody is removed by it (section 10, "Step 0"). STEP 1a (one job, after step 0) runs whenever a survival trait runs with
 `SURVIVAL_RELATEDNESS=auto` or `unrelated`; the survival GWAS arrays wait on it and each task reads its analysis's
 decision when it runs (so every survival task gets both inputs, the unrelated set and the GRM), the binary and
 quantitative ones do not wait (section 3). Steps 0b-0d (CP-16, `RUN_TRACTOR_PREP=true`) make the Tractor
@@ -709,10 +714,12 @@ Every launch of `slurm/submit_full_pipeline.sh` writes `results/run_record/<run_
 | `jobs.tsv` | the launcher | every job it submitted: label, job id |
 | `trace.d/*.tsv` | each task, for itself | one row per task (below) |
 | `trace.tsv` | the finalise job | all rows, plus `state`, `max_rss`, `elapsed` from `sacct`, `exit_from`, `task_status` |
-| `summary.md` | the finalise job | tasks per step: exit codes, strata skipped below `MIN_STRATUM_N`, largest MaxRSS, longest Elapsed; the tasks that did not exit 0; the adapter's totals; the QC assertions per id, with every FAIL and OVERRIDE; the relatives in the survival analyses (the rule, step 1a's counts, share, primary model and reason per analysis, the seed, the related pairs split across strata; at the top, where the frailty model is primary, or the warning when relatives are not few under `SURVIVAL_RELATEDNESS=unrelated`); the heterozygosity outliers (`HET_OUTLIERS`, the bundle's counts, the accounting rows per analysis); the lead SNPs and the validity floor (`lead_snps.tsv`); the lambda GC table |
+| `summary.md` | the finalise job | tasks per step: exit codes, strata skipped below `MIN_STRATUM_N`, largest MaxRSS, longest Elapsed; the tasks that did not exit 0; the adapter's totals; the QC assertions per id, with every FAIL and OVERRIDE; the relatives in the survival analyses (the rule, step 1a's counts, share, primary model and reason per analysis, the seed, the related pairs split across strata; at the top, where the frailty model is primary, or the warning when relatives are not few under `SURVIVAL_RELATEDNESS=unrelated`); the heterozygosity outliers (`HET_OUTLIERS`, the bundle's counts, the accounting rows per analysis); step 0's QC flags, sex review and sample exclusions (`QC_FLAGS`, `SEX_REVIEW`, `EXCLUDED_SAMPLES`, each excluded sample with its reason, the accounting rows per analysis); the lead SNPs and the validity floor (`lead_snps.tsv`); the lambda GC table |
 | `relatedness.tsv` | step 1a (`bin/unrelated_set.R`) | the decision table: per analysis (each stratum, and POOLED) `analysis`, `n_candidates`, `n_removed`, `n_kept`, `share_removed`, `primary` (unrelated or frailty), `kept_file`, `reason`; `##` lines: the mode, threshold, seed, subset, heterozygosity rule, the candidates, pairs by degree, related pairs split across strata, the kept and removed files, `frailty_primary=` (auto: where the frailty model is primary) or `warning=` (unrelated: where more than `SURVIVAL_REMOVED_WARN_SHARE` is removed) |
 | `lambda_gc.d/<trait>.tsv`, `lambda_gc.tsv` | each combine job; merged by the finalise job | genomic-control lambda per trait, stratum and P column (`P_JOINT`, `P_TOTAL`), with the number of P values and the QQ plot's path |
 | `lead_snps.d/<trait>.tsv`, `lead_snps.tsv` | each combine job; merged by the finalise job | per trait, stratum and P column: the model, `LEAD_SNP_P`, the variants below it, those left out as untestable (decision SP-3) and those listed |
+| `sex_review.tsv` | the launcher (2 Dec 2026) | step 0's sex review as this launch wrote it (also `results/qc/sex_review.tsv`; columns in `docs/SUMSTATS_SCHEMA.md`); header only when nothing is to review |
+| `excluded_samples.tsv` | the launcher, when `EXCLUDE_SAMPLES` is set (2 Dec 2026) | the samples this launch leaves out of every analysis, each with its reason; `##` lines: the list it was read from and who set it, `n`, `ids_md5`, the cohort it was checked against. Every job reads this copy, so the list cannot change under a running launch |
 | `qc/assertions.d/`, `qc/accounting.d/` | each step, for itself | one small file per QC verdict and per sample-accounting row (section 10) |
 | `qc/qc_assertions.tsv` | the finalise job | every verdict: `id`, `verdict` (`PASS`, `FAIL`, `INFO`, `OVERRIDE`), `n`, `message` |
 | `qc/sample_accounting.tsv` | the finalise job | samples at every join: `step`, `stratum`, `trait`, `chromosome`, `n_in`, `n_out`, `n_removed`, `reason` (the bundle's `qc/sample_accounting.tsv` columns, plus where) |
@@ -729,9 +736,9 @@ itself also holds `n_events` (survival; `n_cases` for a binary trait), `null_con
 `covariate_noop` with one study group), `n_study_groups`, `n_study_merges` and `n_study_sensitivity` (the lead SNPs
 refitted with the other form), `relatedness` (the model fitted: unrelated, frailty, grm, as_given), `relatedness_given`
 (`SURVIVAL_RELATEDNESS` as passed: auto, unrelated, frailty), `relatedness_share` (the analysis's share removed, from
-step 1a), `n_relatives_left_out`, `het_exclude` and `n_het_outliers_excluded`; `params.tsv` has `SURVIVAL_STUDY_TERM`,
-the study term in words, `SURVIVAL_ANALYSIS`, the relatedness rule in words, and `HET_FLAGS`, the bundle's
-heterozygosity counts; other steps have `NA` there. Each task writes its own file, so concurrent array tasks never write to the same
+step 1a), `n_relatives_left_out`, `het_exclude`, `n_het_outliers_excluded` and `n_excluded_samples` (`EXCLUDE_SAMPLES`);
+`params.tsv` has `SURVIVAL_STUDY_TERM`, the study term in words, `SURVIVAL_ANALYSIS`, the relatedness rule in words,
+`HET_FLAGS`, the bundle's heterozygosity counts, and step 0's `QC_FLAGS`, `SEX_REVIEW` and `EXCLUDED_SAMPLES` (section 10); other steps have `NA` there. Each task writes its own file, so concurrent array tasks never write to the same
 file. The row is written when the task starts, before the env is activated, and rewritten when it
 ends: a task that fails at activation still has a row, a task killed by Slurm's time limit records
 exit 143, and one killed outright (out of memory) gets its exit status from `sacct` (`exit_from`
@@ -797,13 +804,15 @@ record; the ingest's refusal already stops the launch through the job dependency
 Sample-accounting rows, in order: structure step `phenotype_to_fam` (bundle) or
 `phenotype_to_genotype` and `sample_include` (comparator), `duplicates`, `stratum`, `pc_merge`; step 1a
 `unrelated_set` (per analysis: each stratum, and POOLED); adapter
-`phenotype_input`, `stratum`, `tractor_join`, `sample_subset` (with `SAMPLE_SUBSET`), `het_outliers` (with the
+`phenotype_input`, `stratum`, `tractor_join`, `sample_subset` (with `SAMPLE_SUBSET`), `sample_exclusion` (with
+`EXCLUDE_SAMPLES`: the owner's list, below), `het_outliers` (with the
 heterozygosity flags: the outliers left out, or kept and counted), `unrelated_set` (a survival trait on its analysis's
 unrelated set), `grm_intersection`, `study_groups` (a survival trait with a study term: the
 groups, their events and the merges; no sample leaves),
 `landmark_eoi` (survival, `TIME_ORIGIN=eoi`), `complete_cases`,
 `min_stratum_n`, `model_n`; GxG `gxg_het_outliers`, `gxg_unrelated_set` (a survival trait whose analysis's primary
-model is the unrelated set), `gxg_sample_subset`, `gxg_landmark_eoi`; PRS validation `prs_validation_het_outliers`,
+model is the unrelated set), `gxg_sample_subset`, `gxg_landmark_eoi`, `gxg_sample_exclusion`; PRS validation
+`prs_validation_sample_exclusion`, `prs_validation_het_outliers`,
 `prs_validation_unrelated_set`, `prs_validation_sample_subset`, `prs_validation_landmark_eoi`. A phenotype row of a sample that was never genotyped is dropped
 before the PC merge, and counted; a genotyped sample left without PCs is a `FAIL`, not a silent
 `NA` carried into the GWAS.
@@ -829,6 +838,62 @@ has no gates.
 
 In R: `qc <- read.delim("results/run_record/<run_id>/qc/qc_assertions.tsv")`,
 `acc <- read.delim("results/run_record/<run_id>/qc/sample_accounting.tsv", na.strings = "NA")`.
+
+### Step 0: the sex review, the QC flags and the exclusion list (2 Dec 2026)
+
+The harmonization run checks each sample's sex from its own chip's chromosome X (`check_sex = true` there since 1 Dec
+2026) and flags, never removes; it also lists every sample and variant its QC checks flagged or removed
+(`qc/flags_samples.tsv`, `qc/flags_variants.tsv`; `docs/HANDOFF_CONTRACT.md`). The launcher reads these at every launch,
+before any job is queued (step 0's bundle intake), so the GWAS run says what the harmonization run flagged but kept, and
+the owner can decide whom to leave out. Nothing in it removes anyone.
+
+1. **The QC flags.** Counts per check and action (`flagged and kept`, `removed upstream`), for samples and for variants,
+   in the launch log (`QC flags:`) and `params.tsv` (`QC_FLAGS`). A flagged sample or variant stays in every analysis
+   unless `HET_OUTLIERS` (the heterozygosity outliers, read from `qc/heterozygosity_flags.tsv` as before) or
+   `EXCLUDE_SAMPLES` leaves it out. A bundle made before 1 Dec 2026 has no flag tables, and the line says so.
+2. **The sex review.** The bundle's `qc/sex_check.tsv` against the phenotype file's sex (`SEX_COL`, default `sex`, coded
+   per `SEX_CODES`, default `male:1,female:2`). `results/qc/sex_review.tsv` lists every sample the harmonization check
+   flagged (`PROBLEM`: the genotype sex is not the reported sex, or is ambiguous) and every sample whose genotype sex
+   (male, female or ambiguous) is not the phenotype file's, with both sexes, F, the informative X SNPs, the Y calls, the
+   chip and a reason in words (the columns: `docs/SUMSTATS_SCHEMA.md`). `TOO_FEW_X_SNPS` (no genotype sex) and an unknown
+   phenotype sex are not compared, and are counted. The counts go to the launch log (`Sex check:`) and `params.tsv`
+   (`SEX_REVIEW`); the file is rewritten at every launch (header only when nothing is to review) and copied into the run
+   record. A value of `SEX_COL` that `SEX_CODES` does not name stops the launch (the dry run warns): a review on the wrong
+   coding would list the wrong people; when most of the samples compared disagree, the log warns that the coding may be
+   the wrong way round. A phenotype file without `SEX_COL` gets a warning, and the review then lists the harmonization
+   check's `PROBLEM` samples only. Without `qc/sex_check.tsv` (a bundle made before 1 Dec 2026, or `check_sex = false`
+   upstream: its summary row says `off`) there is nothing to review, and the log says which.
+3. **The exclusion list.** The owner reads the review and chooses:
+
+   ```bash
+   bin/make_exclusion_list.sh --ids S002,S006 --out data/excluded_samples.tsv     # or --all; --append adds to a list
+   # the primary analysis: in config/gwas_settings.txt,   EXCLUDE_SAMPLES = data/excluded_samples.tsv
+   EXCLUDE_SAMPLES=data/excluded_samples.tsv RUN_LABEL=sex_excluded slurm/submit_full_pipeline.sh   # or a sensitivity run
+   ```
+
+   `EXCLUDE_SAMPLES` is a file of sample IDs, one per line, each with its reason (the format: `docs/SUMSTATS_SCHEMA.md`;
+   the helper takes the review's reason unless `--reason` gives one). The launch refuses (a dry run warns) a list it
+   cannot read, an ID given twice, an empty list, and an ID that is not a sample of the bundle (its `.fam`), naming them.
+   It writes the list it applies, each ID with its reason, into the run record (`excluded_samples.tsv`; `params.tsv`
+   `EXCLUDED_SAMPLES`, with the count and the md5 of the IDs; a table in `summary.md`), and every job reads that copy. The
+   listed samples leave every analysis that reads samples, each counted: the GWAS (every trait; accounting step
+   `sample_exclusion` and `## sample_exclusion=` above every table, before the heterozygosity outliers and the unrelated
+   set), step 1a's unrelated sets (they are not candidates, so none costs a relative a place; `## sample_exclusion=` in
+   `relatedness.tsv`), GxG (`gxg_sample_exclusion`) and PRS validation (`prs_validation_sample_exclusion`). MR-MEGA's
+   inputs are the strata's GWAS tables: STEP 2b refuses a table whose `## sample_exclusion=` names another list (e.g. one
+   left from an earlier launch for a stratum now skipped below `MIN_STRATUM_N`). As for `HET_OUTLIERS`, a list other than
+   the settings file's needs a `RUN_LABEL`, so the primary results are not overwritten. The structure (PCs, GRM,
+   kinship) is the bundle's and is not recomputed: an excluded sample's rows are simply not used.
+
+**The bundle checker** (`bin/check_handoff_bundle.sh`, run by hand before a launch, as before) validates these files
+when they are there, as the harmonization pipeline's copy does: its sections 7 (the flag tables and the QC summary), 7b
+(`qc/sex_check.tsv`), 7c (`qc/platform_frequency.tsv`) and 8 (`reports/`), ported on 2 Dec 2026 from that copy at its
+commit b1eb603, each section naming the commit it came from, so the two copies can be compared. The flag tables and the
+summary come together and must agree with each other and with the bundle; `qc/sex_check.tsv` is one row per `.fam`
+sample in `.fam` order with a known status, its `PROBLEM` samples the `sex_check` rows of the flag table, required when
+the summary's `sex_check` row is `flag` and refused when it is `off`; `qc/platform_frequency.tsv` likewise for
+`platform_frequency`; `reports/` when the manifest says `# reports yes`. A bundle made before 1 Dec 2026, without any of
+them, is accepted as before (the harmonization copy refuses it), and the ACCEPTED line says so.
 
 ## 11. Not done yet
 
@@ -890,8 +955,15 @@ Recorded here so that what is missing is not mistaken for what is done. Each ite
   variant. Tables written before 1 Dec 2026 have no `TESTABLE_JOINT` (a joint-test list is then not filtered, and says
   so) and no `SE_P_*` (pooled on the model SE, and said so).
 - **Heterozygosity outliers (QC-3, 1 Dec 2026): what is not done.** The Nextflow path reads no handoff bundle and
-  applies no heterozygosity flags (its QC is its own). The unified `qc/flags_samples.tsv` the harmonization pipeline
-  may add later is not read: the rule reads `qc/heterozygosity_flags.tsv` only.
+  applies no heterozygosity flags (its QC is its own). The bundle's `qc/flags_samples.tsv` (1 Dec 2026) is counted at
+  step 0 but not used by the rule: it reads `qc/heterozygosity_flags.tsv` only.
+- **Step 0's sex review and the sample exclusions (2 Dec 2026): what is not done.** (1) The Nextflow path reads no
+  bundle: it writes no sex review and does not apply `EXCLUDE_SAMPLES`. (2) The structure is not recomputed without the
+  excluded samples: the bundle's PCs and GRM keep them, as for the heterozygosity outliers; the comparator
+  (`STRUCTURE_SOURCE=compute`) still runs PC-AiR on everyone. (3) How the phenotype file codes sex is in neither contract:
+  `SEX_CODES` defaults to PLINK's 1 = male, 2 = female and is to be confirmed for this study's export (a code it does not
+  name stops the launch; a reversed coding only warns). (4) The launcher does not run the bundle checker: the review reads
+  `qc/sex_check.tsv` as shipped. (5) The list is cohort-wide: no exclusion per trait or per stratum.
 - **PRS validation and GxG** now count from the landmark, apply `SAMPLE_SUBSET` and (GxG) the factor
   covariates and `COX_EXTRA_COVARIATES` (17 Nov 2026); neither stratifies on `COX_STRATA`, which is off by
   default. GxG's own ancestry grouping (`PRIMARY_ANCESTRIES`, the GRAF-ANC code table) is still written in

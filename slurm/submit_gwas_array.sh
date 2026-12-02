@@ -28,6 +28,7 @@
 # Either coxme route stops if coxme is not installed.
 # Heterozygosity outliers (QC-3, 1 Dec 2026): HET_OUTLIERS=exclude leaves the bundle's |z| > 4 outliers
 # (qc/heterozygosity_flags.tsv) out of every trait, the review group stays; keep (ARM=het_keep_all) keeps everyone.
+# The owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026): every sample of the list leaves every trait.
 #
 # Usage (normally submitted by slurm/submit_full_pipeline.sh; by hand, from the repo root,
 # with the site arguments of docs/HPC_SITE.md "Submitting one script by hand"):
@@ -289,6 +290,10 @@ elif [[ -s "${HET_FLAGS}" ]]; then
 else
     CMD+=(--het_exclude none)
 fi
+# The owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026): every listed sample leaves every trait (the launch's copy
+# of the list, in its run record)
+EXCL_FILE="$(exclusion_file)"
+[[ -n "${EXCL_FILE}" ]] && CMD+=(--sample_exclusions "${EXCL_FILE}")
 CMD+=(--covariates "${COVARIATES}"
     --stratum "${STRATUM}"
     --min_stratum_n "${MIN_STRATUM_N:-$(rr_default MIN_STRATUM_N)}"
@@ -330,6 +335,7 @@ INPUTS=("${PHENO}" "${REL_INPUTS[@]}" "${ANC_FILE}" "${STRATA_FILE}" "${TRACTOR_
 [[ -n "${VARIANT_INCLUDE}" ]] && INPUTS+=("${VARIANT_INCLUDE}")
 [[ -n "${STUDY_PERIODS_IN}" ]] && INPUTS+=("${STUDY_PERIODS_IN}")
 [[ -n "${HET_IN}" ]] && INPUTS+=("${HET_IN}")
+[[ -n "${EXCL_FILE}" ]] && INPUTS+=("${EXCL_FILE}")
 [[ -f "${ANC_INDEX_MAP}" ]] && INPUTS+=("${ANC_INDEX_MAP}")
 rr_args "$(print_cmd "${CMD[@]}")" "${INPUTS[@]}"
 rr_sidecar "${RESULTS_DIR}/chr${CHR}.run_counts.tsv"

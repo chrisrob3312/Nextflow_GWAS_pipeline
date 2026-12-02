@@ -215,6 +215,13 @@ if [[ -z "${RUN_LABEL:-}" ]]; then
     _het_primary="$(gs_value HET_OUTLIERS || (unset ARM; rr_default HET_OUTLIERS))"
     [[ "${HET_OUTLIERS}" == "${_het_primary}" ]] \
         || { echo "REFUSED: HET_OUTLIERS=${HET_OUTLIERS}, but this study's primary analysis is HET_OUTLIERS=${_het_primary} (${GS_FILE:-the built-in default}): run it as an arm (ARM=het_keep_all writes results/het_keep_all/) or with a RUN_LABEL, so the primary results are not overwritten" >&2; exit 2; }
+    # EXCLUDE_SAMPLES (2 Dec 2026), the same way: another sample exclusion list than the settings file's is another
+    # sample set, so a RUN_LABEL (or an arm); the primary analysis's list goes in the settings file
+    _abs() { [[ -z "$1" || "$1" == /* ]] && printf '%s' "$1" || printf '%s/%s' "${REPO}" "$1"; }
+    _ex_primary="$(gs_value EXCLUDE_SAMPLES || (unset ARM; rr_default EXCLUDE_SAMPLES))"
+    _ex_here="${EXCLUDE_SAMPLES}"; [[ -n "${_ex_here}" ]] || _ex_here="(empty)"
+    [[ "$(_abs "${EXCLUDE_SAMPLES}")" == "$(_abs "${_ex_primary}")" ]] \
+        || { echo "REFUSED: EXCLUDE_SAMPLES=${_ex_here}, but this study's primary analysis has EXCLUDE_SAMPLES=${_ex_primary:-(empty: nobody)} (${GS_FILE:-the built-in default}): put the list in the settings file to make it the primary analysis, or launch with a RUN_LABEL, so the primary results are not overwritten" >&2; exit 2; }
 fi
 # SAMPLE_SUBSET (decided 17 Nov 2026): a sub-cohort analysis (e.g. study_group=REDIAL, or an MRD arm)
 # must not overwrite the full-cohort results, so it needs its own RUN_LABEL (an ARM gives its label).
@@ -453,6 +460,136 @@ if [[ "${HET_OUTLIERS}" == exclude && -z "${HET_FLAGS_DESC}" ]]; then
     if [[ $DRY_RUN == 1 ]]; then echo "WARNING: missing ${HET_FLAGS_FILE} (HET_OUTLIERS=exclude reads it; a launch would refuse)"
     else echo "REFUSED: missing ${HET_FLAGS_FILE}: HET_OUTLIERS=exclude (QC-3) leaves the bundle's heterozygosity outliers out of every analysis and reads them there; set HET_OUTLIERS=keep with a RUN_LABEL to run with everyone" >&2; exit 2; fi
 fi
+# ---------------------------------------------------------------------------
+# Step 0's bundle intake (2 Dec 2026; docs/WORKFLOW.md section 10, "Step 0: the sex review, the QC flags and the
+# exclusion list"), read here at launch so the counts are in this log and in params.tsv (QC_FLAGS, SEX_REVIEW,
+# EXCLUDED_SAMPLES). Nothing here removes anyone: the owner reviews results/qc/sex_review.tsv and chooses, with
+# EXCLUDE_SAMPLES (bin/make_exclusion_list.sh writes the list).
+# ---------------------------------------------------------------------------
+# 1. What the harmonization run flagged (qc/flags_samples.tsv, qc/flags_variants.tsv; a bundle made before 1 Dec 2026 has
+#    neither): counts per check and action. A flagged (kept) sample or variant stays in this run unless HET_OUTLIERS
+#    (heterozygosity, from qc/heterozygosity_flags.tsv, above) or EXCLUDE_SAMPLES leaves it out.
+flag_counts() {   # FILE: "<n> flagged and kept (<check> <n>, ...), <n> removed upstream (<check> <n>, ...)"
+    awk -F'\t' 'NR == 1 {next}
+        { a = ($6 == "remove") ? "r" : "f"; if (!((a, $2) in n)) order[a, ++m[a]] = $2; n[a, $2]++; t[a]++ }
+        END { for (j = 1; j <= 2; j++) { a = (j == 1) ? "f" : "r"; s = ""
+                  for (i = 1; i <= m[a]; i++) s = s (i > 1 ? ", " : "") order[a, i] " " n[a, order[a, i]]
+                  printf "%s%d %s%s", (j > 1 ? ", " : ""), t[a] + 0, (a == "f" ? "flagged and kept" : "removed upstream"), (s == "" ? "" : " (" s ")") } }' "$1"
+}
+if [[ -s "${HANDOFF_DIR}/qc/flags_samples.tsv" && -s "${HANDOFF_DIR}/qc/flags_variants.tsv" ]]; then
+    QC_FLAGS_DESC="samples $(flag_counts "${HANDOFF_DIR}/qc/flags_samples.tsv"); variants $(flag_counts "${HANDOFF_DIR}/qc/flags_variants.tsv") (the bundle's qc/flags_samples.tsv and qc/flags_variants.tsv; what is flagged stays in this run unless HET_OUTLIERS or EXCLUDE_SAMPLES leaves it out)"
+else
+    QC_FLAGS_DESC="none in the bundle (no qc/flags_samples.tsv and qc/flags_variants.tsv: a bundle made before 1 Dec 2026)"
+fi
+# 2. The sex review: the harmonization sex check (qc/sex_check.tsv, one row per sample: the genotype sex from the chip's
+#    chromosome X against the reported sex) against the phenotype file's sex (SEX_COL, coded per SEX_CODES). Listed in
+#    results/qc/sex_review.tsv (shared by every RUN_LABEL, as step 0's outputs are; a copy in the run record): every
+#    sample the harmonization check flagged (PROBLEM), and every sample whose genotype sex (male, female or ambiguous)
+#    is not the phenotype file's; not compared: TOO_FEW_X_SNPS (no genotype sex) and an unknown phenotype sex. A value
+#    of SEX_COL that SEX_CODES does not name is a problem (the dry run warns, a launch refuses): a review on the wrong
+#    coding would list the wrong people.
+SEX_CHECK_FILE="${HANDOFF_DIR}/qc/sex_check.tsv"; SEX_REVIEW="${REPO}/results/qc/sex_review.tsv"
+SEX_PROBLEMS=(); SEX_WARN=""; SEX_REVIEW_ROWS=""; declare -A SX=([nrow]=0)
+SEX_REVIEW_HDR=$'sample_id\tplatform\tgenotype_sex\tphenotype_sex\treported_sex\treported_sex_source\tF\tx_snps\ty_calls\tsex_check_status\tflagged_by\treason'
+_sx_summary="$(awk -F'\t' 'NR > 1 && $3 == "sex_check" {print $6; exit}' "${HANDOFF_DIR}/qc/qc_summary.tsv" 2>/dev/null || true)"
+if [[ -s "${SEX_CHECK_FILE}" ]]; then
+    _sx_codes="$(tr ',' '\n' <<< "${SEX_CODES}" | awk -F: '{ k[$1]++; n = split($2, v, "/")
+            for (i = 1; i <= n; i++) { if ((v[i] in seen) && p == "") p = "the value " v[i] " is given twice"; seen[v[i]] = 1 }
+            if ($1 != "male" && $1 != "female" && $1 != "unknown" && p == "") p = $1 " is not male, female or unknown" }
+        END { if (p == "" && (!k["male"] || !k["female"])) p = "it must name the codes of male and female"; if (p != "") print p }')"
+    [[ -z "${_sx_codes}" ]] || SEX_PROBLEMS+=("SEX_CODES=${SEX_CODES}: ${_sx_codes} (use male:<value>,female:<value>[,unknown:<value>])")
+    _sx_pheno="${PHENO_SOURCE}"; [[ -s "${_sx_pheno}" ]] || _sx_pheno=/dev/null
+    # R lines: the review's rows; C lines: key, value (the counts)
+    _sx_out="$(awk -v codes="${SEX_CODES}" -v col="${SEX_COL}" '
+        BEGIN { FS = OFS = "\t"; n = split(codes, parts, ",")
+                for (i = 1; i <= n; i++) { k = parts[i]; sub(/:.*/, "", k); v = parts[i]; sub(/^[^:]*:/, "", v)
+                    m = split(v, vs, "/"); for (j = 1; j <= m; j++) code[vs[j]] = k }
+                src["reported_sex_file"] = "from the reported-sex file"; src["fam"] = "from the input .fam"; src["none"] = "no source" }
+        FILENAME == ARGV[1] && FNR == 1 { for (i = 1; i <= NF; i++) { if ($i == "sample_id") ic = i; if ($i == "IID") iic = i; if ($i == col) sc = i }
+                                          if (!ic) ic = iic; next }
+        FILENAME == ARGV[1] { if (!ic || !sc) next; v = $sc; gsub(/^[ \t]+|[ \t\r]+$/, "", v)
+                              if (v == "" || v == "NA") s = "unknown"; else if (v in code) s = code[v]
+                              else { s = "unknown"; nbad++; if (badv == "") { badv = v; badid = $ic } }
+                              psex[$ic] = s; pval[$ic] = (v == "" ? "empty" : v); next }
+        FNR == 1 { next }
+        { id = $1; st = $9; gs = $5; ntot++; cnt[st]++
+          ps = !sc ? "unknown" : ((id in psex) ? psex[id] : "not in the phenotype file"); if (sc && !(id in psex)) nmiss++
+          called = (gs == "male" || gs == "female" || gs == "ambiguous"); known = (ps == "male" || ps == "female")
+          prob = (st == "PROBLEM"); dis = called && known && gs != ps
+          if (called && known) { ncmp++; if (gs == ps) nagree++ } else if (called) nunk++
+          if (dis) { ndis++; if (gs == "ambiguous") namb++ }
+          if (!prob && !dis) next
+          g = (gs == "ambiguous") ? "the genotypes do not clearly say male or female (chromosome X F " $6 ", ambiguous)" : "the genotypes say " gs " (chromosome X F " $6 ")"
+          p = "the phenotype file says " ps " (" col " = " pval[id] ")"
+          if (prob && dis) { fb = "both"; nboth++; r = "flagged by the harmonization sex check: " g ", but the reported sex is " $3 " (" src[$4] "); " p ", which the genotypes do not say either" }
+          else if (prob) { fb = "sex_check"; r = "flagged by the harmonization sex check: " g ", but the reported sex is " $3 " (" src[$4] "); " \
+                           (known ? p ", as the genotypes do" : "the phenotype file has no sex for it (" (!sc ? "no column " col : ((id in psex) ? col " = " pval[id] : "not in the phenotype file")) ")") }
+          else { fb = "phenotype"; r = g ", but " p "; the harmonization sex check did not flag it (" st (st == "OK" ? ": the reported sex is " $3 ", " src[$4] : ": no reported sex upstream") ")" }
+          nrow++; print "R", id, $2, gs, ps, $3, $4, $6, $7, $8, st, fb, r }
+        END { print "C", "nrow", nrow + 0; print "C", "problem", cnt["PROBLEM"] + 0; print "C", "disagree", ndis + 0; print "C", "ambiguous", namb + 0
+              print "C", "both", nboth + 0; print "C", "ok", cnt["OK"] + 0; print "C", "no_reported", cnt["NO_REPORTED_SEX"] + 0
+              print "C", "too_few", cnt["TOO_FEW_X_SNPS"] + 0; print "C", "total", ntot + 0; print "C", "compared", ncmp + 0; print "C", "agree", nagree + 0
+              print "C", "unknown", nunk + 0; print "C", "not_in_pheno", nmiss + 0; print "C", "nbad", nbad + 0; print "C", "badv", badv; print "C", "badid", badid
+              print "C", "has_col", (sc ? 1 : 0) }' "${_sx_pheno}" "${SEX_CHECK_FILE}")"
+    while IFS=$'\t' read -r _t _k _v; do [[ "${_t}" == C ]] && SX[${_k}]="${_v}"; done <<< "${_sx_out}"
+    SEX_REVIEW_ROWS="$(awk '/^R\t/ {print substr($0, 3)}' <<< "${_sx_out}")"
+    if [[ "${SX[has_col]}" != 1 ]]; then
+        SEX_WARN="the phenotype file ${PHENO_SOURCE} has no column ${SEX_COL} (SEX_COL): the sex review lists the harmonization check's PROBLEM samples only, compared with no phenotype sex"
+    elif [[ "${SX[nbad]}" -gt 0 ]]; then
+        SEX_PROBLEMS+=("SEX_COL=${SEX_COL}: ${SX[nbad]} value(s) of ${PHENO_SOURCE} are not coded by SEX_CODES=${SEX_CODES}, e.g. '${SX[badv]}' (sample ${SX[badid]}): set SEX_CODES to the phenotype file's coding (male:<value>,female:<value>[,unknown:<value>]; NA or empty is unknown), or the sex review compares the wrong sexes")
+    elif [[ "${SX[compared]}" -ge 4 && $(( 2 * (SX[disagree] - SX[ambiguous]) )) -gt "${SX[compared]}" ]]; then
+        SEX_WARN="the genotype sex disagrees with ${SEX_COL} for $(( SX[disagree] - SX[ambiguous] )) of the ${SX[compared]} samples compared: is SEX_CODES=${SEX_CODES} the phenotype file's coding the right way round?"
+    fi
+    SEX_REVIEW_DESC="${SX[nrow]} sample(s) to review in results/qc/sex_review.tsv: ${SX[problem]} flagged by the harmonization sex check (PROBLEM), ${SX[disagree]} whose genotype sex is not the phenotype file's ${SEX_COL} (${SX[ambiguous]} of them ambiguous), ${SX[both]} both; qc/sex_check.tsv: ${SX[total]} samples, OK ${SX[ok]}, PROBLEM ${SX[problem]}, NO_REPORTED_SEX ${SX[no_reported]}, TOO_FEW_X_SNPS ${SX[too_few]} (no genotype sex: not compared); ${SEX_COL} compared for ${SX[compared]} (${SX[agree]} agree), unknown for ${SX[unknown]}; nobody is removed (EXCLUDE_SAMPLES, bin/make_exclusion_list.sh)"
+elif [[ "${_sx_summary}" == flag ]]; then
+    SEX_PROBLEMS+=("${HANDOFF_DIR}/qc/qc_summary.tsv says the sex check ran (sex_check flag), but ${SEX_CHECK_FILE} is missing (bin/check_handoff_bundle.sh refuses this bundle)")
+    SEX_REVIEW_DESC="missing: qc/qc_summary.tsv says the sex check ran, but there is no qc/sex_check.tsv"
+elif [[ "${_sx_summary}" == off ]]; then
+    SEX_REVIEW_DESC="not checked: the harmonization run did not check sex (qc/qc_summary.tsv: sex_check off, check_sex = false); nothing to review"
+else
+    SEX_REVIEW_DESC="no qc/sex_check.tsv in the bundle (a bundle made before 1 Dec 2026): nothing to review"
+fi
+# 3. The owner's sample exclusions (EXCLUDE_SAMPLES; bin/make_exclusion_list.sh writes the list from the sex review):
+#    read as every job reads it (exclusion_rows, bin/slurm_utils.sh), every ID checked against the cohort (the bundle's
+#    .fam, else the phenotype file); an unreadable list, an ID twice, an empty list or an ID not in the cohort is a
+#    problem (the dry run warns, a launch refuses). The launch keeps a copy, each ID with its reason, in its run record
+#    (excluded_samples.tsv), and every job reads that copy (GWAS_EXCLUDE_FILE), so the list cannot change under a run.
+unset GWAS_EXCLUDE_FILE
+EXCL_PROBLEMS=(); EXCL_ROWS=""; EXCL_PATH=""; EXCL_MD5=""; EXCL_COHORT=""
+EXCL_DESC="none (EXCLUDE_SAMPLES not set)"
+if [[ -n "${EXCLUDE_SAMPLES}" ]]; then
+    EXCL_PATH="${EXCLUDE_SAMPLES}"; [[ "${EXCL_PATH}" == /* ]] || EXCL_PATH="${REPO}/${EXCL_PATH}"
+    if ! _ex_out="$(exclusion_rows "${EXCL_PATH}" 2>&1)"; then
+        EXCL_PROBLEMS+=("EXCLUDE_SAMPLES=${EXCLUDE_SAMPLES}: ${EXCL_PATH} $(tail -1 <<< "${_ex_out}")")
+    elif [[ -z "${_ex_out}" ]]; then
+        EXCL_PROBLEMS+=("EXCLUDE_SAMPLES=${EXCLUDE_SAMPLES}: ${EXCL_PATH} lists no sample (unset EXCLUDE_SAMPLES to leave nobody out)")
+    else
+        EXCL_ROWS="${_ex_out}"
+        if [[ -s "${HANDOFF_DIR}/genotypes/cohort.hardcall.maf01.fam" ]]; then
+            EXCL_COHORT="${HANDOFF_DIR}/genotypes/cohort.hardcall.maf01.fam"; _ex_ids="$(awk '{print $2}' "${EXCL_COHORT}")"
+        elif [[ -s "${PHENO_SOURCE}" ]]; then
+            EXCL_COHORT="${PHENO_SOURCE}"
+            _ex_ids="$(awk -F'\t' 'NR == 1 {for (i = 1; i <= NF; i++) {if ($i == "sample_id") c = i; if ($i == "IID" && !d) d = i}; if (!c) c = d; next} c {print $c}' "${PHENO_SOURCE}")"
+        fi
+        if [[ -z "${EXCL_COHORT}" ]]; then
+            EXCL_PROBLEMS+=("EXCLUDE_SAMPLES=${EXCLUDE_SAMPLES}: no cohort to check the IDs against (neither ${HANDOFF_DIR}/genotypes/cohort.hardcall.maf01.fam nor ${PHENO_SOURCE})")
+        else
+            _ex_unknown="$(awk -F'\t' 'NR == FNR {c[$1] = 1; next} !($1 in c) {print $1 " (line " $3 ")"}' <(printf '%s\n' "${_ex_ids}") <(printf '%s\n' "${EXCL_ROWS}"))"
+            if [[ -n "${_ex_unknown}" ]]; then
+                _ex_nu="$(wc -l <<< "${_ex_unknown}")"; _ex_more=""; [[ "${_ex_nu}" -le 5 ]] || _ex_more=", ..."
+                EXCL_PROBLEMS+=("EXCLUDE_SAMPLES=${EXCLUDE_SAMPLES}: ${_ex_nu} ID(s) are not samples of the cohort (${EXCL_COHORT}): $(head -5 <<< "${_ex_unknown}" | paste -sd, - | sed 's/,/, /g')${_ex_more} (a typo, or a list made for another bundle?)")
+            fi
+        fi
+        EXCL_MD5="$(cut -f1 <<< "${EXCL_ROWS}" | LC_ALL=C sort -u | md5sum | cut -d' ' -f1)"
+        _ex_n="$(wc -l <<< "${EXCL_ROWS}")"
+        _ex_rev="$(awk -F'\t' 'NR == FNR {if ($1 != "") r[$1] = 1; next} ($1 in r) {k++} END {print k + 0}' <(printf '%s\n' "${SEX_REVIEW_ROWS}") <(printf '%s\n' "${EXCL_ROWS}"))"
+        EXCL_DESC="${_ex_n} sample(s) of ${EXCL_PATH} (ids md5 ${EXCL_MD5}; ${_ex_rev} of them in this launch's sex review) leave the GWAS, the unrelated sets, GxG and PRS validation (the MR-MEGA inputs are checked against it), each with its reason in the run record's excluded_samples.tsv"
+    fi
+fi
+for _p in ${SEX_PROBLEMS[@]+"${SEX_PROBLEMS[@]}"} ${EXCL_PROBLEMS[@]+"${EXCL_PROBLEMS[@]}"}; do
+    if [[ $DRY_RUN == 1 ]]; then echo "WARNING: ${_p} (a launch would refuse)"; else echo "REFUSED: ${_p}" >&2; _refuse=1; fi
+done
+[[ -z "${_refuse:-}" ]] || exit 2
 # Covariates (CP-08): unset means the study's list plus PC1..PC5, resolved once here so every job
 # uses the same list and params.tsv records it (set_by bundle). Every name must be a column the
 # models will see: a PC in the PC files step 0 lays out (or one of the N_PCS PCs it computes),
@@ -517,6 +654,8 @@ RR_EXTRA_PARAMS="$(printf 'SURVIVAL_COLUMNS\t%s\tderived\nHANDOFF_DIR\t%s\tderiv
     "$(IFS=,; echo "${SURV_COLS[*]:-none}")" "${HANDOFF_DIR}" "${GS_FILE:-none}")"
 # The heterozygosity flags (QC-3): what the bundle flags, and what this launch does with it
 RR_EXTRA_PARAMS+="$(printf '\nHET_FLAGS\t%s\tderived' "$([[ "${HET_OUTLIERS}" == exclude ]] && echo "outliers excluded" || echo "everyone kept (HET_OUTLIERS=keep)"): ${HET_FLAGS_DESC:-no ${HET_FLAGS_FILE}}")"
+# Step 0's bundle intake (2 Dec 2026): what the harmonization run flagged, the sex review, the sample exclusions
+RR_EXTRA_PARAMS+="$(printf '\nQC_FLAGS\t%s\tderived\nSEX_REVIEW\t%s\tderived\nEXCLUDED_SAMPLES\t%s\tderived' "${QC_FLAGS_DESC}" "${SEX_REVIEW_DESC}" "${EXCL_DESC}")"
 # The landmark's column (TIME_ORIGIN=eoi): the GWAS, PRS validation and GxG all count from it
 if [[ ${#SURV_COLS[@]} -gt 0 && "${TIME_ORIGIN}" == eoi ]]; then
     RR_EXTRA_PARAMS+="$(printf '\nEOI_COLUMN\t%s\tderived' "${EOI_COL}")"
@@ -566,6 +705,29 @@ export GWAS_RUN_ID GWAS_RUN_DIR
 # Every job of this launch files its QC verdicts and sample counts here (CP-11; bin/qc_assert.R)
 export GWAS_QC_DIR="${GWAS_RUN_DIR}/qc"
 [[ $DRY_RUN == 1 ]] || rr_write_launch_record "${GWAS_RUN_DIR}" "$0" "$@"
+# Step 0's bundle intake, written now that nothing refuses the launch any more: the sex review (always rewritten, so a
+# review of another bundle is never left behind; header only without a sex check), a copy in the run record, and the
+# sample exclusions this launch applies (excluded_samples.tsv, each ID with its reason), which every job reads
+if [[ $DRY_RUN == 0 ]]; then
+    mkdir -p "$(dirname "${SEX_REVIEW}")"
+    { printf "## table=step 0's sex review (2 Dec 2026): the samples to look at before choosing exclusions; nobody is removed\n"
+      printf "## rule=listed: every sample the harmonization sex check flagged (status PROBLEM: the genotype sex is not the reported sex, or is ambiguous), and every sample whose genotype sex (male, female or ambiguous) is not the phenotype file's sex; not compared: TOO_FEW_X_SNPS (no genotype sex) and an unknown phenotype sex\n"
+      printf '## sex_check=%s\n' "$([[ -s "${SEX_CHECK_FILE}" ]] && echo "${SEX_CHECK_FILE}" || echo "none: ${SEX_REVIEW_DESC}")"
+      printf '## phenotype=%s, column %s (SEX_COL), coded %s (SEX_CODES)\n' "${PHENO_SOURCE}" "${SEX_COL}" "${SEX_CODES}"
+      printf '## counts=%s\n## run=%s\n' "${SEX_REVIEW_DESC}" "${GWAS_RUN_ID}"
+      printf '## next=to leave samples out of every analysis: bin/make_exclusion_list.sh --review results/qc/sex_review.tsv --all (or --ids ID,...) --out <list>, then EXCLUDE_SAMPLES=<list> in the settings file (or with a RUN_LABEL)\n'
+      printf '%s\n' "${SEX_REVIEW_HDR}"
+      [[ -z "${SEX_REVIEW_ROWS}" ]] || printf '%s\n' "${SEX_REVIEW_ROWS}"; } > "${SEX_REVIEW}.tmp.$$" && mv -f "${SEX_REVIEW}.tmp.$$" "${SEX_REVIEW}"
+    cp "${SEX_REVIEW}" "${GWAS_RUN_DIR}/sex_review.tsv"
+    if [[ -n "${EXCL_ROWS}" ]]; then
+        export GWAS_EXCLUDE_FILE="${GWAS_RUN_DIR}/excluded_samples.tsv"
+        { printf "## table=the samples this launch leaves out of every analysis (EXCLUDE_SAMPLES, 2 Dec 2026), each with its reason; every job reads this copy\n"
+          printf '## source=%s (EXCLUDE_SAMPLES, set by %s)\n## n=%s\n## ids_md5=%s\n## cohort=every ID is a sample of %s\n' \
+              "${EXCL_PATH}" "${RR_SET_BY[EXCLUDE_SAMPLES]}" "$(wc -l <<< "${EXCL_ROWS}")" "${EXCL_MD5}" "${EXCL_COHORT}"
+          printf 'sample_id\treason\n'
+          awk -F'\t' -v OFS='\t' '{print $1, ($2 == "" ? "(no reason given)" : $2)}' <<< "${EXCL_ROWS}"; } > "${GWAS_EXCLUDE_FILE}"
+    fi
+fi
 
 trait_model() {
     if trait_is_survival "$1"; then echo survival
@@ -587,6 +749,10 @@ echo "Logs:      ${LOG_DIR}"
 echo "Results:   ${GWAS_RESULTS}${RUN_LABEL:+ (RUN_LABEL=${RUN_LABEL})}"
 echo "Settings:  ${GS_FILE:-none (built-in defaults; SETTINGS_FILE)}${ARM:+ (ARM=${ARM})}"
 echo "Het. QC:   HET_OUTLIERS=${HET_OUTLIERS}: $([[ "${HET_OUTLIERS}" == exclude ]] && echo "the outliers leave every analysis, the review group stays" || echo "everyone kept (the sensitivity arm)"); ${HET_FLAGS_DESC:-no ${HET_FLAGS_FILE}}"
+echo "QC flags:  ${QC_FLAGS_DESC}"
+echo "Sex check: ${SEX_REVIEW_DESC}"
+[[ -z "${SEX_WARN}" ]] || echo "WARNING: ${SEX_WARN}"
+echo "Excluded:  EXCLUDE_SAMPLES: ${EXCL_DESC}"
 [[ -z "${SURVIVAL_ANALYSIS}" ]] || echo "Survival:  SURVIVAL_RELATEDNESS=${SURVIVAL_RELATEDNESS}: ${SURVIVAL_ANALYSIS}"
 [[ -z "${SURVIVAL_ANALYSIS}" ]] || echo "Study term: COX_STUDY_TERM=${COX_STUDY_TERM}: ${SURVIVAL_STUDY_TERM}"
 if [[ ${STUDY_TERM_ON} == 1 && "${SAMPLE_SUBSET%%=*}" == "${STUDY_GROUP_COL}" && "${SAMPLE_SUBSET#*=}" != *,* ]]; then
@@ -643,6 +809,11 @@ submit() {
 # STEP 0: GENESIS PC-AiR + PC-Relate (ancestry PCs + GRM for EVERY model)
 # ============================================================================
 echo ""
+echo "STEP 0: the bundle's sample QC (read at launch; nobody is removed by it)"
+echo "  Sex review: ${SEX_REVIEW} ($([[ $DRY_RUN == 1 ]] && echo "dry run: not written" || echo "written; a copy in the run record")): ${SX[nrow]} sample(s) to review"
+if [[ -n "${EXCL_ROWS}" ]]; then
+    echo "  Sample exclusions: $(wc -l <<< "${EXCL_ROWS}") sample(s) of ${EXCL_PATH} leave every analysis; $([[ $DRY_RUN == 1 ]] && echo "the run record's excluded_samples.tsv (dry run: not written)" || echo "every job reads ${GWAS_EXCLUDE_FILE}")"
+fi
 echo "STEP 0: Submitting structure (${STRUCTURE_SOURCE}: $([[ ${STRUCTURE_SOURCE} == bundle ]] && echo "ingest from ${HANDOFF_DIR}" || echo "PC-AiR / PC-Relate"))..."
 DEPEND_PCAIR=""
 if [[ "${SKIP_PCAIR}" != "true" ]]; then

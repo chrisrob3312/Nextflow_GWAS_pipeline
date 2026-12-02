@@ -220,6 +220,57 @@ het_exclusion <- function(ids, flags, mode = c("outliers", "none"), file = "qc/h
     list(drop = drop, n_high = n_high, n_low = n_low, n_review = n_review, note = note, mode = mode)
 }
 
+# --- the owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026) ------------------------------
+# A list of samples the owner chose to leave out of every analysis, e.g. after reviewing step 0's sex review
+# (results/qc/sex_review.tsv; bin/make_exclusion_list.sh writes the list from it). Format: one sample ID per line, the
+# first word; the rest of the line (after a tab or a space) is the reason, optional; '#' lines and blank lines are
+# ignored; a first line whose first word is sample_id or IID is a header. An ID twice is refused. The launcher reads
+# it the same way (slurm/submit_full_pipeline.sh), refuses an ID that is not in the cohort, and freezes a copy in the
+# run record (excluded_samples.tsv), which every job reads. Shared by the GWAS adapter, the unrelated-set step, GxG
+# and PRS validation, so all of them leave out the same people, each counted (accounting step *sample_exclusion).
+
+# read_sample_exclusions(file): data.frame(sample_id, reason) in file order; stops, naming the line, when the file is
+# missing or lists an ID twice. An empty list is a data.frame with no row.
+read_sample_exclusions <- function(file) {
+    if (is.null(file) || !nzchar(file) || !file.exists(file))
+        stop("the sample exclusion list ", file %||% "(none given)", " does not exist (EXCLUDE_SAMPLES)", call. = FALSE)
+    lines <- sub("\r$", "", readLines(file, warn = FALSE))
+    keep <- which(!grepl("^[[:space:]]*(#|$)", lines))
+    ids <- character(); why <- character(); at <- integer(); first <- TRUE
+    for (i in keep) {
+        l <- sub("^[[:space:]]+", "", lines[i])
+        id <- sub("[[:space:]].*$", "", l)
+        rest <- if (grepl("[[:space:]]", l)) trimws(gsub("\t", " ", sub("^[^[:space:]]+[[:space:]]+", "", l))) else ""
+        if (first && id %in% c("sample_id", "IID")) { first <- FALSE; next }
+        first <- FALSE
+        j <- match(id, ids)
+        if (!is.na(j)) stop(file, " line ", i, ": sample ", id, " is listed twice (also line ", at[j], ")", call. = FALSE)
+        ids <- c(ids, id); why <- c(why, rest); at <- c(at, i)
+    }
+    data.frame(sample_id = ids, reason = why, stringsAsFactors = FALSE)
+}
+
+# exclusion_ids_md5(ids): md5 of the sorted unique IDs, one per line: the digest the '## sample_exclusion=' line
+# carries and bin/slurm_utils.sh (exclusion_ids_md5) computes the same way, so the MR-MEGA step can tell whether a
+# stratum's table was made with this launch's list
+exclusion_ids_md5 <- function(ids) {
+    f <- tempfile(); on.exit(unlink(f))
+    writeLines(sort(unique(as.character(ids)), method = "radix"), f, sep = "\n")
+    unname(tools::md5sum(f))
+}
+
+# sample_exclusion(ids, excl, file): which of ids leave the analysis: every listed sample among them.
+# Value: list(drop = IDs left out, n_listed, n_here, md5, note = the counts in words, for the '## sample_exclusion='
+# line, the accounting row and the logs)
+sample_exclusion <- function(ids, excl, file = "excluded_samples.tsv") {
+    listed <- unique(excl$sample_id)
+    drop <- ids[ids %in% listed]
+    md5 <- exclusion_ids_md5(listed)
+    note <- sprintf("EXCLUDE_SAMPLES %s: %d sample(s) listed (ids md5 %s); %d of them among the %d samples here, left out",
+                    basename(file), length(listed), md5, length(unique(drop)), length(unique(ids)))
+    list(drop = drop, n_listed = length(listed), n_here = length(unique(drop)), md5 = md5, note = note)
+}
+
 # --- command line --------------------------------------------------------------------------
 if (any(grepl("^--file=.*qc_assert\\.R$", commandArgs(FALSE)))) {
     a <- commandArgs(trailingOnly = TRUE)

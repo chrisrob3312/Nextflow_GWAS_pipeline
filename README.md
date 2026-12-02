@@ -214,7 +214,12 @@ pipeline"); the run record is described in [docs/WORKFLOW.md](docs/WORKFLOW.md),
    `ARM=survival_unrelated` run the other model as the sensitivity analysis. Binary and quantitative traits keep the
    GRM either way ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 3). **Heterozygosity outliers** (1 Dec 2026):
    `HET_OUTLIERS=exclude` leaves the bundle's |z| > 4 outliers out of every analysis, counted; `ARM=het_keep_all`
-   keeps them.
+   keeps them. **Sex review and sample exclusions** (2 Dec 2026): every launch compares the bundle's sex check
+   (`qc/sex_check.tsv`) with the phenotype file's sex and lists the samples to look at in `results/qc/sex_review.tsv`,
+   removing nobody; it also counts what the harmonization run flagged but kept (`qc/flags_*.tsv`). Once reviewed,
+   `bin/make_exclusion_list.sh --ids <ID>,<ID> --out data/excluded_samples.tsv` writes a list, and
+   `EXCLUDE_SAMPLES` leaves its samples out of every analysis, each counted and its reason recorded
+   ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 10, "Step 0").
    **Study in EFS and OS** (decided 1 Dec 2026): `COX_STUDY_TERM=strata` makes the main survival model a Cox model
    stratified on the study group (`study_group`): one SNP hazard ratio from all children, each study its own baseline
    hazard. Study as a factor covariate (`covariate`, which assumes the gap between two studies is the same at every

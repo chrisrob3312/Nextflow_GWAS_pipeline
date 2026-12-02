@@ -143,6 +143,33 @@ SURVIVAL_TIE_SEED = 20261201
 #   arm (ARM=het_keep_all, below).  [exclude | keep]
 HET_OUTLIERS = exclude
 
+## Step 0: the sex review and the sample exclusions (2 Dec 2026) ------------------------
+# The harmonization run's sex check (check_sex = true there since 1 Dec 2026) ships qc/sex_check.tsv: each sample's sex
+#   from its own chip's chromosome X (genotype_sex, F, x_snps, y_calls, the chip) against the reported sex; it flags
+#   (status PROBLEM), never removes. At every launch, step 0 also compares the genotype sex with this phenotype file's
+#   sex and writes results/qc/sex_review.tsv: every PROBLEM sample and every sample whose genotype sex is not the
+#   phenotype file's, each with a reason in words. It removes nobody; the launch log and the run record (params.tsv
+#   SEX_REVIEW, and QC_FLAGS: what the harmonization run flagged but kept) give the counts. A bundle without
+#   qc/sex_check.tsv (made before 1 Dec 2026, or check_sex = false) has nothing to review. docs/WORKFLOW.md section 10.
+# SEX_COL: the phenotype column with each sample's sex (this study: the covariate sex).  [a column name]
+# SEX_COL = sex
+# SEX_CODES: how SEX_COL codes sex, male:<value>,female:<value>[,unknown:<value>] (several values: a/b); NA and empty
+#   are unknown. A value the codes do not name stops the launch: a review on the wrong coding would list the wrong
+#   people. TO CONFIRM for this study: the phenotype export's coding; the built-in default is PLINK's, 1 = male,
+#   2 = female (uncomment and change the line if the export codes it otherwise).  [column:value/value/...]
+# SEX_CODES = male:1,female:2
+# EXCLUDE_SAMPLES: the samples the owner leaves out of every analysis once she has looked at the review: a file of sample
+#   IDs, one per line, each with its reason after it (tab or space); '#' lines are comments; a relative path is read
+#   from the repo root. bin/make_exclusion_list.sh writes it from the review, so it is not edited by hand:
+#       bin/make_exclusion_list.sh --ids <ID>,<ID> --out data/excluded_samples.tsv    (or --all: every sample of the review)
+#   Every listed sample leaves the GWAS (every trait), the survival traits' unrelated sets, GxG and PRS validation, each
+#   counted (accounting step *sample_exclusion; '## sample_exclusion=' above every table); MR-MEGA refuses a stratum's
+#   table made with another list. The launch refuses an ID that is not in the cohort, and keeps the list, each ID with
+#   its reason, in the run record (excluded_samples.tsv), which every job reads. Set here, it is the primary analysis's
+#   list; set only in the environment, it needs a RUN_LABEL (a sensitivity run). Empty: nobody is left out. The list
+#   names samples and the reasons can name their sex: keep it with the data (data/ is not in the repository).  [a path, or empty]
+# EXCLUDE_SAMPLES = data/excluded_samples.tsv
+
 ## The study term of the survival traits (decided 1 Dec 2026) ------------------------
 # The children come from several treatment studies (STUDY_GROUP_COL, below: study_group). Their event rates differ by
 #   protocol and era, so EFS and OS carry a study term. It works inside each analysis; it is not the ANCESTRY strata

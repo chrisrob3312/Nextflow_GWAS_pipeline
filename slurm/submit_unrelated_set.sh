@@ -12,8 +12,8 @@
 # Decisions GW-11 (30 Nov 2026) and RL-1, RL-2, the auto switch (1 Dec 2026). Once per launch, after step 0 and
 # before any survival fit, bin/unrelated_set.R chooses one unrelated set PER ANALYSIS: each stratum of
 # STRATA_LIST (its members in the bundle's strata.tsv) and POOLED (everyone), within this launch's SAMPLE_SUBSET
-# and without the heterozygosity outliers it leaves out (HET_OUTLIERS=exclude), so nobody is dropped for a
-# relative who is not in that analysis. Of each pair whose PC-Relate kinship (step 0's
+# and without the heterozygosity outliers it leaves out (HET_OUTLIERS=exclude) or the samples of EXCLUDE_SAMPLES, so
+# nobody is dropped for a relative who is not in that analysis. Of each pair whose PC-Relate kinship (step 0's
 # results/pcair/cohort.pcrelate.kinship.rds, the bundle's, unchanged) is above SURVIVAL_KIN_THRESH, repeatedly
 # the person with the most relatives still in the set goes; ties: the lower call rate (the bundle's .bed), then a
 # seeded random pick (SURVIVAL_TIE_SEED), never the ID. It reads no outcome; the phenotype file only when
@@ -91,6 +91,9 @@ fi
 if [[ "${HET_OUTLIERS}" == exclude ]]; then
     CMD+=(--het_flags "${HET_FLAGS}" --het_exclude outliers); INPUTS+=("${HET_FLAGS}")
 fi
+# The owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026): no listed sample is a candidate, so none costs a relative a place
+EXCL_FILE="$(exclusion_file)"
+if [[ -n "${EXCL_FILE}" ]]; then CMD+=(--sample_exclusions "${EXCL_FILE}"); INPUTS+=("${EXCL_FILE}"); fi
 
 if [[ "${DRY_RUN}" == 1 ]]; then
     echo "[DRY-RUN] QC gate: bin/qc_gate.sh --require ${QC_REQUIRE_STRUCTURE} --dir ${GWAS_QC_DIR:-}"

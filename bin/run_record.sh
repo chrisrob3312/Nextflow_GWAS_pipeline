@@ -17,6 +17,8 @@
 #                 primary model it implies and why (step 1a, bin/unrelated_set.R)
 #   lead_snps.tsv the variants below LEAD_SNP_P per trait and stratum, and how many only through an
 #                 untestable test (the validity floor; STEP 2, merged by finalise)
+#   sex_review.tsv, excluded_samples.tsv  step 0's sex review as this launch wrote it, and the sample exclusions
+#                 (EXCLUDE_SAMPLES) it applies, each ID with its reason; every job reads that copy (the launcher)
 #
 # run_id is <yyyymmdd-HHMM>_<git commit, 7 characters>_<n>. The launcher computes it once and
 # exports GWAS_RUN_ID and GWAS_RUN_DIR; jobs inherit both (sbatch --export=ALL), so every job of
@@ -126,6 +128,9 @@ RR_SWITCHES=(
     "STRUCTURE_SOURCE|bundle|step 0: ingest the bundle's PCs and GRM (bundle), or compute them (compute, the comparator)|enum:bundle,compute"
     "SKIP_PCAIR|false|skip step 0 and reuse the structure already in results/pcair|bool"
     "QC_GATE_OVERRIDE||assertion ids a QC gate lets through although failed or missing (bin/qc_gate.sh); each use is recorded in qc/qc_assertions.tsv|names0"
+    "EXCLUDE_SAMPLES||the owner's sample exclusions (2 Dec 2026): a file of sample IDs, one per line, each with its reason after it (bin/make_exclusion_list.sh writes it from step 0's results/qc/sex_review.tsv; a relative path is from the repo root); every listed sample leaves the GWAS, step 1a's unrelated sets, GxG and PRS validation (the MR-MEGA inputs, made from the GWAS, check they were made with it), counted; the launch refuses an ID that is not in the cohort and keeps a copy with each reason in the run record (excluded_samples.tsv); a launch whose list is not the settings file's needs a RUN_LABEL; empty = nobody|any"
+    "SEX_COL|sex|the phenotype column with each sample's sex, which step 0 compares with the bundle's genotype sex (qc/sex_check.tsv, the harmonization sex check) in results/qc/sex_review.tsv|names"
+    "SEX_CODES|male:1,female:2|how SEX_COL codes sex: male:<value>,female:<value>[,unknown:<value>], several values as a/b; NA and empty are unknown; step 0 refuses a value the codes do not name (the default is PLINK's 1 = male, 2 = female)|levels"
     "N_PCS|10|PC-AiR PCs written by the comparator (STRUCTURE_SOURCE=compute)|int1"
     "N_PCS_PCRELATE|5|PCs used inside PC-Relate|int1"
     "KIN_THRESH|0.0442|kinship threshold for the PC-AiR unrelated set|num"
@@ -534,6 +539,35 @@ rr_finalize() {
 
 _rr_info() { [[ -f "$1/run_info.tsv" ]] && awk -F'\t' -v k="$2" '$1 == k {print $2; exit}' "$1/run_info.tsv"; }
 
+# summary.md's section on step 0's bundle intake (2 Dec 2026): the QC flags, the sex review and the sample exclusions,
+# from params.tsv (QC_FLAGS, SEX_REVIEW, EXCLUDED_SAMPLES), excluded_samples.tsv (each ID with its reason) and the
+# accounting rows of the steps that left them out
+_rr_sample_qc() {
+    local dir="$1" k v
+    echo ""
+    echo "## Step 0: the QC flags, the sex review and the sample exclusions"
+    echo ""
+    for k in QC_FLAGS SEX_REVIEW EXCLUDED_SAMPLES; do
+        v=""; [[ -f "${dir}/params.tsv" ]] && v="$(awk -F'\t' -v k="$k" '$1 == k {print $2; exit}' "${dir}/params.tsv")"
+        echo "- ${k}: ${v:-not recorded (no ${k} row in params.tsv)}."
+    done
+    if [[ -s "${dir}/excluded_samples.tsv" ]]; then
+        echo ""
+        echo "Left out of every analysis (EXCLUDE_SAMPLES; excluded_samples.tsv):"
+        echo ""
+        echo "| sample | reason |"; echo "|---|---|"
+        awk -F'\t' '/^#/ {next} !h {h = 1; next} {gsub(/\|/, "/", $2); printf "| %s | %s |\n", $1, $2}' "${dir}/excluded_samples.tsv"
+    fi
+    if [[ -f "${dir}/qc/sample_accounting.tsv" ]] && awk -F'\t' 'NR > 1 && $1 ~ /sample_exclusion$/ {f = 1} END {exit !f}' "${dir}/qc/sample_accounting.tsv"; then
+        echo ""
+        echo "Per analysis, from qc/sample_accounting.tsv (one row per stratum and trait; every chromosome repeats it):"
+        echo ""
+        awk -F'\t' 'NR > 1 && $1 ~ /sample_exclusion$/ { k = $1 SUBSEP $2 SUBSEP $3; if (k in seen) next; seen[k] = 1
+                         if (!h) { print "| step | stratum | trait | samples in | samples out | left out |"; print "|---|---|---|---|---|---|"; h = 1 }
+                         printf "| %s | %s | %s | %s | %s | %s |\n", $1, $2, $3, $5, $6, $7 }' "${dir}/qc/sample_accounting.tsv"
+    fi
+}
+
 _rr_summary() {
     local dir="$1"
     echo "# Run record $(basename "$dir")"
@@ -651,6 +685,7 @@ _rr_summary() {
         echo ""
         echo "No heterozygosity rows in qc/sample_accounting.tsv (no GWAS, GxG or PRS-validation task filed one)."
     fi
+    _rr_sample_qc "$dir"
     echo ""
     echo "## Lead SNPs and the validity floor (SP-3)"
     echo ""

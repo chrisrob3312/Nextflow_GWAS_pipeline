@@ -20,6 +20,17 @@
 #   One sample key (M-06): VCF header sample IDs == .fam IID (same order) == phenotypes IID/sample_id; a
 #   mismatch is refused as "sample ID mismatch: <file> vs fam", naming PLINK's FID_IID export when that is
 #   the cause.
+#   The QC tables of 1-2 Dec 2026 (sections 7, 7b, 7c and 8, ported on 2 Dec 2026 from the harmonization pipeline's
+#   copy of this checker, genotyping_pipeline/helper_scripts/check_handoff_bundle.sh at its commit b1eb603, file blob
+#   92f4d4c; each section names the commit it came from, so the two copies can be compared): qc/flags_samples.tsv,
+#   qc/flags_variants.tsv (every sample or variant that failed a QC check; action remove = taken out upstream, flag =
+#   kept) and qc/qc_summary.tsv (one row per QC check); qc/sex_check.tsv when the summary's sex_check row is flag;
+#   qc/platform_frequency.tsv when its platform_frequency row is flag or remove; reports/ when the manifest says
+#   '# reports yes'. What differs from the harmonization copy: here the three QC tables are checked WHEN PRESENT, and a
+#   bundle made before 1 Dec 2026, without any of them, is accepted as before (the harmonization copy requires them);
+#   such a bundle may then carry no qc/sex_check.tsv or qc/platform_frequency.tsv either (the summary row that would
+#   say whether they belong there is missing), and '# reports yes' needs the QC tables. The sections' code is the
+#   harmonization copy's otherwise.
 set -euo pipefail
 B="${1:?bundle dir}"; shift; NOSHA=""
 CHROM_SPEC="1-22"; ALLOW_MISSING=0; QC_DIR="${GWAS_QC_DIR:-}"
@@ -99,6 +110,19 @@ for f in ancestry/ancestry_calls.tsv ancestry/grafanc_raw.txt ancestry/strata.ts
 for n in "${CHROMS[@]}"; do need "genotypes/chr${n}.phased.dose.vcf.gz"; need "genotypes/chr${n}.phased.dose.vcf.gz.csi"; done
 need local_ancestry/flare_panels.txt; need local_ancestry/ancestry_labels.txt; need local_ancestry/flare_index_map.tsv
 for n in "${CHROMS[@]}"; do need "local_ancestry/flare/chr${n}.anc.vcf.gz"; need "local_ancestry/flare/chr${n}.anc.vcf.gz.csi"; done
+# The QC tables of 1 Dec 2026 (harmonization ec81eec) come together: all three, required, listed and checked in section
+# 7; or none of them (a bundle made before 1 Dec 2026, accepted as before: the harmonization copy requires them)
+QC_TABLES=(qc/flags_samples.tsv qc/flags_variants.tsv qc/qc_summary.tsv); HAS_QC_TABLES=0; n_qt=0
+for f in "${QC_TABLES[@]}"; do [[ -e "$f" ]] && n_qt=$((n_qt + 1)); done
+if [[ $n_qt -eq ${#QC_TABLES[@]} ]]; then
+  HAS_QC_TABLES=1; for f in "${QC_TABLES[@]}"; do need "$f"; done
+elif [[ $n_qt -gt 0 ]]; then
+  for f in "${QC_TABLES[@]}"; do [[ -e "$f" ]] || fail "$f is missing, but the bundle carries the other QC tables of 1 Dec 2026 (qc/flags_samples.tsv, qc/flags_variants.tsv and qc/qc_summary.tsv come together)"; done
+else
+  for f in qc/sex_check.tsv qc/platform_frequency.tsv; do
+    [[ ! -e "$f" ]] || fail "$f is in the bundle without qc/qc_summary.tsv, whose row says whether it belongs there (a bundle made on or after 1 Dec 2026 carries qc/flags_samples.tsv, qc/flags_variants.tsv and qc/qc_summary.tsv)"
+  done
+fi
 while read -r p; do
   awk -F'\t' -v p="$p" '!/^#/ && $1==p {f=1} END{exit !f}' manifest.tsv || fail "required file is not listed in manifest.tsv: $p"
 done < "$T/required"
@@ -340,6 +364,196 @@ FAILS=$(awk -F'\t' 'NR>1 && $2=="FAIL" {print $1}' qc/qc_assertions.tsv | paste 
 [[ -z "$FAILS" ]] || fail "qc_assertions.tsv carries FAIL verdict(s): $FAILS — an upstream check failed; the bundle is not analysis-ready"
 awk -F'\t' 'NR>1 && $2 !~ /^(PASS|FAIL|INFO)$/ {exit 1}' qc/qc_assertions.tsv || fail "qc_assertions.tsv has a verdict other than PASS, FAIL or INFO"
 [[ "$(awk -F'\t' 'NR>1 && $2=="PASS"' qc/qc_assertions.tsv | wc -l)" -ge 1 ]] || fail "qc_assertions.tsv has no PASS verdict — 'did not run' is not 'passed'"
+
+# Sections 7, 7b and 7c run on a bundle that carries the QC tables (section 3). Their code is the harmonization copy's,
+# line for line, so it is not indented under the if below: diff it against that file's sections 7-7c.
+SEX_NOTE=""; PF_NOTE=""
+if [[ $HAS_QC_TABLES -eq 1 ]]; then
+# 7. the QC flag tables and the QC summary (1 Dec 2026): every sample or variant that failed a QC check, in one
+#    layout; action remove = taken out upstream (so not in the bundle), flag = kept. One summary row per check, whose
+#    counts are the flag tables' rows. The check names are lib/QcActions.groovy's FLAG_CHECKS.
+#    [harmonization ec81eec, 1 Dec 2026; the check lists as of d06658c (sex_check from 92f0011, platform_frequency
+#    from d06658c)]
+[[ "$(head -1 qc/flags_samples.tsv)" == $'sample_id\tcheck\tmetric\tvalue\tthreshold\taction\tdetail' ]] \
+  || fail "flags_samples.tsv header must be sample_id check metric value threshold action detail"
+[[ "$(head -1 qc/flags_variants.tsv)" == $'variant_id\tcheck\tmetric\tvalue\tthreshold\taction\tdetail' ]] \
+  || fail "flags_variants.tsv header must be variant_id check metric value threshold action detail"
+[[ "$(head -1 qc/qc_summary.tsv)" == $'module\tstep\tcheck\tapplies_to\tthreshold\taction\tn_tested\tn_flagged\tn_removed\tfile' ]] \
+  || fail "qc_summary.tsv header must be module step check applies_to threshold action n_tested n_flagged n_removed file"
+SAMPLE_CHECKS="sample_call_rate duplicates heterozygosity heterozygosity_review sex_check"
+VARIANT_CHECKS="variant_call_rate hwe platform_frequency differential_missingness"
+MSG=$(awk -F'\t' -v ok=" $SAMPLE_CHECKS " 'NR>1 && (NF!=7 || index(ok, " " $2 " ")==0 || ($6!="remove" && $6!="flag")) {print "line " NR " (" $2 ", " $6 ")"; exit}' qc/flags_samples.tsv)
+[[ -z "$MSG" ]] || fail "flags_samples.tsv $MSG: a row is 7 fields, a check among $SAMPLE_CHECKS and action remove or flag"
+MSG=$(awk -F'\t' -v ok=" $VARIANT_CHECKS " 'NR>1 && (NF!=7 || index(ok, " " $2 " ")==0 || ($6!="remove" && $6!="flag")) {print "line " NR " (" $2 ", " $6 ")"; exit}' qc/flags_variants.tsv)
+[[ -z "$MSG" ]] || fail "flags_variants.tsv $MSG: a row is 7 fields, a check among $VARIANT_CHECKS and action remove or flag"
+MSG=$(awk -F'\t' 'NR==FNR {f[$1]=1; next} FNR>1 && $6=="remove" && ($1 in f) {print $1 " (" $2 ")"; exit}' "$T/fam_iid" qc/flags_samples.tsv)
+[[ -z "$MSG" ]] || fail "flags_samples.tsv lists $MSG as removed upstream, but it is in the .fam"
+MSG=$(awk -F'\t' 'NR==FNR {f[$1]=1; next} FNR>1 && $6=="remove" && ($1 in f) {print $1 " (" $2 ")"; exit}' "$T/bim_nomaf" qc/flags_variants.tsv)
+[[ -z "$MSG" ]] || fail "flags_variants.tsv lists $MSG as removed upstream, but it is in the nomaf .bim"
+MSG=$(awk -F'\t' 'NR>1 && (NF!=10 || $7!~/^[0-9]+$/ || $8!~/^[0-9]+$/ || $9!~/^[0-9]+$/) {print $3; exit}' qc/qc_summary.tsv)
+[[ -z "$MSG" ]] || fail "qc_summary.tsv row of '$MSG' is not 10 tab-separated fields with whole-number counts"
+for c in $SAMPLE_CHECKS $VARIANT_CHECKS; do
+  case " $SAMPLE_CHECKS " in *" $c "*) ft=qc/flags_samples.tsv;; *) ft=qc/flags_variants.tsv;; esac
+  NROW=$(awk -F'\t' -v c="$c" 'NR>1 && $3==c' qc/qc_summary.tsv | wc -l)
+  [[ "$NROW" -eq 1 ]] || fail "qc_summary.tsv has $NROW row(s) for check $c; exactly one is needed (action off when it did not run)"
+  read -r S_ACT S_FLAG S_REM <<<"$(awk -F'\t' -v c="$c" 'NR>1 && $3==c {print $6, $8, $9}' qc/qc_summary.tsv)"
+  N_F=$(awk -F'\t' -v c="$c" 'NR>1 && $2==c' "$ft" | wc -l)
+  N_R=$(awk -F'\t' -v c="$c" 'NR>1 && $2==c && $6=="remove"' "$ft" | wc -l)
+  [[ "$N_F" -eq "$S_FLAG" && "$N_R" -eq "$S_REM" ]] || fail "qc_summary.tsv says check $c ($S_ACT) flagged $S_FLAG and removed $S_REM, but $ft lists $N_F, $N_R with action remove"
+done
+# 7b. the sex check (1 Dec 2026; upstream Module 1, on each chip's genotyped chromosome X, check_sex = true): with the
+#     summary's sex_check row at flag, qc/sex_check.tsv is required -- one row per .fam IID in .fam order, a known
+#     status -- its PROBLEM samples are the sex_check rows of flags_samples.tsv and the summary's tested count is its OK
+#     and PROBLEM rows; with the row off (check_sex = false: not run) the file must be absent.
+#     [harmonization 92f0011, 1 Dec 2026]
+SEX_ACT=$(awk -F'\t' 'NR>1 && $3=="sex_check" {print $6; exit}' qc/qc_summary.tsv)
+SEX_HDR=$'sample_id\tplatform\treported_sex\treported_sex_source\tgenotype_sex\tF\tx_snps\ty_calls\tstatus'
+if [[ "$SEX_ACT" == flag ]]; then
+  [[ -s qc/sex_check.tsv ]] || fail "qc_summary.tsv says the sex check ran (sex_check flag) but qc/sex_check.tsv is missing or empty"
+  awk -F'\t' '!/^#/ && $1=="qc/sex_check.tsv" {f=1} END{exit !f}' manifest.tsv || fail "required file is not listed in manifest.tsv: qc/sex_check.tsv"
+  [[ "$(head -1 qc/sex_check.tsv)" == "$SEX_HDR" ]] \
+    || fail "sex_check.tsv header must be sample_id platform reported_sex reported_sex_source genotype_sex F x_snps y_calls status"
+  awk -F'\t' 'NR>1 {print $1}' qc/sex_check.tsv | cmp -s - "$T/fam_order" || fail "sex_check.tsv rows are not the .fam IIDs in .fam order (one row per sample of the bundle)"
+  MSG=$(awk -F'\t' 'NR>1 && (NF!=9 || $9 !~ /^(OK|PROBLEM|NO_REPORTED_SEX|TOO_FEW_X_SNPS)$/) {print $1 " (" $9 ")"; exit}' qc/sex_check.tsv)
+  [[ -z "$MSG" ]] || fail "sex_check.tsv row of $MSG: 9 tab-separated fields and a status OK, PROBLEM, NO_REPORTED_SEX or TOO_FEW_X_SNPS"
+  awk -F'\t' 'NR>1 && $9=="PROBLEM" {print $1}' qc/sex_check.tsv | LC_ALL=C sort > "$T/sex_problem"
+  awk -F'\t' 'NR>1 && $2=="sex_check" {print $1}' qc/flags_samples.tsv | LC_ALL=C sort > "$T/sex_flagged"
+  cmp -s "$T/sex_problem" "$T/sex_flagged" || fail "the sex_check rows of flags_samples.tsv are not the PROBLEM samples of sex_check.tsv"
+  S_TESTED=$(awk -F'\t' 'NR>1 && $3=="sex_check" {print $7; exit}' qc/qc_summary.tsv)
+  N_CMP=$(awk -F'\t' 'NR>1 && ($9=="OK" || $9=="PROBLEM")' qc/sex_check.tsv | wc -l)
+  [[ "$S_TESTED" -eq "$N_CMP" ]] || fail "qc_summary.tsv says the sex check tested $S_TESTED, but sex_check.tsv has $N_CMP OK or PROBLEM rows"
+  SEX_NOTE="sex check: $(wc -l < "$T/sex_problem") PROBLEM of $N_CMP compared"
+elif [[ "$SEX_ACT" == off ]]; then
+  [[ ! -e qc/sex_check.tsv ]] || fail "qc_summary.tsv says the sex check is off, but qc/sex_check.tsv is in the bundle"
+  SEX_NOTE="sex check off"
+else
+  fail "qc_summary.tsv sex_check action '$SEX_ACT' is not flag or off"
+fi
+# 7c. the platform (chip) frequency check (2 Dec 2026; upstream Module 6 CHECK_PLATFORM_FREQUENCY, flag by default): with
+#     the summary's platform_frequency row at flag or remove, qc/platform_frequency.tsv is required -- one row per
+#     comparison group and chip, a known status; a tested row's failed count never exceeds the summary's flagged
+#     variants, nothing is tested when no row is, and a flagged variant needs a tested row that failed it. With the row
+#     off (platform_freq_action = off: not run) the file must be absent.
+#     [harmonization d06658c, 2 Dec 2026]
+PF_ACT=$(awk -F'\t' 'NR>1 && $3=="platform_frequency" {print $6; exit}' qc/qc_summary.tsv)
+PF_HDR=$'group_level\tgroup\tn_group\tplatform\tn_platform\tn_rest\trest_platforms\tstatus\tn_pcs\tn_variants_tested\tn_variants_failed\tmin_p'
+if [[ "$PF_ACT" == flag || "$PF_ACT" == remove ]]; then
+  [[ -s qc/platform_frequency.tsv ]] || fail "qc_summary.tsv says the platform frequency check ran (platform_frequency $PF_ACT) but qc/platform_frequency.tsv is missing or empty"
+  awk -F'\t' '!/^#/ && $1=="qc/platform_frequency.tsv" {f=1} END{exit !f}' manifest.tsv || fail "required file is not listed in manifest.tsv: qc/platform_frequency.tsv"
+  [[ "$(head -1 qc/platform_frequency.tsv)" == "$PF_HDR" ]] \
+    || fail "platform_frequency.tsv header must be group_level group n_group platform n_platform n_rest rest_platforms status n_pcs n_variants_tested n_variants_failed min_p"
+  MSG=$(awk -F'\t' 'NR>1 && (NF!=12 || $8 !~ /^(tested|not tested \(too few samples\)|not tested \(one chip in the group\)|not tested \(one chip in the cohort\)|same test as .* vs rest \(two chips in the group\))$/ || ($8=="tested" && ($10 !~ /^[0-9]+$/ || $11 !~ /^[0-9]+$/))) {print $1 " " $2 " " $4 " (" $8 ")"; exit}' qc/platform_frequency.tsv)
+  [[ -z "$MSG" ]] || fail "platform_frequency.tsv row of $MSG: 12 tab-separated fields, a known status, whole-number counts on a tested row"
+  read -r PF_TESTED PF_FLAG <<<"$(awk -F'\t' 'NR>1 && $3=="platform_frequency" {print $7, $8; exit}' qc/qc_summary.tsv)"
+  read -r PF_NROWS PF_MAXF <<<"$(awk -F'\t' 'NR>1 && $8=="tested" {n++; if ($11+0 > m) m = $11+0} END {print n+0, m+0}' qc/platform_frequency.tsv)"
+  (( PF_NROWS > 0 || PF_TESTED == 0 )) || fail "qc_summary.tsv says the platform frequency check tested $PF_TESTED variant(s), but platform_frequency.tsv has no tested comparison"
+  (( PF_MAXF <= PF_FLAG && (PF_FLAG == 0 || PF_MAXF > 0) )) || fail "platform_frequency.tsv's failed counts (largest $PF_MAXF) do not fit the $PF_FLAG variant(s) qc_summary.tsv says were flagged"
+  PF_NOTE=", platform frequency: $PF_FLAG flagged of $PF_TESTED tested in $PF_NROWS comparison(s) ($PF_ACT)"
+elif [[ "$PF_ACT" == off ]]; then
+  [[ ! -e qc/platform_frequency.tsv ]] || fail "qc_summary.tsv says the platform frequency check is off, but qc/platform_frequency.tsv is in the bundle"
+  PF_NOTE=", platform frequency off"
+else
+  fail "qc_summary.tsv platform_frequency action '$PF_ACT' is not flag, remove or off"
+fi
+fi   # HAS_QC_TABLES
+
+# 8. reports/ (2 Dec 2026; upstream Module 9, helper_scripts/accounting_report.py): the run's accounting and copies of
+#    the reports other steps write, declared by the manifest's '# reports' field. yes: the folder is required and
+#    checked -- accounting.tsv (its header; every count a whole number, NA or 'not run'; a step that did not run says
+#    'not run' in every count, never 0; for every remove or flag row in - removed = out; every detail file in the
+#    bundle, and every variant list under reports/variants/ a readable gzip whose rows are its row's removed + flagged),
+#    dropped_samples.tsv (its header; a removed sample is not in the .fam; its removals are every removal of
+#    qc/sample_accounting.tsv; every flagged sample of qc/flags_samples.tsv is in it), index.tsv (every file of reports/
+#    listed; a report it says was not run or not found is absent), every file of reports/ listed in the manifest with
+#    the role 'report'. no, or no field (a manifest made before 2 Dec 2026): reports/ must be absent.
+#    [harmonization 2e250b4, 2 Dec 2026, as merged in b1eb603; here '# reports yes' also needs the QC tables, which
+#    came first (1 Dec 2026) and which the dropped-samples check reads]
+REPORTS_DECL=$(hdr reports)
+case "$REPORTS_DECL" in
+  yes)
+    [[ $HAS_QC_TABLES -eq 1 ]] || fail "the manifest declares reports/ ('# reports yes') but the bundle has no QC tables (qc/flags_samples.tsv, qc/flags_variants.tsv, qc/qc_summary.tsv): a bundle with reports/ (2 Dec 2026) carries them"
+    for f in reports/accounting.tsv reports/accounting.md reports/dropped_samples.tsv reports/index.tsv reports/qc_summary.tsv; do
+      [[ -s "$f" ]] || fail "$f is missing or empty (the manifest declares reports/: '# reports yes')"
+    done
+    find reports -type f | LC_ALL=C sort > "$T/report_files"
+    while read -r f; do
+      awk -F'\t' -v p="$f" '!/^#/ && $1==p && $4=="report" {f=1} END{exit !f}' manifest.tsv || fail "$f is not listed in manifest.tsv with the role report"
+    done < "$T/report_files"
+    ACC_HDR=$'stage\tmodule\tprocess\tunit\tn_samples_in\tn_samples_out\tn_samples_removed\tn_samples_flagged\tn_variants_in\tn_variants_out\tn_variants_removed\tn_variants_flagged\taction\tdetail_file'
+    [[ "$(head -1 reports/accounting.tsv)" == "$ACC_HDR" ]] || fail "reports/accounting.tsv header must be: $(tr '\t' ' ' <<<"$ACC_HDR")"
+    MSG=$(awk -F'\t' '
+      function cnt(x) { return x ~ /^[0-9]+$/ || x == "NA" || x == "not run" }
+      NR > 1 {
+        if (NF != 14) { print "line " NR " has " NF " fields, not 14"; exit }
+        for (i = 5; i <= 12; i++) if (!cnt($i)) { print "line " NR " (" $1 " " $4 "): count " $i " is not a whole number, NA or not run"; exit }
+        if ($13 !~ /^(remove|flag|report|not run)$/) { print "line " NR " (" $1 "): action " $13 " is not remove, flag, report or not run"; exit }
+        if ($13 == "not run") {
+          for (i = 5; i <= 12; i++) if ($i != "not run") { print "line " NR " (" $1 "): a step that did not run must say not run in every count, never 0"; exit }
+          next
+        }
+        for (i = 5; i <= 12; i++) if ($i == "not run") { print "line " NR " (" $1 " " $4 "): not run in a count of a step that ran"; exit }
+        if ($13 == "remove" || $13 == "flag") {
+          if ($5 ~ /^[0-9]+$/ && $6 ~ /^[0-9]+$/ && $7 ~ /^[0-9]+$/ && $5 - $7 != $6) { print "line " NR " (" $1 " " $4 "): samples " $5 " in - " $7 " removed is not the " $6 " out"; exit }
+          if ($9 ~ /^[0-9]+$/ && $10 ~ /^[0-9]+$/ && $11 ~ /^[0-9]+$/ && $9 - $11 != $10) { print "line " NR " (" $1 " " $4 "): variants " $9 " in - " $11 " removed is not the " $10 " out"; exit }
+        }
+      }' reports/accounting.tsv)
+    [[ -z "$MSG" ]] || fail "reports/accounting.tsv $MSG"
+    # the detail files: in the bundle (a name with <N> stands for one file per chromosome); a variant list holds the
+    # row's removed + flagged variants
+    while IFS=$'\t' read -r st unit dfile vrem vflag; do
+      [[ "$dfile" == "-" ]] && continue
+      if [[ "$dfile" == *"<N>"* ]]; then
+        for n in "${CHROMS[@]}"; do [[ -s "${dfile//<N>/$n}" ]] || fail "reports/accounting.tsv: the detail file of $st $unit, ${dfile//<N>/$n}, is not in the bundle"; done
+        continue
+      fi
+      [[ -s "$dfile" ]] || fail "reports/accounting.tsv: the detail file of $st $unit, $dfile, is not in the bundle"
+      if [[ "$dfile" == reports/variants/*.txt.gz ]]; then
+        [[ "$vrem" =~ ^[0-9]+$ && "$vflag" =~ ^[0-9]+$ ]] || fail "reports/accounting.tsv: $st $unit names the variant list $dfile but no whole-number variant counts"
+        gzip -t "$dfile" 2>/dev/null || fail "$dfile is not a readable gzip file"
+        [[ "$(gzip -dc "$dfile" | head -1)" == $'variant_id\treason' ]] || fail "$dfile header must be variant_id reason"
+        NL=$(gzip -dc "$dfile" | awk 'NR > 1' | wc -l)
+        [[ "$NL" -eq $((vrem + vflag)) ]] || fail "$dfile lists $NL variant(s), but reports/accounting.tsv says $st $unit removed $vrem and flagged $vflag"
+      fi
+    done < <(awk -F'\t' 'NR > 1 { print $1 "\t" $4 "\t" $14 "\t" $11 "\t" $12 }' reports/accounting.tsv)
+    [[ "$(head -1 reports/dropped_samples.tsv)" == $'sample_id\tstage\treason\taction' ]] || fail "reports/dropped_samples.tsv header must be sample_id stage reason action"
+    MSG=$(awk -F'\t' 'NR==FNR {f[$1]=1; next} FNR>1 && (NF!=4 || ($4!="remove" && $4!="flag")) {print "line " FNR " is not 4 fields with action remove or flag"; exit}
+                      FNR>1 && $4=="remove" && ($1 in f) {print $1 " (" $2 ") is listed as removed but is in the .fam"; exit}' "$T/fam_iid" reports/dropped_samples.tsv)
+    [[ -z "$MSG" ]] || fail "reports/dropped_samples.tsv: $MSG"
+    N_RM=$(awk -F'\t' 'NR>1 && $4=="remove"' reports/dropped_samples.tsv | wc -l)
+    N_ACC=$(awk -F'\t' 'NR>1 {s += $4} END {print s + 0}' qc/sample_accounting.tsv)
+    [[ "$N_RM" -eq "$N_ACC" ]] || fail "reports/dropped_samples.tsv names $N_RM removed sample(s), but qc/sample_accounting.tsv removes $N_ACC"
+    MSG=$(awk -F'\t' 'NR==FNR {if (FNR>1) d[$1]=1; next} FNR>1 && !($1 in d) {print $1 " (" $2 ")"; exit}' reports/dropped_samples.tsv qc/flags_samples.tsv)
+    [[ -z "$MSG" ]] || fail "qc/flags_samples.tsv flags $MSG, which reports/dropped_samples.tsv does not name"
+    [[ "$(head -1 reports/index.tsv)" == $'report\tfile\tsource\tstatus' ]] || fail "reports/index.tsv header must be report file source status"
+    while read -r f; do
+      [[ "$f" == reports/index.tsv ]] && continue
+      awk -F'\t' -v p="$f" 'NR>1 && $2==p {f=1} END{exit !f}' reports/index.tsv || fail "$f is in reports/ but not in reports/index.tsv"
+    done < "$T/report_files"
+    while IFS=$'\t' read -r rfile rstatus; do
+      case "$rstatus" in
+        written|copied) [[ -s "$rfile" ]] || fail "reports/index.tsv says $rfile was $rstatus, but it is missing or empty" ;;
+        "not run"*|"not found"*) [[ ! -e "$rfile" || -z "$(ls -A "$rfile" 2>/dev/null)" ]] || fail "reports/index.tsv says $rfile is $rstatus, but it is in the bundle" ;;
+        *) fail "reports/index.tsv: status '$rstatus' of $rfile is not written, copied, not run or not found" ;;
+      esac
+    done < <(awk -F'\t' 'NR > 1 { print $2 "\t" $4 }' reports/index.tsv)
+    N_STEPS=$(awk -F'\t' 'NR>1 {s[$1]=1} END {n=0; for (k in s) n++; print n}' reports/accounting.tsv)
+    N_NOTRUN=$(awk -F'\t' 'NR>1 && $13=="not run"' reports/accounting.tsv | wc -l)
+    N_FL=$(awk -F'\t' 'NR>1 && $4=="flag"' reports/dropped_samples.tsv | wc -l)
+    REPORT_NOTE="; reports: $N_STEPS step(s) accounted ($N_NOTRUN not run), $N_RM sample(s) removed and $N_FL flagged in dropped_samples.tsv"
+    ;;
+  no|"")
+    [[ ! -e reports ]] || fail "reports/ is in the bundle but the manifest does not declare it ('# reports yes')"
+    REPORT_NOTE="; reports: none (manifest '# reports' ${REPORTS_DECL:-absent: made before 2 Dec 2026})"
+    ;;
+  *) fail "manifest.tsv '# reports' is '$REPORTS_DECL', not yes or no" ;;
+esac
+
+if [[ $HAS_QC_TABLES -eq 1 ]]; then
+  NFLAG_S=$(awk 'NR>1' qc/flags_samples.tsv | wc -l); NFLAG_V=$(awk 'NR>1' qc/flags_variants.tsv | wc -l)
+  QC_NOTE=", QC flags: $NFLAG_S sample row(s), $NFLAG_V variant row(s), $SEX_NOTE$PF_NOTE"
+else
+  QC_NOTE=", QC flags: none (no qc/flags_samples.tsv, qc/flags_variants.tsv or qc/qc_summary.tsv: a bundle made before 1 Dec 2026)"
+fi
 NOTE=""; [[ -n "$LANDMARK" ]] && NOTE="; landmark: at or before $EOI ${LANDMARK}, no $EOI ${NO_EOI}"
 [[ ${#SKIPPED[@]} -eq 0 ]] || NOTE+="; SKIPPED: $(IFS='; '; echo "${SKIPPED[*]}")"
-echo "HANDOFF ACCEPTED: $B  ($NS samples, $NV GWAS-input variants (MAF >= 1 % and MAC >= 10 in a GrafAnc group), $NV_ALL unfiltered, chromosomes $CHROM_SPEC, server=$SERVER, duplicates_removed=$DUPS, score=INFO/$SCORE (imputation_quality_method=$QMETHOD)$NOTE)"
+echo "HANDOFF ACCEPTED: $B  ($NS samples, $NV GWAS-input variants (MAF >= 1 % and MAC >= 10 in a GrafAnc group), $NV_ALL unfiltered, chromosomes $CHROM_SPEC, server=$SERVER, duplicates_removed=$DUPS, score=INFO/$SCORE (imputation_quality_method=$QMETHOD)$QC_NOTE$REPORT_NOTE$NOTE)"
