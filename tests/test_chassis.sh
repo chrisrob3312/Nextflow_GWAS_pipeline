@@ -2436,12 +2436,13 @@ if [[ -n "${REAL_RSCRIPT}" ]]; then
     md5b="$(bash -c 'source "$1/bin/slurm_utils.sh"; exclusion_ids_md5 "$2"' _ "$C" "${C}/data/ex_a.tsv")"
     [[ -n "$md5b" && "$md5r" == "$md5b" ]] && ok "the ids md5: bin/qc_assert.R and bin/slurm_utils.sh read a list the same way and give the same digest (${md5b})" || bad "md5 parity: R '$md5r' bash '$md5b'"
 fi
-# GxG and PRS validation get the list; the launch's copy when there is one
+# GxG and PRS validation get the list; the launch's copy when there is one (BINARY_RELATEDNESS=grm: no step 1a
+# decision file is needed for this check of the exclusion arguments; the binary rule has its own tests)
 rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/logs"; mkdir -p "${C}/results/gwas/mrd" "${C}/logs"; echo x | gzip > "${C}/results/gwas/mrd/EUR.sumstats.gz"
 gp() { (cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" LOG_DIR="${C}/logs" FAKE_SBATCH_RUN=1 "$@" 2>&1 | head -1); }
-j1="$(gp EXCLUDE_SAMPLES=data/ex_c.tsv sbatch --parsable --array=0 --output="${C}/logs/gxgx_%A_%a.out" slurm/submit_gxg_array.sh mrd binary)"
+j1="$(gp EXCLUDE_SAMPLES=data/ex_c.tsv BINARY_RELATEDNESS=grm sbatch --parsable --array=0 --output="${C}/logs/gxgx_%A_%a.out" slurm/submit_gxg_array.sh mrd binary)"
 j2="$(gp GWAS_EXCLUDE_FILE="$XF" EXCLUDE_SAMPLES=data/ex_c.tsv sbatch --parsable --output="${C}/logs/prsx_%A_%a.out" slurm/submit_prs_array.sh mrd)"
-j3="$(gp sbatch --parsable --array=0 --output="${C}/logs/gxgn_%A_%a.out" slurm/submit_gxg_array.sh mrd binary)"
+j3="$(gp BINARY_RELATEDNESS=grm sbatch --parsable --array=0 --output="${C}/logs/gxgn_%A_%a.out" slurm/submit_gxg_array.sh mrd binary)"
 grep -q -- "--het_flags ${C}/data/handoff/qc/heterozygosity_flags.tsv --het_exclude outliers --sample_exclusions ${C}/data/ex_c.tsv --covariates" "${C}/logs/gxgx_${j1}_0.out" \
     && grep -q -- "--sample_exclusions ${XF}" "${C}/logs/prsx_${j2}_1.out" && grep -q 'stub Rscript' "${C}/logs/gxgn_${j3}_0.out" && ! grep -q -- '--sample_exclusions' "${C}/logs/gxgn_${j3}_0.out" \
     && ok "GxG and PRS validation: --sample_exclusions with EXCLUDE_SAMPLES (relative: from the repo root), the launch's copy (GWAS_EXCLUDE_FILE) when there is one; none without a list" \
