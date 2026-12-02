@@ -33,9 +33,10 @@ done
 [[ -f "${REPO}/bin/activate_env.sh" ]] || { echo "ERROR: cannot find the repo (run from the repo root, or export GWAS_REPO)" >&2; exit 1; }
 
 # The R packages the SLURM path loads: the 14 of the plan, R.utils (without which
-# data.table::fread cannot read a .gz at all), and coloc + susieR for colocalization.
+# data.table::fread cannot read a .gz at all), coloc + susieR for colocalization, and GRAB for
+# SURVIVAL_RELATEDNESS=spagrm (SPAGRM, 2 Dec 2026).
 R_PACKAGES=(GENESIS SeqArray SeqVarTools SNPRelate GWASTools coxme survival metafor
-            data.table R.utils optparse argparse qqman ggplot2 Matrix coloc susieR)
+            data.table R.utils optparse argparse qqman ggplot2 Matrix coloc susieR GRAB)
 PY_GWAS=(pandas numpy scipy)
 PY_LAI=(numpy pandas argparse contextlib gzip logging re os)   # Tractor's extract_tracts_flare.py: stdlib only
 
@@ -100,6 +101,9 @@ if [[ $rc -ne 0 ]]; then
     fi
     if grep -q "^MISSING metafor " <<< "$out"; then
         echo "HARD FAIL: metafor is missing; meta_analyze_strata.R would fall back to fixed-effect IVW"
+    fi
+    if grep -q "^MISSING GRAB " <<< "$out"; then
+        echo "HARD FAIL: GRAB is missing; SURVIVAL_RELATEDNESS=spagrm (ARM=survival_spagrm) stops without it (SPAGRM, bin/spagrm.R)"
     fi
 fi
 

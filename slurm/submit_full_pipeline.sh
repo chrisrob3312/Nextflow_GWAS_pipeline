@@ -9,7 +9,7 @@
 #      compute them with PC-AiR / PC-Relate (=compute); skip with SKIP_PCAIR=true
 #   1a. Unrelated sets: the survival traits' unrelated set of each analysis (each stratum, and POOLED) from
 #      step 0's PC-Relate kinship, and the primary model it implies (SURVIVAL_RELATEDNESS=auto | unrelated;
-#      decisions GW-11, RL-1 and the auto switch); every survival GWAS waits on it
+#      decisions GW-11, RL-1 and the auto switch); every survival GWAS waits on it (none with frailty or spagrm)
 #   1. GWAS: Run Tractor-GENESIS for each ancestry stratum (22 chr × 5 strata)
 #   2. Combine: Merge chromosomes, run meta-analysis for OTHER; with LEAD_SNP_PRIMARY (the
 #      study-cohort arm) also the lead-SNP comparison table (bin/lead_snp_comparison.sh)
@@ -89,12 +89,14 @@ export LOG_DIR
 #                                           strata (the main model) or as a factor covariate; the other form for the lead
 #                                           SNPs; a study group with < MIN_EVENTS_PER_STUDY events merged with a neighbouring
 #                                           study period (STUDY_PERIODS, a table of enrolment periods)
-#   SURVIVAL_RELATEDNESS=auto|unrelated|frailty  survival only (decisions GW-11, RL-1, auto: 1 Dec 2026): step 1a
+#   SURVIVAL_RELATEDNESS=auto|unrelated|frailty|spagrm  survival only (decisions GW-11, RL-1, auto: 1 Dec 2026): step 1a
 #                                           chooses an unrelated set within each analysis (SURVIVAL_KIN_THRESH 0.0884;
 #                                           ties: call rate, then SURVIVAL_TIE_SEED); auto (this study) = per analysis
 #                                           Cox on that set when at most SURVIVAL_REMOVED_WARN_SHARE leaves it, else
 #                                           coxme on the GRM, everyone; unrelated / frailty = one model everywhere
-#                                           (ARM=survival_unrelated, ARM=survival_frailty: the sensitivity analyses)
+#                                           (ARM=survival_unrelated, ARM=survival_frailty: the sensitivity analyses);
+#                                           spagrm (2 Dec 2026) = Cox on everyone, P_TOTAL by SPAGRM (GRAB), the
+#                                           Tractor terms NA, no step 1a (ARM=survival_spagrm)
 #   HET_OUTLIERS=exclude|keep               the bundle's heterozygosity outliers (|z| > 4) leave every analysis
 #                                           (exclude, QC-3), or stay (keep: ARM=het_keep_all)
 #   FACTOR_COVARIATES=cyto_risk:favorable   categorical covariates, column:reference level (or column:@largest)
@@ -194,7 +196,8 @@ done
 # Relatives in the survival traits (decisions GW-11, 30 Nov 2026; RL-1 and auto, 1 Dec 2026): SURVIVAL_RELATEDNESS=auto
 # (this study) or unrelated runs step 1a, an unrelated set within each analysis, and fits the survival traits on it
 # without the GRM (auto: where at most SURVIVAL_REMOVED_WARN_SHARE leaves it; else coxme on the GRM, everyone);
-# frailty fits coxme on the GRM, every sample, in every analysis. A launch whose value is not the settings file's
+# frailty fits coxme on the GRM, every sample, in every analysis; spagrm (2 Dec 2026) fits Cox on every sample and takes
+# P_TOTAL from SPAGRM (GRAB), the Tractor terms not tested. A launch whose value is not the settings file's
 # (the study's primary analysis) writes a sensitivity analysis, so it needs its own RUN_LABEL (ARM=survival_frailty
 # and ARM=survival_unrelated give one), or it would overwrite the primary results.
 SURV_TRAITS_RUN=()
@@ -418,13 +421,26 @@ fi
 # Step 1a reads step 0's kinship (results/pcair/cohort.pcrelate.kinship.rds): with SKIP_PCAIR=true it must be
 # there already, and with SURVIVAL_RELATEDNESS=auto the GRM too (an analysis whose share is above the warn share
 # fits the frailty model on it); a dry run warns, a launch refuses
-if [[ ${#SURV_TRAITS_RUN[@]} -gt 0 && "${SURVIVAL_RELATEDNESS}" != frailty && "${SKIP_PCAIR}" == true ]]; then
+if [[ ${#SURV_TRAITS_RUN[@]} -gt 0 && "${SURVIVAL_RELATEDNESS}" != frailty && "${SURVIVAL_RELATEDNESS}" != spagrm && "${SKIP_PCAIR}" == true ]]; then
     _s1a=("${REPO}/results/pcair/cohort.pcrelate.kinship.rds" "${REPO}/results/pcair/cohort.removed_duplicates.tsv")
     [[ "${SURVIVAL_RELATEDNESS}" == auto ]] && _s1a+=("${KINSHIP:-${REPO}/results/pcair/cohort.pcrelate.grm.rds}")
     for f in "${_s1a[@]}"; do
         if [[ ! -e "$f" ]]; then
             if [[ $DRY_RUN == 1 ]]; then echo "WARNING: missing ${f} (SKIP_PCAIR=true: step 1a, the unrelated set, reads it; a launch would refuse)"
             else echo "REFUSED: missing ${f} (SKIP_PCAIR=true: step 1a, the unrelated set of the survival traits, reads it; run step 0 first)" >&2; exit 2; fi
+        fi
+    done
+fi
+# SURVIVAL_RELATEDNESS=spagrm (2 Dec 2026): every survival GWAS task reads the bundle's PLINK hard calls (GENO, default
+# genotypes/cohort.hardcall.maf01) for the related pairs' pairwise IBD probabilities; they must be there (a dry run
+# warns, a launch refuses), as the GRM (step 0 links it; with SKIP_PCAIR=true it must be there already)
+if [[ ${#SURV_TRAITS_RUN[@]} -gt 0 && "${SURVIVAL_RELATEDNESS}" == spagrm ]]; then
+    _sg=("${GENO:-${HANDOFF_DIR}/genotypes/cohort.hardcall.maf01}".{bed,bim,fam})
+    [[ "${SKIP_PCAIR}" == true ]] && _sg+=("${KINSHIP:-${REPO}/results/pcair/cohort.pcrelate.grm.rds}")
+    for f in "${_sg[@]}"; do
+        if [[ ! -s "$f" ]]; then
+            if [[ $DRY_RUN == 1 ]]; then echo "WARNING: missing ${f} (SURVIVAL_RELATEDNESS=spagrm reads it in every survival GWAS task; a launch would refuse)"
+            else echo "REFUSED: missing ${f} (SURVIVAL_RELATEDNESS=spagrm reads it in every survival GWAS task: SPAGRM's GRM and the relatives' pairwise IBD)" >&2; exit 2; fi
         fi
     done
 fi
@@ -531,6 +547,7 @@ if [[ ${#SURV_TRAITS_RUN[@]} -gt 0 ]]; then
     case "${SURVIVAL_RELATEDNESS}" in
         auto)      SURVIVAL_ANALYSIS="${_set}; per analysis the primary model is Cox (coxph) on that set, no GRM (${_spa}; ${_joint}), when at most SURVIVAL_REMOVED_WARN_SHARE=${SURVIVAL_REMOVED_WARN_SHARE} of its candidates leave it, else ${_frailty}; each analysis's decision and share in relatedness.tsv" ;;
         unrelated) SURVIVAL_ANALYSIS="${_set}; Cox (coxph) on that set in every analysis, no GRM; ${_spa}; ${_joint}; a warning where more than ${SURVIVAL_REMOVED_WARN_SHARE} of an analysis's candidates go" ;;
+        spagrm)    SURVIVAL_ANALYSIS="Cox (coxph) on everyone, relatives kept, no frailty, in every analysis; P_TOTAL by SPAGRM (PMID 39915470, R package GRAB; SPA_CUTOFF=${SPA_CUTOFF}): the relatives' genotypes dependent through the GRM's pairs above 0.05 and their pairwise IBD probabilities (GRAB::getPairwiseIBD on ${GENO:-${HANDOFF_DIR}/genotypes/cohort.hardcall.maf01}); the Tractor terms (P_<anc>, P_JOINT, P_HET) not tested (NA: SPAGRM tests one genotype per variant); no unrelated set" ;;
         *)         SURVIVAL_ANALYSIS="${_frailty}, in every analysis; no unrelated set" ;;
     esac
     RR_EXTRA_PARAMS+="$(printf '\nSURVIVAL_ANALYSIS\t%s\tderived' "${SURVIVAL_ANALYSIS}")"
@@ -701,15 +718,18 @@ fi
 # lower call rate, then the seeded random pick), no outcome read; and, per analysis, the primary model (auto:
 # Cox on the set when at most SURVIVAL_REMOVED_WARN_SHARE leaves it, else coxme on the GRM, everyone). Every
 # survival GWAS array waits on it and reads its analysis's decision when it runs. Binary and quantitative traits
-# do not wait (they keep the GRM). With SURVIVAL_RELATEDNESS=frailty there is no set.
+# do not wait (they keep the GRM). With SURVIVAL_RELATEDNESS=frailty or spagrm there is no set.
 J_UNREL=""
-if [[ ${#SURV_TRAITS_RUN[@]} -gt 0 && "${SURVIVAL_RELATEDNESS}" != frailty ]]; then
+if [[ ${#SURV_TRAITS_RUN[@]} -gt 0 && "${SURVIVAL_RELATEDNESS}" != frailty && "${SURVIVAL_RELATEDNESS}" != spagrm ]]; then
     echo ""
     echo "STEP 1a: Submitting the unrelated set of each analysis for the survival traits (SURVIVAL_RELATEDNESS=${SURVIVAL_RELATEDNESS}, kinship > ${SURVIVAL_KIN_THRESH}, seed ${SURVIVAL_TIE_SEED})..."
     submit "unrelated sets (survival traits)" ${DEPEND_PCAIR:+"$DEPEND_PCAIR"} \
         --output="${LOG_DIR}/unrelated_set_%j.out" --error="${LOG_DIR}/unrelated_set_%j.err" \
         "${SCRIPT_DIR}/submit_unrelated_set.sh"
     J_UNREL="$JOB"
+elif [[ ${#SURV_TRAITS_RUN[@]} -gt 0 && "${SURVIVAL_RELATEDNESS}" == spagrm ]]; then
+    echo ""
+    echo "STEP 1a: no unrelated set (SURVIVAL_RELATEDNESS=spagrm: the survival traits keep every sample, Cox without a frailty, P_TOTAL by SPAGRM)"
 elif [[ ${#SURV_TRAITS_RUN[@]} -gt 0 ]]; then
     echo ""
     echo "STEP 1a: no unrelated set (SURVIVAL_RELATEDNESS=frailty: the survival traits keep every sample, coxme on the GRM)"
@@ -853,6 +873,10 @@ for stratum in ${ANALYSED[@]+"${ANALYSED[@]}"}; do
     for pc in P_JOINT P_TOTAL; do
         if ! grep -qxF "${pc}" <<< "${cols}"; then
             echo "QQ ${GWAS_TRAIT} / ${stratum}: no ${pc} column in ${SS} (a table from before CP-19): not plotted"; continue
+        fi
+        # SURVIVAL_RELATEDNESS=spagrm (2 Dec 2026): the table's '## P_JOINT=not tested' line, its Tractor terms NA
+        if [[ "${pc}" == P_JOINT ]] && grep -q '^## *P_JOINT=not tested' <<< "$(meta "${SS}")"; then
+            echo "QQ ${GWAS_TRAIT} / ${stratum}: P_JOINT was not tested (SURVIVAL_RELATEDNESS=spagrm: the Tractor terms are NA): not plotted"; continue
         fi
         pre="${QQ_DIR}/${stratum}.${pc}"
         Rscript "${SCRIPT_DIR}/bin/create_qq_plot.R" --sumstats "${SS}" --p-col "${pc}" --output-prefix "${pre}" --title "${GWAS_TRAIT} / ${stratum}"

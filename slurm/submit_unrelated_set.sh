@@ -58,7 +58,7 @@ STRATA_FILE="${STRATA_FILE:-${HANDOFF_DIR}/ancestry/strata.tsv}"
 GENO_PREFIX="${GENO:-${HANDOFF_DIR}/genotypes/cohort.hardcall.maf01}"   # its .bed: the call rates of the tie-break
 MODE="${SURVIVAL_RELATEDNESS:-$(rr_default SURVIVAL_RELATEDNESS)}"
 [[ "${MODE}" == auto || "${MODE}" == unrelated ]] \
-    || { echo "ERROR: SURVIVAL_RELATEDNESS=${MODE}: step 1a chooses unrelated sets for auto or unrelated only (frailty keeps everyone)" >&2; exit 2; }
+    || { echo "ERROR: SURVIVAL_RELATEDNESS=${MODE}: step 1a chooses unrelated sets for auto or unrelated only (frailty and spagrm keep everyone)" >&2; exit 2; }
 # The analyses: every stratum of this launch, and POOLED (everyone: STRATA_LIST=POOLED, GxG's pooled task, PRS
 # validation). STRATA_LIST=POOLED alone: POOLED only.
 STRATA_RUN="${STRATA_LIST:-$(bundle_strata)}" || exit 1

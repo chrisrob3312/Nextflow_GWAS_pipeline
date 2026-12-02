@@ -6,14 +6,16 @@
 //   survival      (OS, relapse)  : Cox null + martingale-residual score test; per analysis (the
 //                                  Tractor group), as the SLURM path (RL-4, 1 Dec 2026): Cox on the
 //                                  group's unrelated set (UNRELATED_SET), or coxme frailty on the GRM
-//                                  when survival_relatedness = auto finds more than 5 % related
+//                                  when survival_relatedness = auto finds more than 5 % related; spagrm
+//                                  (2 Dec 2026): everyone, P_TOTAL by SPAGRM, the group's PLINK hard calls
+//                                  (relatedness/) giving the relatives' pairwise IBD
 // Thin wrapper - all logic lives in bin/tractor_genesis_adapter.R
 
 process TRACTOR_GENESIS {
     tag "$meta.id - $meta.ancestry - $meta.trait ($model)"
     label 'process_high'
 
-    conda "bioconda::bioconductor-genesis=2.32.0 bioconda::bioconductor-seqarray bioconda::bioconductor-seqvartools conda-forge::r-survival conda-forge::r-coxme conda-forge::r-matrix conda-forge::r-data.table conda-forge::r-optparse"
+    conda "bioconda::bioconductor-genesis=2.32.0 bioconda::bioconductor-seqarray bioconda::bioconductor-seqvartools conda-forge::r-survival conda-forge::r-coxme conda-forge::r-grab conda-forge::r-matrix conda-forge::r-data.table conda-forge::r-optparse"
     container "${ workflow.containerEngine == 'singularity' && !task.ext.singularity_pull_docker_container ?
         'docker://your-registry/tractor-genesis:latest' :
         'your-registry/tractor-genesis:latest' }"
@@ -52,10 +54,14 @@ process TRACTOR_GENESIS {
     def rel_counts   = rel.find { it.name.endsWith('.counts.tsv') }
     def rel_kept     = rel.find { it.name.endsWith('.kept.txt') }
     def rel_kin      = rel.find { it.name.endsWith('.rds') }
+    def rel_bed      = rel.find { it.name.endsWith('.bed') }
     def surv_rel     = params.survival_relatedness ?: 'auto'
     def rel_args     = ''
     if (model == 'survival' && surv_rel == 'frailty') {
         rel_args = '--survival_relatedness frailty'
+    } else if (model == 'survival' && surv_rel == 'spagrm' && rel_bed) {
+        // SPAGRM (2 Dec 2026): the GRM below, and the group's PLINK hard calls for the relatives' pairwise IBD
+        rel_args = "--survival_relatedness spagrm --spagrm_plink relatedness/${rel_bed.baseName}"
     } else if (model == 'survival' && rel_counts) {
         rel_args = "--survival_relatedness ${surv_rel} --relatedness_decision relatedness/${rel_counts.name} --relatedness_analysis ${meta.tractor_group} " +
                    "--unrelated_keep relatedness/${rel_kept.name} --unrelated_kinship relatedness/${rel_kin.name} --unrelated_kin_thresh ${params.survival_kin_thresh}"
@@ -95,6 +101,7 @@ process TRACTOR_GENESIS {
         genesis: \$(Rscript -e "cat(as.character(packageVersion('GENESIS')))")
         survival: \$(Rscript -e "cat(as.character(packageVersion('survival')))")
         coxme: \$(Rscript -e "cat(tryCatch(as.character(packageVersion('coxme')), error=function(e) 'not installed'))")
+        GRAB: \$(Rscript -e "cat(tryCatch(as.character(packageVersion('GRAB')), error=function(e) 'not installed'))")
         R: \$(Rscript -e "cat(R.version.string)")
     END_VERSIONS
     """

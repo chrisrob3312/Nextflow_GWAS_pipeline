@@ -182,7 +182,11 @@ option_list <- list(
                              "frailty on the --kinship GRM, every sample; auto: the one --relatedness_decision names for this analysis",
                              "(step 1a: unrelated when at most SURVIVAL_REMOVED_WARN_SHARE of its candidates left the set, else frailty),",
                              "so it needs --unrelated_kinship and --kinship (the GRM) both. coxme routes stop if coxme is not installed",
-                             "(no fallback). Not given: as before (the GRM, coxme, when --kinship is given). Written as '## relatedness='")),
+                             "(no fallback); spagrm (2 Dec 2026): Cox (coxph) on every sample, relatives kept, no frailty, and P_TOTAL",
+                             "by SPAGRM (R package GRAB; it stops if GRAB is not installed): the genotypes of relatives treated as",
+                             "dependent through the sparse GRM of --kinship and the pairwise IBD probabilities (--spagrm_plink or",
+                             "--spagrm_ibd); the Tractor terms (P_<anc>, P_JOINT, P_HET) are not tested (NA: SPAGRM tests one",
+                             "genotype per variant). Not given: as before (the GRM, coxme, when --kinship is given). Written as '## relatedness='")),
     make_option(c("--relatedness_decision"), type = "character", default = NULL,
                 help = paste("Step 1a's decision table (<results>/relatedness/unrelated.counts.tsv): each analysis's candidates, share",
                              "removed, primary model and why; required by --survival_relatedness auto, read by unrelated for the share")),
@@ -197,6 +201,18 @@ option_list <- list(
                              "the analysed samples are re-checked against: a pair above --unrelated_kin_thresh is a FAIL and stops the task")),
     make_option(c("--unrelated_kin_thresh"), type = "double", default = 0.0884,
                 help = "With --survival_relatedness unrelated / auto: a pair above this kinship is related [default: 0.0884, 2nd degree or closer]"),
+    # SPAGRM (SURVIVAL_RELATEDNESS=spagrm, 2 Dec 2026; bin/spagrm.R, docs/methods/SPA_CORRECTION.md section 10)
+    make_option(c("--spagrm_plink"), type = "character", default = NULL,
+                help = paste("With --survival_relatedness spagrm: PLINK hard calls (prefix of .bed/.bim/.fam; the bundle's",
+                             "genotypes/cohort.hardcall.maf01) from which GRAB::getPairwiseIBD estimates the pairwise IBD",
+                             "probabilities of the related pairs (at most 50,000 autosomal markers, MAF > 0.01); read only when",
+                             "the analysed samples include a pair above --spagrm_grm_cutoff")),
+    make_option(c("--spagrm_ibd"), type = "character", default = NULL,
+                help = "With --survival_relatedness spagrm: a pairwise IBD table (ID1 ID2 pa pb pc, GRAB::getPairwiseIBD's layout) instead of --spagrm_plink"),
+    make_option(c("--spagrm_grm_cutoff"), type = "double", default = 0.05,
+                help = paste("With --survival_relatedness spagrm: a pair whose GRM value (2 x kinship) is above this is related in",
+                             "SPAGRM's sparse GRM (the rest are treated as unrelated) [default: 0.05, GRAB's getSparseGRM default:",
+                             "kinship 0.025, about 4th degree]")),
 
     # Heterozygosity outliers (QC-3, decided 1 Dec 2026; HET_OUTLIERS on the SLURM path)
     make_option(c("--het_flags"), type = "character", default = NULL,
@@ -287,9 +303,9 @@ if (!opt$het_exclude %in% c("outliers", "none")) stop("--het_exclude must be out
 if (opt$het_exclude == "outliers" && is.null(opt$het_flags)) stop("--het_exclude outliers needs --het_flags (the bundle's qc/heterozygosity_flags.tsv)")
 relatedness_given <- opt$survival_relatedness       # as given (auto is resolved to unrelated or frailty below)
 if (!is.null(opt$survival_relatedness)) {
-    if (!opt$survival_relatedness %in% c("unrelated", "frailty", "auto")) stop("--survival_relatedness must be auto, unrelated or frailty (got '", opt$survival_relatedness, "')")
+    if (!opt$survival_relatedness %in% c("unrelated", "frailty", "auto", "spagrm")) stop("--survival_relatedness must be auto, unrelated, frailty or spagrm (got '", opt$survival_relatedness, "')")
     if (opt$model != "survival") stop("--survival_relatedness applies to --model survival only (binary and quantitative traits keep the GRM in the GENESIS null)")
-    if (isTRUE(opt$allow_unrelated_cox)) stop("--allow_unrelated_cox with --survival_relatedness: unrelated fits no GRM anyway, and frailty never falls back to a Cox model without it")
+    if (isTRUE(opt$allow_unrelated_cox)) stop("--allow_unrelated_cox with --survival_relatedness: unrelated fits no GRM anyway, and frailty never falls back to a Cox model without it (spagrm fits none in the null: SPAGRM takes the relatedness)")
     if (opt$survival_relatedness == "auto") {
         if (is.null(opt$relatedness_decision)) stop("--survival_relatedness auto needs --relatedness_decision (step 1a's unrelated.counts.tsv: the model of each analysis)")
         if (is.null(opt$unrelated_kinship)) stop("--survival_relatedness auto needs --unrelated_kinship (to re-check the unrelated set, should step 1a have chosen it)")
@@ -300,6 +316,15 @@ if (!is.null(opt$survival_relatedness)) {
         if ((is.null(opt$unrelated_keep) && is.null(opt$relatedness_decision)) || is.null(opt$unrelated_kinship))
             stop("--survival_relatedness unrelated needs --unrelated_keep (the unrelated set; or --relatedness_decision naming it) and --unrelated_kinship (to re-check it)")
         if (!is.finite(opt$unrelated_kin_thresh) || opt$unrelated_kin_thresh <= 0) stop("--unrelated_kin_thresh must be a number > 0")
+    } else if (opt$survival_relatedness == "spagrm") {
+        # SPAGRM (2 Dec 2026): everyone, no unrelated set and no step 1a; the GRM gives its sparse GRM, the pairwise IBD
+        # comes from the PLINK hard calls (or a table)
+        if (is.null(opt$kinship)) stop("--survival_relatedness spagrm needs --kinship (the GRM: SPAGRM's sparse GRM is taken from it)")
+        if (!is.null(opt$unrelated_keep) || !is.null(opt$unrelated_kinship) || !is.null(opt$relatedness_decision))
+            stop("--survival_relatedness spagrm is fitted on every sample, without step 1a: drop --unrelated_keep / --unrelated_kinship / --relatedness_decision")
+        if (is.null(opt$spagrm_plink) && is.null(opt$spagrm_ibd))
+            stop("--survival_relatedness spagrm needs --spagrm_plink (PLINK hard calls, e.g. the bundle's genotypes/cohort.hardcall.maf01: the pairwise IBD probabilities of the relatives) or --spagrm_ibd (a table of them)")
+        if (!is.finite(opt$spagrm_grm_cutoff) || opt$spagrm_grm_cutoff <= 0 || opt$spagrm_grm_cutoff >= 1) stop("--spagrm_grm_cutoff must be in (0, 1)")
     } else {
         if (is.null(opt$kinship)) stop("--survival_relatedness frailty needs --kinship (the GRM the frailty is on)")
         if (!is.null(opt$unrelated_keep)) stop("--survival_relatedness frailty is fitted on every sample: drop --unrelated_keep")
@@ -307,6 +332,8 @@ if (!is.null(opt$survival_relatedness)) {
 } else if (!is.null(opt$unrelated_keep) || !is.null(opt$unrelated_kinship) || !is.null(opt$relatedness_decision)) {
     stop("--unrelated_keep / --unrelated_kinship / --relatedness_decision need --survival_relatedness auto or unrelated")
 }
+if (!identical(opt$survival_relatedness, "spagrm") && (!is.null(opt$spagrm_plink) || !is.null(opt$spagrm_ibd)))
+    stop("--spagrm_plink / --spagrm_ibd need --survival_relatedness spagrm")
 if (opt$model != "survival") suppressPackageStartupMessages({ library(GENESIS); library(GWASTools) })
 
 # ============================================================================
@@ -355,6 +382,7 @@ source(file.path(.adapter_dir, "tractor_model.R")) # the score test (genesis_ops
 source(file.path(.adapter_dir, "landmark.R"))      # landmark_eoi (--time_origin eoi), parse_sample_subset
 source(file.path(.adapter_dir, "unrelated_set.R")) # read_kept, check_unrelated (--survival_relatedness unrelated)
 source(file.path(.adapter_dir, "study_term.R"))    # the study term: merge rule, design, tables (--study_term)
+source(file.path(.adapter_dir, "spagrm.R"))        # SPAGRM through GRAB (--survival_relatedness spagrm)
 dir.create(dirname(opt$output_prefix), recursive = TRUE, showWarnings = FALSE)  # fwrite_sumstats: "## covariates=" above every table (CP-08)
 # Step 1a's decision for this analysis (--relatedness_decision): with --survival_relatedness auto it names the model
 # (unrelated: Cox on the analysis's unrelated set; frailty: coxme on the GRM, everyone), and why (the share of its
@@ -395,6 +423,15 @@ if (identical(opt$survival_relatedness, "frailty") && !requireNamespace("coxme",
                   if (identical(relatedness_given, "auto")) " decide otherwise (SURVIVAL_RELATEDNESS=unrelated with a RUN_LABEL fits Cox on the unrelated set, which does not need it)"
                   else " fit Cox on the unrelated set (SURVIVAL_RELATEDNESS=unrelated or auto), which does not need it",
                   ". Nothing is fitted without the GRM instead")
+    qc_assert("adapter_relatedness", FALSE, message = paste0(rel_where, ": ", msg))
+    stop(msg, call. = FALSE)
+}
+# SPAGRM (--survival_relatedness spagrm, 2 Dec 2026) needs the R package GRAB: checked before anything is read, and filed,
+# as coxme above: no fallback to a test that ignores the relatives
+if (identical(opt$survival_relatedness, "spagrm") && !spagrm_available()) {
+    msg <- paste0("--survival_relatedness spagrm (SURVIVAL_RELATEDNESS=spagrm: Cox on every sample, P_TOTAL by SPAGRM) needs the R package GRAB, ",
+                  "which is not installed in this env: install it (envs/gwas-r.yml lists r-grab), or choose another SURVIVAL_RELATEDNESS. ",
+                  "Nothing is tested without it instead")
     qc_assert("adapter_relatedness", FALSE, message = paste0(rel_where, ": ", msg))
     stop(msg, call. = FALSE)
 }
@@ -668,6 +705,13 @@ if (relatedness_mode == "unrelated") {
                                 n_relatives_left_out, n_j, chk_u$message, basename(opt$unrelated_kinship), if (is.null(rel_why)) "" else paste0("; ", rel_why)))
     cat("  Unrelated set ", basename(opt$unrelated_keep), " (kinship > ", format(opt$unrelated_kin_thresh), "): ", n_j, " -> ", length(joined),
         " joined samples (", n_relatives_left_out, " left out as relatives); no pair above the threshold among them\n", sep = "")
+} else if (relatedness_mode == "spagrm") {
+    # SPAGRM (2 Dec 2026): every sample, relatives kept; the verdict is filed once the analysed samples' sparse GRM and
+    # pairwise IBD are built (after the null model), PASS, or FAIL when they cannot be
+    cat("  Relatives: SURVIVAL_RELATEDNESS=spagrm: every sample, relatives kept; Cox (coxph) without a frailty, P_TOTAL by SPAGRM (GRAB ",
+        spagrm_version(), ") on the sparse GRM of ", basename(opt$kinship), " (pairs above ", format(opt$spagrm_grm_cutoff),
+        ") and the pairwise IBD of ", if (!is.null(opt$spagrm_ibd)) basename(opt$spagrm_ibd) else paste0(basename(opt$spagrm_plink), " (GRAB::getPairwiseIBD)"),
+        "; the Tractor terms are not tested\n", sep = "")
 } else {
     qc_assert("adapter_relatedness", verdict = "INFO", n = length(joined), message = paste0(qc_where, ": ", switch(relatedness_mode,
         grm = paste0(opt$model, " trait: ", if (is.null(kinship)) "no --kinship: every sample, no GRM" else "the GRM in the GENESIS null, every sample"),
@@ -680,7 +724,7 @@ if (relatedness_mode == "unrelated") {
         cat("  NOTE (relatives): the Cox frailty model on the GRM, everyone", if (is.null(rel_why)) "" else paste0(" (", rel_why, ")"),
             ". It has no joint-test refit (P_JOINT stays the score test), and its saddlepoint's CGF ignores the relatedness",
             " (it enters through the null only); SPAGRM (PMID 39915470) is the published saddlepoint for related samples, if many",
-            " relatives must stay in the primary analysis\n", sep = "")
+            " relatives must stay in the primary analysis (SURVIVAL_RELATEDNESS=spagrm, ARM=survival_spagrm)\n", sep = "")
 }
 if (!is.null(kinship)) {
     # The GRM is keyed by the .fam IID (docs/HANDOFF_CONTRACT.md rule 1): a joined sample missing
@@ -750,8 +794,9 @@ if (n_null < opt$min_stratum_n) {
     write_run_counts(opt$output_prefix, run_counts)
     qc_assert("adapter_model_n", verdict = "INFO", n = n_null,
               message = sprintf("%s: skipped, %d analysable samples < --min_stratum_n %d", qc_where, n_null, opt$min_stratum_n))
-    # filed as "did not run", so a gate never reads a skipped stratum as a missing check (30 Nov 2026)
-    for (id in c("adapter_null_converged", "adapter_hapcount_sum", "adapter_study_term"))
+    # filed as "did not run", so a gate never reads a skipped stratum as a missing check (30 Nov 2026); spagrm files its
+    # relatedness verdict after the null, which a skipped stratum never fits
+    for (id in c("adapter_null_converged", "adapter_hapcount_sum", "adapter_study_term", if (relatedness_mode == "spagrm") "adapter_relatedness"))
         qc_assert(id, verdict = "INFO", n = n_null, message = sprintf("%s: skipped below --min_stratum_n: no null fitted, no Tractor file read", qc_where))
     cat("\nSKIPPED: stratum ", opt$stratum %||% "(unnamed)", " has ", n_null,
         " analysable samples, fewer than --min_stratum_n ", opt$min_stratum_n,
@@ -956,8 +1001,17 @@ if (study_has_sens) {
 # no values, no fit record) is refitted. 22 chromosome tasks share one cache per stratum x trait; a
 # task that finds none (or a stale one) fits and writes it (a temporary file renamed into place, so
 # a reader never sees half a file). Format 3 (1 Dec 2026): the key names the study term and the merged study
-# groups, and the cache also holds the sensitivity form's null.
-NULL_CACHE_FORMAT <- 3L
+# groups, and the cache also holds the sensitivity form's null. Format 4 (2 Dec 2026): the key names SPAGRM's inputs
+# (--survival_relatedness spagrm), and the cache also holds its sparse GRM, pairwise IBD and null objects.
+NULL_CACHE_FORMAT <- 4L
+# SPAGRM's inputs, as the key names them: the sparse GRM's cutoff (the GRM itself is the key's kinship md5), and the
+# pairwise IBD's source: a table's md5, or the PLINK fileset's paths, sizes and modification times (its .bed can be
+# gigabytes: no md5), and the GRAB version
+spagrm_key <- if (!identical(opt$survival_relatedness, "spagrm")) NA_character_ else c(
+    cutoff = format(opt$spagrm_grm_cutoff), grab = spagrm_version(),
+    ibd = if (!is.null(opt$spagrm_ibd)) paste0("table ", unname(tools::md5sum(opt$spagrm_ibd))) else
+        paste(vapply(c(".bed", ".bim", ".fam"), function(e) { f <- paste0(opt$spagrm_plink, e); i <- file.info(f)
+            paste0(normalizePath(f, mustWork = FALSE), ":", i$size, ":", as.numeric(i$mtime)) }, ""), collapse = ";"))
 null_value_cols <- unique(intersect(c(cc_cols, covariates), names(pheno)))
 null_values_md5 <- local({
     f <- tempfile(); on.exit(unlink(f))
@@ -974,13 +1028,15 @@ null_key <- list(cache_format = NULL_CACHE_FORMAT, values_md5 = null_values_md5,
                  cox_strata = opt$cox_strata %||% NA_character_,
                  factor_covariates = if (length(factor_spec)) paste(names(factor_spec), factor_spec, sep = ":") else character(),
                  study_term = if (study_active) c(study_form, opt$study_col) else "none",
-                 study_groups = if (!is.null(study)) paste(names(study$map), study$map, sep = ">", collapse = ";") else NA_character_)
-null_ops <- NULL; nullmod <- NULL; null_source <- "fitted"; fit_info <- NULL
+                 study_groups = if (!is.null(study)) paste(names(study$map), study$map, sep = ">", collapse = ";") else NA_character_,
+                 spagrm = spagrm_key)
+null_ops <- NULL; nullmod <- NULL; null_source <- "fitted"; fit_info <- NULL; spg <- NULL
 if (!is.null(opt$null_model_rds) && file.exists(opt$null_model_rds)) {
     cached <- tryCatch(readRDS(opt$null_model_rds), error = function(e) NULL)
     if (!is.null(cached) && identical(cached$key, null_key)) {
         null_ops <- cached$null_ops; nullmod <- cached$nullmod; null_method <- cached$method; fit_info <- cached$fit_info
         sens_fit <- cached$sens
+        spg <- cached$spagrm
         null_source <- "loaded"
         cat("  null loaded from", opt$null_model_rds, "\n")
     } else {
@@ -1028,7 +1084,9 @@ if (!is.null(null_ops)) {
     has_coxme <- requireNamespace("coxme", quietly = TRUE)
     # With a GRM the Cox null is a frailty model (coxme). Without coxme, refuse rather than drop
     # the relatedness quietly, unless the caller says the samples may be treated as unrelated.
-    if (!is.null(kinship) && !has_coxme && !isTRUE(opt$allow_unrelated_cox)) {
+    # SPAGRM (2 Dec 2026) reads the GRM for its sparse GRM, not for the null: coxph on every sample, no frailty.
+    frailty_null <- !is.null(kinship) && relatedness_mode != "spagrm"
+    if (frailty_null && !has_coxme && !isTRUE(opt$allow_unrelated_cox)) {
         stop("coxme required for a Cox null with a GRM (--kinship): install coxme in the gwas-r env, ",
              "or pass --allow_unrelated_cox to fit the Cox null without the GRM")
     }
@@ -1043,7 +1101,7 @@ if (!is.null(null_ops)) {
             surv_df$cox_strata_level <- strata
             cov_str <- paste(cov_str, "+ strata(cox_strata_level)")
         }
-        if (!is.null(kinship) && has_coxme) {
+        if (frailty_null && has_coxme) {
             # The frailty covariance is the --kinship matrix as given (30 Nov 2026). KINSHIP is
             # cohort.pcrelate.grm.rds, already the GRM (2 x kinship, bin/genesis_pcair_pcrelate.R); it used
             # to be doubled again here, so the frailty variance printed was per 4 x kinship. The fit is the
@@ -1067,7 +1125,7 @@ if (!is.null(null_ops)) {
             fit_info <- list(converged = conv, how = "coxme: no convergence warning", warnings = ff$warnings, frailty_variance = tau)
             if (!conv) fit_info$how <- "coxme: a convergence warning"
         } else {
-            if (!is.null(kinship)) {
+            if (frailty_null) {
                 cat("  WARNING: --allow_unrelated_cox and no coxme: the Cox null is fitted WITHOUT the GRM\n")
             }
             f_null <- as.formula(paste("Surv(time, event) ~ 1", cov_str))
@@ -1075,7 +1133,8 @@ if (!is.null(null_ops)) {
             cox_null <- ff$value
             eta <- as.numeric(cox_null$linear.predictors)
             cat("  ", what, "Fitted Cox proportional hazards model (Breslow ties)\n", sep = "")
-            null_method <- if (is.null(kinship)) "Cox proportional hazards (Breslow ties), no GRM" else
+            null_method <- if (relatedness_mode == "spagrm") "Cox proportional hazards (Breslow ties), every sample, relatives kept, no frailty (the GRM enters SPAGRM's P_TOTAL, not the null)"
+                else if (is.null(kinship)) "Cox proportional hazards (Breslow ties), no GRM" else
                 "Cox proportional hazards (Breslow ties), GRM NOT used (--allow_unrelated_cox, no coxme)"
             # converged: coxph iterated fewer times than its maximum and did not say it ran out of iterations
             it_max <- coxph.control()$iter.max
@@ -1127,7 +1186,44 @@ if (!is.null(null_ops)) {
 # docs/methods/SPA_CORRECTION.md: each reported p comes from exactly one method.
 outcome_events <- if (opt$model == "survival") as.integer(pheno[[opt$event_col]]) else
     if (opt$model == "binary") as.integer(pheno[[opt$trait]]) else NULL
-has_grm <- !is.null(kinship) && !(opt$model == "survival" && !requireNamespace("coxme", quietly = TRUE))
+has_grm <- !is.null(kinship) && relatedness_mode != "spagrm" && !(opt$model == "survival" && !requireNamespace("coxme", quietly = TRUE))
+spagrm_on <- relatedness_mode == "spagrm"
+# SPAGRM (--survival_relatedness spagrm, 2 Dec 2026; bin/spagrm.R): the analysed samples' sparse GRM (pairs of --kinship
+# above --spagrm_grm_cutoff), the pairwise IBD probabilities of its related pairs (GRAB::getPairwiseIBD on --spagrm_plink,
+# or --spagrm_ibd), and GRAB's null objects from the Cox residuals (the main form's null and, with a study-term
+# sensitivity, the other form's); built when the null is fitted, kept in the null cache with it. Anything missing (a
+# related pair without IBD, a related sample not in the PLINK fileset) is adapter_relatedness FAIL, and the task stops.
+if (spagrm_on) {
+    fail_spg <- function(msg) {
+        qc_assert("adapter_relatedness", FALSE, n = n_samples, message = paste0(qc_where, ": survival, spagrm: ", msg))
+        stop(msg, call. = FALSE)
+    }
+    if (is.null(spg)) {
+        t_spg <- Sys.time()
+        sg <- tryCatch(spagrm_sparse_grm(kinship, common_samples, opt$spagrm_grm_cutoff), error = function(e) fail_spg(conditionMessage(e)))
+        fams <- spagrm_families(sg)
+        ibd <- if (fams$n_pairs == 0) data.table(ID1 = character(), ID2 = character(), pa = numeric(), pb = numeric(), pc = numeric())
+               else if (!is.null(opt$spagrm_ibd)) tryCatch(read_spagrm_ibd(opt$spagrm_ibd), error = function(e) fail_spg(conditionMessage(e)))
+               else tryCatch(spagrm_ibd_from_plink(opt$spagrm_plink, sg, common_samples), error = function(e) fail_spg(paste("pairwise IBD:", conditionMessage(e))))
+        miss <- spagrm_pairs_missing(sg, ibd)
+        if (length(miss)) fail_spg(sprintf("%d of the %d related pair(s) (GRM > %s) have no pairwise IBD row in %s, e.g. %s", length(miss), fams$n_pairs,
+                                           format(opt$spagrm_grm_cutoff), basename(opt$spagrm_ibd %||% opt$spagrm_plink), miss[1]))
+        ibd_src <- if (fams$n_pairs == 0) "none needed (no related pair)" else if (!is.null(opt$spagrm_ibd)) paste("the table", basename(opt$spagrm_ibd)) else
+            sprintf("GRAB::getPairwiseIBD on %s (%d autosomal markers, MAF > 0.01 among the analysed samples)", basename(opt$spagrm_plink), attr(ibd, "markers"))
+        nulls <- tryCatch(list(main = spagrm_null(null_ops$PY, common_samples, sg, ibd),
+                               sens = if (!is.null(sens_fit)) spagrm_null(sens_fit$null_ops$PY, common_samples, sg, ibd)),
+                          error = function(e) fail_spg(paste("GRAB::SPAGRM.NullModel:", conditionMessage(e))))
+        spg <- list(sg = sg, ibd = ibd, fam = fams, main = nulls$main, sens = nulls$sens, ibd_source = ibd_src,
+                    ibd_warnings = attr(ibd, "warnings") %||% character(), grab = spagrm_version())
+        cat(sprintf("  SPAGRM inputs (%.1f s): %s; pairwise IBD: %s\n", as.numeric(difftime(Sys.time(), t_spg, units = "secs")),
+                    spagrm_family_line(fams), ibd_src))
+        for (w in spg$ibd_warnings) cat("  NOTE (GRAB::getPairwiseIBD):", w, "\n")
+    }
+    spagrm_cutoff <- if (opt$spa_method == "none") Inf else opt$spa_cutoff
+    qc_assert("adapter_relatedness", TRUE, n = n_samples,
+              message = sprintf("%s: survival, spagrm: Cox (coxph) on every sample (%d), relatives kept, no frailty; P_TOTAL by SPAGRM (GRAB %s): sparse GRM of %s above %s: %s; pairwise IBD: %s; the Tractor terms not tested",
+                                qc_where, n_samples, spg$grab, basename(opt$kinship), format(opt$spagrm_grm_cutoff), spagrm_family_line(spg$fam), spg$ibd_source))
+}
 spa_method <- if (opt$model == "survival") opt$spa_method else if (opt$model == "binary" && opt$spa_method != "none") "bernoulli" else "none"
 # build_assoc_opts(ops, X, strata): one null's saddlepoint and refit settings. X and strata are that null's: the
 # Cox strata (the study groups under --study_term strata) enter the empirical saddlepoint (one residual CGF per
@@ -1135,7 +1231,7 @@ spa_method <- if (opt$model == "survival") opt$spa_method else if (opt$model == 
 # (--study_term covariate) enter through X. The retrospective saddlepoint takes the residuals as they are.
 build_assoc_opts <- function(ops, X, strata) {
     spa <- NULL
-    if (spa_method != "none") {
+    if (spa_method != "none" && !spagrm_on) {
         mu_null <- NULL
         if (spa_method == "bernoulli") {
             mu_null <- as.numeric(nullmod$fit$fitted.values %||% nullmod$fitted.values %||% numeric(0))
@@ -1147,7 +1243,7 @@ build_assoc_opts <- function(ops, X, strata) {
     # The joint refit needs the null without a GRM (coxph / glm): with a GRM (coxme, or GENESIS with --kinship) there
     # is none, and P_JOINT stays the score test (P_JOINT_METHOD says so)
     refit <- NULL
-    if (opt$joint_refit_p > 0 && opt$assoc_model == "tractor" && !has_grm && opt$model %in% c("survival", "binary")) {
+    if (opt$joint_refit_p > 0 && opt$assoc_model == "tractor" && !has_grm && !spagrm_on && opt$model %in% c("survival", "binary")) {
         refit <- if (opt$model == "survival") list(type = "cox", time = as.numeric(pheno[[opt$time_col]]), event = outcome_events,
                                                    strata = strata, X = X)
                  else list(type = "binary", y = outcome_events, X = X)
@@ -1155,7 +1251,7 @@ build_assoc_opts <- function(ops, X, strata) {
     list(spa = spa, refit = refit,
          opts = test_opts(spa = spa, refit = refit, refit_p = opt$joint_refit_p, firth_events = opt$firth_events_min,
                           events = outcome_events, floor_mac = opt$valid_mac_min, floor_events = opt$valid_events_min,
-                          assoc_model = opt$assoc_model))
+                          assoc_model = opt$assoc_model, total_only = spagrm_on))
 }
 ao_main <- build_assoc_opts(null_ops, cov_mat, strata_main)
 spa_obj <- ao_main$spa; refit_data <- ao_main$refit; assoc_opts <- ao_main$opts
@@ -1165,12 +1261,29 @@ spa_note <- switch(spa_method,
     empirical = "empirical SPA (SPACox: residuals i.i.d. from their empirical distribution per Cox stratum, genotype projected on the covariates)",
     bernoulli = "fastSPA (Bernoulli null fitted probabilities, genotype projected on the covariates; z from the model variance)",
     none = "none: normal approximation")
+# SPAGRM (--survival_relatedness spagrm, 2 Dec 2026): P_TOTAL is SPAGRM's (GRAB), whatever SPA_METHOD says (none: its normal
+# approximation throughout); the Tractor terms are not tested, said in '## tractor_terms=' and in the machine-readable
+# '## P_JOINT=not tested ...' line, from which a reader that picks a P column takes P_TOTAL (bin/sumstats_io.R)
+spagrm_note <- if (spagrm_on) sprintf(paste(
+    "SPAGRM (Xu et al. 2025, PMID 39915470; R package GRAB %s) for P_TOTAL: the Cox model's martingale residuals fixed, each variant's",
+    "total dose random, the genotypes of relatives dependent (the sparse GRM of %s above %s, the pairwise IBD probabilities; a",
+    "family of three or more through its Chow-Liu tree), its saddlepoint for |z| >= %s, its normal approximation below%s;",
+    "P_TOTAL_NORMAL = the normal p of BETA_TOTAL / SE_TOTAL from the Cox information, which treats the relatives as independent",
+    "(diagnostic only); SPA_METHOD=%s does not apply"), spg$grab, basename(opt$kinship), format(opt$spagrm_grm_cutoff), format(opt$spa_cutoff),
+    if (opt$spa_method == "none") " (SPA_METHOD=none: the normal approximation throughout)" else "", opt$spa_method) else NULL
 correction_header <- c(
     assoc_model = if (opt$assoc_model == "standard") "standard (total dose + covariates; no local-ancestry term)" else
         "tractor (local-ancestry terms + one dose per ancestry; and the total-dose test)",
-    spa = if (spa_method == "none") spa_note else sprintf("%s for |z| >= %s, its normal approximation below; P_*_NORMAL = the model-based normal p (diagnostic only)%s",
+    spa = if (spagrm_on) spagrm_note else if (spa_method == "none") spa_note else sprintf("%s for |z| >= %s, its normal approximation below; P_*_NORMAL = the model-based normal p (diagnostic only)%s",
                                                           spa_note, format(opt$spa_cutoff), if (has_grm) "; the CGF ignores the GRM (relatedness enters only through the null)" else ""),
-    if (opt$assoc_model == "tractor") c(p_joint = if (!is.null(refit_data))
+    if (opt$assoc_model == "tractor" && spagrm_on) c(
+        p_joint = "not tested (SURVIVAL_RELATEDNESS=spagrm: SPAGRM tests one genotype per variant; ## tractor_terms=)",
+        tractor_terms = paste("NA under SURVIVAL_RELATEDNESS=spagrm: SPAGRM (PMID 39915470) tests one genotype per variant, here the total dose",
+                              "(P_TOTAL); the Tractor terms (BETA / SE / Z / P_<anc> and their _NORMAL, SE_P_, EV_CARRIER_ and TESTABLE_ columns,",
+                              "P_JOINT, P_HET, I2) have no published SPAGRM form, so they are not tested rather than tested with a correction",
+                              "that treats relatives as independent; MAC_<anc> and EAF_<anc> are descriptive and kept"),
+        P_JOINT = "not tested (SURVIVAL_RELATEDNESS=spagrm: the Tractor terms are NA, ## tractor_terms=); P_TOTAL is this table's test")
+    else if (opt$assoc_model == "tractor") c(p_joint = if (!is.null(refit_data))
         sprintf("score test; below %s (two or more dose terms) replaced by the likelihood-ratio refit (%s; Firth when a tested background has < %d %s among minor-allele carriers or the ML fit fails); one dose term: its 1-df p; P_JOINT_ACAT = Cauchy combination of the P_<anc>, a cross-check only",
                 format(opt$joint_refit_p), if (opt$model == "survival") "coxph" else "glm", opt$firth_events_min, if (opt$model == "survival") "events" else "cases")
         else sprintf("score test (no likelihood-ratio refit: %s); one dose term: its 1-df p; P_JOINT_ACAT = Cauchy combination of the P_<anc>, a cross-check only",
@@ -1185,7 +1298,7 @@ if (opt$assoc_model == "tractor") cat("  Joint test:", correction_header[["p_joi
 if (null_source == "fitted" && !is.null(opt$null_model_rds)) {
     tmp <- paste0(opt$null_model_rds, ".tmp.", Sys.getpid())
     dir.create(dirname(opt$null_model_rds), recursive = TRUE, showWarnings = FALSE)
-    saveRDS(list(key = null_key, null_ops = null_ops, nullmod = nullmod, method = null_method, fit_info = fit_info, sens = sens_fit), tmp)
+    saveRDS(list(key = null_key, null_ops = null_ops, nullmod = nullmod, method = null_method, fit_info = fit_info, sens = sens_fit, spagrm = spg), tmp)
     file.rename(tmp, opt$null_model_rds)
     cat("  null saved to", opt$null_model_rds, "\n")
 }
@@ -1242,7 +1355,7 @@ run_counts$n_study_merges <- if (study_active) nrow(study$log) else NA_integer_
 # How a survival table handled relatives (decisions GW-11, RL-1, auto), which model and why: '## relatedness='. The
 # share is the analysis's (step 1a's decision table), the same on every chromosome of a stratum; the pooled file keeps
 # one line per stratum when they differ. The frailty route says what it lacks (no refit; the CGF ignores relatedness).
-frailty_lacks <- "no joint-test refit, and the saddlepoint's CGF ignores the relatedness (SPAGRM, PMID 39915470, is the published route if many relatives must stay)"
+frailty_lacks <- "no joint-test refit, and the saddlepoint's CGF ignores the relatedness (SPAGRM, PMID 39915470, is the published route if many relatives must stay: SURVIVAL_RELATEDNESS=spagrm)"
 rel_seed <- if (!is.null(rel_decision)) rel_decision$meta[["seed"]] %||% NA_character_ else NA_character_
 rel_why_short <- if (is.null(rel_why)) NULL else sub(": the primary model is .*$", "", rel_why)      # the share; the model follows
 relatedness_header <- if (opt$model == "survival") c(relatedness = switch(relatedness_mode,
@@ -1253,6 +1366,10 @@ relatedness_header <- if (opt$model == "survival") c(relatedness = switch(relate
                         if (is.na(rel_seed)) "" else paste0(" (ties: the lower call rate, then the seeded random pick, seed ", rel_seed, ")")),
     frailty = sprintf("frailty (%s): Cox mixed model (coxme) with a frailty on the GRM, every sample, relatives kept; %s",
                       if (is.null(rel_why_short)) "SURVIVAL_RELATEDNESS=frailty" else rel_why_short, frailty_lacks),
+    spagrm = sprintf(paste("spagrm (SURVIVAL_RELATEDNESS=spagrm): Cox (coxph) on every sample, relatives kept, no frailty; P_TOTAL by SPAGRM",
+                           "(GRAB %s) on the sparse GRM of %s above %s (%s) and the pairwise IBD probabilities (%s); no joint-test refit,",
+                           "the Tractor terms not tested (## tractor_terms=)"),
+                     spg$grab, basename(opt$kinship), format(opt$spagrm_grm_cutoff), spagrm_family_line(spg$fam), spg$ibd_source),
     as_given = if (has_grm) "frailty on the GRM (coxme), every sample, relatives kept (--survival_relatedness not given)"
                else if (!is.null(kinship)) "none: every sample, relatives kept, Cox WITHOUT the GRM (--allow_unrelated_cox, coxme not installed; --survival_relatedness not given)"
                else "none: every sample as given, no GRM and no unrelated set (--survival_relatedness not given)"))
@@ -1260,7 +1377,9 @@ relatedness_header <- if (opt$model == "survival") c(relatedness = switch(relate
 # chromosome of a stratum x trait, so the combine step keeps them once
 sumstats_header <- c(stratum = opt$stratum %||% "none", trait = opt$trait, model = opt$model, n = n_samples,
                      if (!is.na(event_key)) setNames(as.character(n_events_model), event_key),
-                     method = if (opt$assoc_model == "standard") paste("standard GWAS: total-dose 1-df score test, no local-ancestry term; null:", null_method)
+                     method = if (spagrm_on) paste0("total-dose 1-df test by SPAGRM, relatives kept ", if (opt$assoc_model == "tractor") "(the Tractor terms not tested: ## tractor_terms=)" else "(standard model)",
+                                                    "; null: ", null_method)
+                              else if (opt$assoc_model == "standard") paste("standard GWAS: total-dose 1-df score test, no local-ancestry term; null:", null_method)
                               else paste("Tractor-GENESIS conditional score test (dose terms given local ancestry)",
                                          "+ total-dose 1-df score test; null:", null_method),
                      if (opt$model == "survival") c(time_origin = if (opt$time_origin == "eoi")
@@ -1307,11 +1426,18 @@ chunk_ids <- function(vi) if (!is.null(vi$ID)) as.character(vi$ID) else paste0(v
 run_chunk <- function(ch) {
     if (!is.null(variant_keep)) {     # --variant_include: test only the listed variants of this chunk
         keep <- which(chunk_ids(ch$variant_info) %in% variant_keep)
-        if (length(keep) == 0) return(list(dt = data.table(), status = character(), ids = character(), counts = c(spa = 0, spa_failed = 0, refit = 0, firth = 0)))
+        if (length(keep) == 0) return(list(dt = data.table(), status = character(), ids = character(), counts = CHUNK_COUNTS0))
         ch <- slice_chunk(ch, keep)
     }
     r <- test_chunk(ch, null_ops, ancestries, ref_anc, opt$mac_min, opt$stratum, assoc_opts)
     r$ids <- chunk_ids(ch$variant_info)
+    # SPAGRM (--survival_relatedness spagrm): P_TOTAL from GRAB for every variant whose total-dose test ran; a variant it
+    # gives no p (below its smallest MAF) is a failed test (status error, counted as spagrm_na)
+    if (spagrm_on && nrow(r$dt) > 0) {
+        sa <- spagrm_apply(r$dt, ch, ancestries, spg$main, common_samples, spagrm_cutoff)
+        r$dt <- sa$dt; r$status[sa$na] <- "error"
+        r$counts[["spa"]] <- sa$n_spa; r$counts[["spagrm_na"]] <- length(sa$na)
+    }
     # The study term's sensitivity form (1 Dec 2026): this chunk's lead SNPs (P_TOTAL or P_JOINT below
     # --study_sensitivity_p in the main model; with --variant_include, every listed variant) tested again with the
     # other form's null, the same way, and set side by side (bin/study_term.R, study_side_by_side)
@@ -1326,7 +1452,9 @@ run_chunk <- function(ch) {
         r$n_lead_untestable <- if (is.null(variant_keep)) sum(below & !lead_ok) else 0L
         sel <- if (!is.null(variant_keep)) seq_len(nrow(r$dt)) else which(lead_ok)
         if (length(sel)) {
-            rs <- test_chunk(slice_chunk(ch, sel), sens_fit$null_ops, ancestries, ref_anc, opt$mac_min, opt$stratum, assoc_opts_sens)
+            ch_s <- slice_chunk(ch, sel)
+            rs <- test_chunk(ch_s, sens_fit$null_ops, ancestries, ref_anc, opt$mac_min, opt$stratum, assoc_opts_sens)
+            if (spagrm_on) rs$dt <- spagrm_apply(rs$dt, ch_s, ancestries, spg$sens, common_samples, spagrm_cutoff)$dt   # the other form's SPAGRM null
             r$sens <- study_side_by_side(r$dt[sel], rs$dt, study_form, opt$assoc_model)
         }
     }
@@ -1375,9 +1503,11 @@ if (!is.null(variant_keep)) {
         results <- test_chunk(first_variant, null_ops, ancestries, ref_anc, opt$mac_min, opt$stratum, assoc_opts)$dt[0]
 }
 n_status <- c(ok = sum(st == "ok"), mac = sum(st == "mac"), error = sum(st == "error"))
-corr_counts <- Reduce(`+`, lapply(out, `[[`, "counts"), c(spa = 0, spa_failed = 0, refit = 0, firth = 0))
+corr_counts <- Reduce(`+`, lapply(out, `[[`, "counts"), CHUNK_COUNTS0)
 cat(sprintf("  1-df tests with the saddlepoint: %d (%d fell back to the normal approximation); joint refits: %d (%d Firth)\n",
             corr_counts[["spa"]], corr_counts[["spa_failed"]], corr_counts[["refit"]], corr_counts[["firth"]]))
+if (spagrm_on) cat(sprintf("  SPAGRM: P_TOTAL of %d variant(s) from its saddlepoint (|z| >= %s), the rest from its normal approximation; %d variant(s) without a SPAGRM p (minor allele frequency below %s)\n",
+                           corr_counts[["spa"]], format(spagrm_cutoff), corr_counts[["spagrm_na"]], format(SPAGRM_MIN_MAF)))
 n_variants <- length(st)
 cat(sprintf("  Tested %d variants in %.1f s (%d ok, %d below the MAC gate, %d failed)\n", n_variants,
             as.numeric(difftime(Sys.time(), start_time, units = "secs")), n_status[["ok"]], n_status[["mac"]], n_status[["error"]]))
@@ -1399,7 +1529,8 @@ setorder(results_genomic, CHR_NUM, POS)
 results_genomic[, CHR_NUM := NULL]
 
 results_pval <- copy(results)
-p_main <- if (opt$assoc_model == "standard") "P_TOTAL" else "P_JOINT"     # the column the tables are sorted and filtered on
+# the column the tables are sorted and filtered on; P_TOTAL under SURVIVAL_RELATEDNESS=spagrm (the Tractor terms are not tested)
+p_main <- if (opt$assoc_model == "standard" || spagrm_on) "P_TOTAL" else "P_JOINT"
 setorderv(results_pval, p_main, na.last = TRUE)
 
 # Main results file (SORTED BY P_JOINT - most significant first)
@@ -1464,7 +1595,8 @@ floor_line <- function(n_out, what) c(validity_floor_filter = if (floor_applies)
 n_floor_out <- c(significant = 0L, heterogeneous = 0L, ancestry_specific = 0L)
 
 # Significant hits (P_JOINT < 1e-5 OR any P_{anc} < 1e-5) - sorted by P_JOINT
-sig_cols <- if (opt$assoc_model == "standard") "P_TOTAL" else c("P_JOINT", paste0("P_", ancestries))
+tractor_tested <- opt$assoc_model == "tractor" && !spagrm_on        # the Tractor terms were tested (not under spagrm)
+sig_cols <- if (!tractor_tested) "P_TOTAL" else c("P_JOINT", paste0("P_", ancestries))
 is_sig_any <- Reduce(`|`, lapply(sig_cols, function(pc) hit_by(results_pval, pc, 1e-5)), rep(FALSE, nrow(results_pval)))
 is_sig <- Reduce(`|`, lapply(sig_cols, function(pc) hit_ok(results_pval, pc, 1e-5)), rep(FALSE, nrow(results_pval)))
 n_floor_out[["significant"]] <- sum(is_sig_any & !is_sig)
@@ -1479,8 +1611,8 @@ if (sum(is_sig) > 0) {
 }
 
 # Heterogeneous effects (P_HET < 0.05 AND P_JOINT < 1e-5, the joint test testable) - sorted by P_HET
-is_het_any <- if (opt$assoc_model == "standard") rep(FALSE, nrow(results_pval)) else !is.na(results_pval$P_HET) & results_pval$P_HET < 0.05 & hit_by(results_pval, "P_JOINT", 1e-5)
-is_het <- if (opt$assoc_model == "standard") is_het_any else is_het_any & hit_ok(results_pval, "P_JOINT", 1e-5)
+is_het_any <- if (!tractor_tested) rep(FALSE, nrow(results_pval)) else !is.na(results_pval$P_HET) & results_pval$P_HET < 0.05 & hit_by(results_pval, "P_JOINT", 1e-5)
+is_het <- if (!tractor_tested) is_het_any else is_het_any & hit_ok(results_pval, "P_JOINT", 1e-5)
 n_floor_out[["heterogeneous"]] <- sum(is_het_any & !is_het)
 if (sum(is_het) > 0) {
     het_results <- results_pval[is_het]
@@ -1492,7 +1624,7 @@ if (sum(is_het) > 0) {
 
 # Ancestry-divergent effects (significant in one ancestry but not others)
 cat("\n  Checking for ancestry-divergent effects...\n")
-for (anc in if (opt$assoc_model == "standard") character() else ancestries) {
+for (anc in if (!tractor_tested) character() else ancestries) {
     p_col <- paste0("P_", anc)
     other_p_cols <- paste0("P_", setdiff(ancestries, anc))
 
@@ -1527,14 +1659,14 @@ cat("║                                                                  ║\n"
 # Joint test summary
 n_joint_sig <- sum(results[[p_main]] < 5e-8, na.rm = TRUE)
 n_joint_sug <- sum(results[[p_main]] < 1e-5, na.rm = TRUE)
-cat(sprintf("║ %-64s ║\n", if (p_main == "P_TOTAL") "Total-dose test (standard model):" else "Joint test (any ancestry effect):"))
+cat(sprintf("║ %-64s ║\n", if (spagrm_on) "Total-dose test (SPAGRM):" else if (p_main == "P_TOTAL") "Total-dose test (standard model):" else "Joint test (any ancestry effect):"))
 cat(sprintf("║   Genome-wide significant (P < 5e-8): %-26d ║\n", n_joint_sig))
 cat(sprintf("║   Suggestive (P < 1e-5): %-40d ║\n", n_joint_sug))
 cat("║                                                                  ║\n")
 
 # Per-ancestry summary
 cat("║ Ancestry-specific effects (P < 5e-8):                           ║\n")
-for (anc in if (opt$assoc_model == "standard") character() else ancestries) {
+for (anc in if (!tractor_tested) character() else ancestries) {
     p_col <- paste0("P_", anc)
     n_sig <- sum(results[[p_col]] < 5e-8, na.rm = TRUE)
     cat(sprintf("║   %-5s: %-55d ║\n", anc, n_sig))
@@ -1542,7 +1674,7 @@ for (anc in if (opt$assoc_model == "standard") character() else ancestries) {
 cat("║                                                                  ║\n")
 
 # Heterogeneity summary
-n_het <- if (opt$assoc_model == "standard") 0L else sum(results$P_HET < 0.05 & results$P_JOINT < 1e-5, na.rm = TRUE)
+n_het <- if (!tractor_tested) 0L else sum(results$P_HET < 0.05 & results$P_JOINT < 1e-5, na.rm = TRUE)
 cat(sprintf("║ Heterogeneous effects (P_HET < 0.05, P_JOINT < 1e-5): %-10d ║\n", n_het))
 
 cat("╚══════════════════════════════════════════════════════════════════╝\n")
@@ -1577,6 +1709,12 @@ run_counts$n_spa       <- corr_counts[["spa"]]           # 1-df tests whose p ca
 run_counts$n_spa_failed <- corr_counts[["spa_failed"]]   # ... that fell back to the normal approximation
 run_counts$n_joint_refit <- corr_counts[["refit"]]       # P_JOINT from the likelihood-ratio refit (of which Firth:)
 run_counts$n_joint_firth <- corr_counts[["firth"]]
+if (spagrm_on) {     # SURVIVAL_RELATEDNESS=spagrm (2 Dec 2026): the relatives SPAGRM modelled, and the variants it gave no p
+    run_counts$spagrm_pairs    <- spg$fam$n_pairs
+    run_counts$spagrm_families <- spg$fam$n_families
+    run_counts$spagrm_grab     <- spg$grab
+    run_counts$n_spagrm_na     <- corr_counts[["spagrm_na"]]
+}
 run_counts$n_testable_total <- sum(results$TESTABLE_TOTAL == 1, na.rm = TRUE)
 run_counts$n_significant_untestable <- n_floor_out[["significant"]]           # SP-3: left out of the significant list
 run_counts$n_se_p_model <- sum(!is.na(results$SE_P_TOTAL) & results$SE_P_TOTAL == results$SE_TOTAL &

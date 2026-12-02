@@ -119,8 +119,14 @@ VALID_EVENTS_MIN = 1
 #   most SURVIVAL_REMOVED_WARN_SHARE of its candidates leave it, else the Cox frailty model (coxme) on everyone with
 #   the GRM (which has no joint-test refit, and whose saddlepoint ignores relatedness); every table and the run record
 #   say which, and the share. unrelated = Cox on the unrelated set in every analysis; frailty = coxme on the GRM,
-#   everyone, in every analysis (needs coxme; stops without it). The model auto did not choose stays available as the
-#   sensitivity analysis: ARM=survival_frailty or ARM=survival_unrelated (below).  [auto | unrelated | frailty]
+#   everyone, in every analysis (needs coxme; stops without it). spagrm (2 Dec 2026, optional) = everyone, relatives
+#   kept, an ordinary Cox model without a frailty, and the SNP's p-value (P_TOTAL, the total allele dose) from SPAGRM,
+#   a saddlepoint test built for related samples (Xu et al. 2025; R package GRAB, envs/gwas-r.yml; stops without it):
+#   it treats relatives' genotypes as linked, from the GRM's related pairs and how much DNA each pair shares (estimated
+#   from the bundle's genotypes/cohort.hardcall.maf01). It tests one genotype per variant, so the ancestry-specific
+#   tests (P_<anc>, P_JOINT, P_HET) are left empty (NA) under it. The model auto did not choose, and SPAGRM, stay
+#   available as sensitivity analyses: ARM=survival_frailty, ARM=survival_unrelated, ARM=survival_spagrm (below).
+#   docs/methods/SPA_CORRECTION.md section 10 says when to choose spagrm.  [auto | unrelated | frailty | spagrm]
 SURVIVAL_RELATEDNESS = auto
 # SURVIVAL_KIN_THRESH: a pair whose PC-Relate kinship is above this is related. 0.0884 = 2nd degree or closer
 #   (parent-child, full sibs, half sibs, grandparent, avuncular); 0.0442 would also remove 3rd-degree pairs (first
@@ -216,13 +222,16 @@ LEAD_SNP_P = 1e-5
 # not choose for an analysis, next to the primary without overwriting it. ARM=survival_frailty fits EFS and OS on
 # everyone with a coxme frailty on the GRM in every analysis (the sensitivity analysis wherever auto chose the
 # unrelated set: relatedness.tsv says where); ARM=survival_unrelated fits Cox on each analysis's unrelated set (the
-# sensitivity analysis wherever auto chose the frailty model). Not in ARM_ALL: run them when wanted. Another arm's
-# version is a RUN_LABEL of its own, e.g.
+# sensitivity analysis wherever auto chose the frailty model); ARM=survival_spagrm (2 Dec 2026) keeps everyone and takes
+# P_TOTAL from SPAGRM (the ancestry-specific tests left empty), in every analysis. Not in ARM_ALL: run them when wanted.
+# Another arm's version is a RUN_LABEL of its own, e.g.
 #     ARM=survival_frailty slurm/submit_full_pipeline.sh                                          # results/survival_frailty/
 #     ARM=survival_unrelated slurm/submit_full_pipeline.sh                                        # results/survival_unrelated/
+#     ARM=survival_spagrm slurm/submit_full_pipeline.sh                                           # results/survival_spagrm/
 #     ARM=mrd_pos SURVIVAL_RELATEDNESS=frailty RUN_LABEL=mrd_pos_frailty slurm/submit_full_pipeline.sh
 arm.survival_frailty = SURVIVAL_RELATEDNESS=frailty TRAITS_LIST=efs,os
 arm.survival_unrelated = SURVIVAL_RELATEDNESS=unrelated TRAITS_LIST=efs,os
+arm.survival_spagrm = SURVIVAL_RELATEDNESS=spagrm TRAITS_LIST=efs,os
 # The heterozygosity sensitivity arm (QC-3): every trait with everyone, the outliers kept.
 #     ARM=het_keep_all slurm/submit_full_pipeline.sh                                              # results/het_keep_all/
 arm.het_keep_all = HET_OUTLIERS=keep

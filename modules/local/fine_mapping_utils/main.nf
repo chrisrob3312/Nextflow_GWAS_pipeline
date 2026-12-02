@@ -36,6 +36,8 @@ process EXTRACT_REGIONS {
     # not a test, so P_TOTAL is used there (30 Nov 2026); a per-stratum file keeps P_JOINT, Tractor's joint test
     hcon <- gzfile("${sumstats}", "r"); h <- readLines(hcon, n = 100); close(hcon)
     fisher <- any(grepl("^## *P_JOINT=Fisher", h[cumprod(startsWith(h, "##")) == 1]))
+    # a stratum table of survival_relatedness = spagrm (2 Dec 2026): "## P_JOINT=not tested" (the Tractor terms NA): P_TOTAL too
+    fisher <- fisher || any(grepl("^## *P_JOINT=not tested", h[cumprod(startsWith(h, "##")) == 1]))
     fc <- function(c) { h <- intersect(c, names(ss)); if (length(h)) h[1] else NA }
     chr <- fc(c("CHR","CHROM","#CHROM","chr")); pos <- fc(c("POS","GENPOS","BP","pos"))
     pc  <- fc(c(if (fisher) "P_TOTAL" else "P_JOINT","P","PVAL","pvalue","p.value","P_META")); lp <- fc(c("LOG10P"))

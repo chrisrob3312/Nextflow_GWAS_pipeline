@@ -25,7 +25,10 @@
 # (coxph) on the set when at most SURVIVAL_REMOVED_WARN_SHARE of the analysis's candidates left it, else coxme on
 # the GRM, everyone; with unrelated, Cox on the set; its QC gate also requires step 1a's verdict (unrelated_set).
 # With SURVIVAL_RELATEDNESS=frailty (ARM=survival_frailty) it gets the GRM and a coxme frailty on every sample.
-# Either coxme route stops if coxme is not installed.
+# Either coxme route stops if coxme is not installed. With SURVIVAL_RELATEDNESS=spagrm (2 Dec 2026; ARM=survival_spagrm)
+# it gets the GRM (SPAGRM's sparse GRM) and the bundle's PLINK hard calls (GENO, default
+# $HANDOFF_DIR/genotypes/cohort.hardcall.maf01: the related pairs' pairwise IBD probabilities), Cox on every sample
+# without a frailty, and P_TOTAL by SPAGRM (it stops if the R package GRAB is not installed); no step 1a.
 # Heterozygosity outliers (QC-3, 1 Dec 2026): HET_OUTLIERS=exclude leaves the bundle's |z| > 4 outliers
 # (qc/heterozygosity_flags.tsv) out of every trait, the review group stays; keep (ARM=het_keep_all) keeps everyone.
 #
@@ -149,6 +152,10 @@ if [[ "${SURV_REL}" == unrelated || "${SURV_REL}" == auto ]]; then
     UNREL_KIN="${PCAIR_DIR}/cohort.pcrelate.kinship.rds"            # the kinship it was chosen on (scaleKin = 1)
     UNREL_THRESH="${SURVIVAL_KIN_THRESH:-$(rr_default SURVIVAL_KIN_THRESH)}"
 fi
+SPAGRM_PLINK=""
+if [[ "${SURV_REL}" == spagrm ]]; then
+    SPAGRM_PLINK="${GENO:-${HANDOFF_DIR}/genotypes/cohort.hardcall.maf01}"   # the related pairs' pairwise IBD (GRAB::getPairwiseIBD)
+fi
 if [[ "${SURV_REL}" == unrelated ]]; then
     echo "Phenotype: ${PHENO}"
     echo "Relatives: SURVIVAL_RELATEDNESS=unrelated: no GRM; Cox on this analysis's unrelated set ${UNREL_KEEP} (kinship > ${UNREL_THRESH})"
@@ -167,6 +174,13 @@ else
     fi
     echo "Phenotype: ${PHENO}"; echo "GRM: ${KINSHIP}"
     if [[ "${SURV_REL}" == frailty ]]; then echo "Relatives: SURVIVAL_RELATEDNESS=frailty: coxme frailty on the GRM, every sample"; fi
+    if [[ "${SURV_REL}" == spagrm ]]; then
+        echo "Relatives: SURVIVAL_RELATEDNESS=spagrm: Cox on every sample, no frailty; P_TOTAL by SPAGRM on the GRM's related pairs, their pairwise IBD from ${SPAGRM_PLINK}.bed; the Tractor terms not tested"
+        if [[ ! -s "${SPAGRM_PLINK}.bed" && "${DRY_RUN}" != 1 ]]; then
+            echo "ERROR: SURVIVAL_RELATEDNESS=spagrm reads the PLINK hard calls ${SPAGRM_PLINK}.bed/.bim/.fam (the relatives' pairwise IBD), which do not exist (GENO overrides the path)" >&2
+            exit 1
+        fi
+    fi
     if [[ "${SURV_REL}" == auto ]]; then
         echo "Relatives: SURVIVAL_RELATEDNESS=auto: decided when the adapter runs, from step 1a's ${REL_DECISION} (analysis ${STRATUM}):" \
              "Cox on ${UNREL_KEEP} when at most SURVIVAL_REMOVED_WARN_SHARE=${SURVIVAL_REMOVED_WARN_SHARE:-$(rr_default SURVIVAL_REMOVED_WARN_SHARE)} of its candidates left it, else coxme on the GRM above, everyone"
@@ -276,6 +290,7 @@ if [[ "${SURV_REL}" == unrelated || "${SURV_REL}" == auto ]]; then
 else
     CMD+=(--kinship "${KINSHIP}")
     if [[ "${SURV_REL}" == frailty ]]; then CMD+=(--survival_relatedness frailty); fi
+    if [[ "${SURV_REL}" == spagrm ]]; then CMD+=(--survival_relatedness spagrm --spagrm_plink "${SPAGRM_PLINK}"); fi
 fi
 # Heterozygosity outliers (QC-3): every trait. exclude: the bundle's |z| > 4 outliers leave the analysis; keep: they
 # stay, and the tables count them
@@ -323,6 +338,7 @@ qc_gate_or_exit "${GATE}" "GWAS ${TRAIT} / ${STRATUM} chr${CHR}"
 case "${SURV_REL}" in
     unrelated) REL_INPUTS=("${REL_DECISION}" "${UNREL_KEEP}" "${UNREL_KIN}") ;;
     auto)      REL_INPUTS=("${REL_DECISION}" "${UNREL_KEEP}" "${UNREL_KIN}" "${KINSHIP}") ;;
+    spagrm)    REL_INPUTS=("${KINSHIP}" "${SPAGRM_PLINK}.bim" "${SPAGRM_PLINK}.fam") ;;
     *)         REL_INPUTS=("${KINSHIP}") ;;
 esac
 INPUTS=("${PHENO}" "${REL_INPUTS[@]}" "${ANC_FILE}" "${STRATA_FILE}" "${TRACTOR_PREFIX}".*)

@@ -100,7 +100,7 @@ option_list <- list(
     make_option("--survival_relatedness", type = "character", default = NULL,
                 help = paste("Survival traits: the GWAS's SURVIVAL_RELATEDNESS. auto / unrelated: --relatedness_decision names this",
                              "analysis's primary model (step 1a): unrelated = its unrelated set only; frailty = everyone (GxG has no kinship",
-                             "model: Cox without the kinship matrix, said so). frailty: everyone, said so")),
+                             "model: Cox without the kinship matrix, said so). frailty, spagrm: everyone, said so")),
     make_option("--relatedness_decision", type = "character", default = NULL,
                 help = "Step 1a's decision table (<results>/relatedness/unrelated.counts.tsv), with --survival_relatedness auto / unrelated"),
     make_option("--relatedness_analysis", type = "character", default = NULL,
@@ -248,12 +248,17 @@ select_hits <- function() {
             pos_col <- find_col(ss, c("POS", "GENPOS", "BP", "pos", "position"))
             # The pooled file's P_JOINT is Fisher's combination of the strata's (descriptive; its "## P_JOINT="
             # line): hits are taken on P_TOTAL there, and an explicit --p_col P_JOINT is refused (30 Nov 2026)
-            fisher <- local({ con <- gzfile(f, "r"); on.exit(close(con)); h <- readLines(con, n = 100)
-                              any(grepl("^## *P_JOINT=Fisher", h[cumprod(startsWith(h, "##")) == 1])) })
+            # A stratum's table of SURVIVAL_RELATEDNESS=spagrm (2 Dec 2026): its "## P_JOINT=not tested" line (the Tractor
+            # terms are NA): hits are taken on P_TOTAL, as on the pooled file
+            hdr <- local({ con <- gzfile(f, "r"); on.exit(close(con)); h <- readLines(con, n = 100); h[cumprod(startsWith(h, "##")) == 1] })
+            fisher <- any(grepl("^## *P_JOINT=Fisher", hdr)); untested <- any(grepl("^## *P_JOINT=not tested", hdr))
             if (fisher && identical(toupper(opt$p_col %||% ""), "P_JOINT"))
                 stop("--p_col P_JOINT: in ", f, " P_JOINT is Fisher's combination of the strata's P_JOINT (descriptive), not a test; use P_TOTAL")
-            p_col   <- opt$p_col %||% find_col(ss, c(if (fisher) "P_TOTAL" else "P_JOINT", "P", "PVAL", "pvalue", "p.value", "P_META"))
+            if (untested && identical(toupper(opt$p_col %||% ""), "P_JOINT"))
+                stop("--p_col P_JOINT: in ", f, " P_JOINT was not tested (SURVIVAL_RELATEDNESS=spagrm: the Tractor terms are NA); use P_TOTAL")
+            p_col   <- opt$p_col %||% find_col(ss, c(if (fisher || untested) "P_TOTAL" else "P_JOINT", "P", "PVAL", "pvalue", "p.value", "P_META"))
             if (fisher) cat("  ", basename(f), ": P_JOINT is Fisher's combination (descriptive): hits on", p_col, "\n")
+            if (untested) cat("  ", basename(f), ": P_JOINT was not tested (SURVIVAL_RELATEDNESS=spagrm): hits on", p_col, "\n")
             log10p  <- find_col(ss, c("LOG10P"))
 
             if (is.na(id_col)) { cat("  WARNING: no ID column in", f, "\n"); next }
@@ -413,10 +418,12 @@ if (!is.null(opt$het_flags)) {
 # (GxG keeps the same children), or the frailty model on everyone (GxG keeps everyone: it has no kinship model, so its
 # Cox fits treat the relatives as independent, and says so). Binary and quantitative traits are unchanged.
 if (opt$model == "survival" && !is.null(opt$survival_relatedness)) {
-    if (!opt$survival_relatedness %in% c("auto", "unrelated", "frailty")) stop("--survival_relatedness must be auto, unrelated or frailty")
+    if (!opt$survival_relatedness %in% c("auto", "unrelated", "frailty", "spagrm")) stop("--survival_relatedness must be auto, unrelated, frailty or spagrm")
     no_kin <- "everyone, relatives kept: GxG has no kinship (frailty) model, so its Cox fits treat them as independent"
-    if (opt$survival_relatedness == "frailty") {
-        analysis_info$relatedness <- paste0("frailty (SURVIVAL_RELATEDNESS=frailty): ", no_kin)
+    if (opt$survival_relatedness %in% c("frailty", "spagrm")) {
+        # spagrm (2 Dec 2026): the GWAS kept everyone (SPAGRM corrects its P_TOTAL); GxG keeps them too, without a correction
+        analysis_info$relatedness <- paste0(opt$survival_relatedness, " (SURVIVAL_RELATEDNESS=", opt$survival_relatedness, "): ", no_kin,
+                                            if (opt$survival_relatedness == "spagrm") " (SPAGRM corrects the GWAS's P_TOTAL only)" else "")
     } else {
         if (is.null(opt$relatedness_decision)) stop("--survival_relatedness ", opt$survival_relatedness, " needs --relatedness_decision (step 1a's unrelated.counts.tsv)")
         ra <- opt$relatedness_analysis %||% opt$stratum %||% "POOLED"

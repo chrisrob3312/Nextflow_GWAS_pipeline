@@ -60,7 +60,7 @@ cat("Method:", method_label, "\n\n")
 # Load strata. Each table carries its STRATUM column (the adapter's first column); it must name
 # the stratum the file is pooled as.
 dt_list <- list(); cov_by_stratum <- c(); rel_by_stratum <- c(); st_by_stratum <- c(); sg_by_stratum <- c(); het_by_stratum <- c()
-model_by_stratum <- c(); has_se_p <- c()
+model_by_stratum <- c(); has_se_p <- c(); untested_by_stratum <- c()
 for (s in strata) {
     f <- file.path(opt$input_dir, gsub("\\{stratum\\}", s, opt$pattern))
     if (!file.exists(f)) { cat("  ", s, ": missing (", f, ")\n"); next }
@@ -71,6 +71,7 @@ for (s in strata) {
     sg_by_stratum[s] <- sumstats_meta_value(m_s, "study_groups")
     het_by_stratum[s] <- sumstats_meta_value(m_s, "heterozygosity")   # every table (QC-3, 1 Dec 2026)
     model_by_stratum[s] <- sumstats_meta_value(m_s, "model")          # survival / binary / quantitative (the validity floor)
+    untested_by_stratum[s] <- sumstats_p_joint_not_tested(m_s)        # SURVIVAL_RELATEDNESS=spagrm: its P_JOINT not tested (2 Dec 2026)
     d <- fread(f)
     has_se_p[s] <- "SE_P_TOTAL" %in% names(d)
     if ("STRATUM" %in% names(d)) {
@@ -267,7 +268,8 @@ meta <- c(strata = paste(names(dt_list), collapse = ","),
           backgrounds = paste(bg, collapse = ","),
           method = paste0(method_label, "; a variant or background in fewer than two strata is not pooled (NA)"),
           sorted_on = paste0(sort_col, if (has_total) " (pooled total-dose effect)" else " (Fisher; no BETA_TOTAL in the inputs)"),
-          P_JOINT = "Fisher's combination of the strata's P_JOINT (descriptive)",
+          P_JOINT = paste0("Fisher's combination of the strata's P_JOINT (descriptive)", if (any(untested_by_stratum))
+              paste0("; not tested in ", paste(names(untested_by_stratum)[untested_by_stratum], collapse = ","), " (SURVIVAL_RELATEDNESS=spagrm: the Tractor terms are NA there)") else ""),
           se_source = if (use_se_p) paste("SE_P_TOTAL / SE_P_<anc>: each stratum is weighted by the SE that agrees with its reported (corrected) p,",
                                           "|BETA| / qnorm(1 - P/2) (decision SP-4, 1 Dec 2026; docs/SUMSTATS_SCHEMA.md); the pooled SE_TOTAL / SE_<anc> and",
                                           "P_TOTAL / P_<anc> follow from them") else

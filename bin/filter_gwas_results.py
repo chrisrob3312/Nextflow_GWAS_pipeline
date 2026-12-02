@@ -43,6 +43,12 @@ def p_joint_is_fisher(meta: list) -> bool:
     return any(m[2:].lstrip().startswith("P_JOINT=Fisher") for m in meta)
 
 
+def p_joint_not_tested(meta: list) -> bool:
+    """The table's "## P_JOINT=" line says its P_JOINT was not tested (a survival table of SURVIVAL_RELATEDNESS=spagrm,
+    2 Dec 2026: SPAGRM tests the total dose only, the Tractor terms are NA): P_TOTAL is the table's test."""
+    return any(m[2:].lstrip().startswith("P_JOINT=not tested") for m in meta)
+
+
 def meta_value(meta: list, key: str):
     """The value of a "## key=value" line, or None."""
     for m in meta:
@@ -67,13 +73,14 @@ def validity_floor(df: pd.DataFrame, meta: list, p_col: str):
     return df[flag].fillna(0).astype(float) == 1, f"applied ({model} trait): a variant is listed only when {flag} = 1"
 
 
-def detect_columns(df: pd.DataFrame, p_col: str = None, fisher: bool = False) -> dict:
+def detect_columns(df: pd.DataFrame, p_col: str = None, fisher: bool = False, untested: bool = False) -> dict:
     """Detect column names for different GWAS tools.
 
     The P column: --p-col when given (exactly, else ignoring case; an error when absent); without
     it P_JOINT (the Tractor joint test) comes first, then the usual single-P names (CP-14).
     fisher (the file's P_JOINT is Fisher's combination, p_joint_is_fisher): P_TOTAL, the pooled
     total-dose test, comes first instead, P_JOINT is never chosen, and an explicit P_JOINT is refused.
+    untested (its P_JOINT was not tested, p_joint_not_tested: SURVIVAL_RELATEDNESS=spagrm): the same, P_TOTAL first.
     """
     column_mapping = {
         "chr": None,
@@ -144,8 +151,11 @@ def detect_columns(df: pd.DataFrame, p_col: str = None, fisher: bool = False) ->
         if fisher and column_mapping["p"].upper() == "P_JOINT":
             raise ValueError("--p-col P_JOINT: in this file P_JOINT is Fisher's combination of the strata's P_JOINT "
                              "(descriptive, its '## P_JOINT=' line), not a test; use P_TOTAL, the pooled total-dose test")
+        if untested and column_mapping["p"].upper() == "P_JOINT":
+            raise ValueError("--p-col P_JOINT: in this file P_JOINT was not tested (its '## P_JOINT=' line: "
+                             "SURVIVAL_RELATEDNESS=spagrm, the Tractor terms are NA); use P_TOTAL, the SPAGRM total-dose test")
     else:
-        order = (["P_TOTAL"] + [x for x in p_patterns if x != "P_JOINT"]) if fisher else p_patterns
+        order = (["P_TOTAL"] + [x for x in p_patterns if x != "P_JOINT"]) if (fisher or untested) else p_patterns
         column_mapping["p"] = next((upper[x.upper()] for x in order if x.upper() in upper), None)
 
     return column_mapping
@@ -200,19 +210,21 @@ def filter_gwas(
     meta = meta_lines(input_path)
     skip = len(meta)
     fisher = p_joint_is_fisher(meta)
+    untested = p_joint_not_tested(meta)
     if input_path.endswith(".gz"):
         df = pd.read_csv(input_path, sep="\t", compression="gzip", skiprows=skip)
     else:
         df = pd.read_csv(input_path, sep="\t", skiprows=skip)
 
     # Detect columns
-    cols = detect_columns(df, p_col_requested, fisher)
+    cols = detect_columns(df, p_col_requested, fisher, untested)
 
     if cols["p"] is None:
         raise ValueError("Could not detect P-value column (looked for "
                          + ("P_TOTAL, P, PVALUE, ...: P_JOINT here is Fisher's combination, not a test" if fisher else "P_JOINT, P, PVALUE, ...")
                          + "; or pass --p-col)")
-    print(f"P column: {cols['p']}" + (" (P_JOINT in this file is Fisher's combination, descriptive: not used)" if fisher else ""))
+    print(f"P column: {cols['p']}" + (" (P_JOINT in this file is Fisher's combination, descriptive: not used)" if fisher else "")
+          + (" (P_JOINT in this file was not tested: SURVIVAL_RELATEDNESS=spagrm)" if untested else ""))
 
     # Convert P-values if needed (handle LOG10P)
     p_col = cols["p"]

@@ -185,10 +185,12 @@ check "envs.tsv: yml_sha256 matches envs/*.yml (bin/envs_tsv.sh --check)" bash "
 for e in gwas-r gwas-py lai mrmega; do check "envs/${e}.yml exists, prefix uses \${GWAS_ENVS_DIR}" grep -qP "^${e}\t\\\$\{GWAS_ENVS_DIR\}/${e}\t" "$REPO/envs.tsv"; done
 for p in r-base bioconductor-genesis bioconductor-seqarray bioconductor-seqvartools bioconductor-snprelate \
          bioconductor-gwastools r-coxme r-survival r-metafor r-data.table r-optparse r-argparse r-qqman r-ggplot2 r-matrix r-r.utils \
-         r-coloc r-susier bcftools; do
+         r-coloc r-susier r-grab bcftools; do
     grep -q "^  - ${p}[=<>]" "$REPO/envs/gwas-r.yml" || bad "gwas-r.yml lacks ${p}"
 done
-ok "gwas-r.yml lists the 15 planned packages + r-r.utils, r-coloc, r-susier, bcftools"
+ok "gwas-r.yml lists the 15 planned packages + r-r.utils, r-coloc, r-susier, r-grab (SPAGRM, 2 Dec 2026), bcftools"
+grep -q '^  - r-grab=0.2.5 ' "$REPO/envs/gwas-r.yml" && grep -q '^  - r-matrix=1.7_5 ' "$REPO/envs/gwas-r.yml" && grep -q '^  - bcftools=1.24 ' "$REPO/envs/gwas-r.yml" \
+    && ok "gwas-r.yml: r-grab 0.2.5; r-matrix 1.7_5 (lme4 pins Matrix exactly) and bcftools 1.24 (gsl 2.7), the pins with which the env solves (2 Dec 2026)" || bad "gwas-r.yml pins"
 check "lai.yml has bcftools (the extraction step's site restriction)" grep -q "^  - bcftools=" "$REPO/envs/lai.yml"
 
 # ============================================================================
@@ -226,6 +228,9 @@ out="$(bash "${C}/bin/check_envs.sh" 2>&1)"; rc=$?
 out="$(FAKE_R_MISSING="coxme metafor" bash "${C}/bin/check_envs.sh" 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && ok "coxme and metafor missing: non-zero exit" || bad "coxme/metafor missing: rc=$rc"
 has "$out" "HARD FAIL: coxme" && has "$out" "HARD FAIL: metafor" && ok "coxme and metafor named as hard failures" || bad "messages: $out"
+out="$(FAKE_R_MISSING="GRAB" bash "${C}/bin/check_envs.sh" 2>&1)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "MISSING GRAB" && has "$out" "HARD FAIL: GRAB is missing; SURVIVAL_RELATEDNESS=spagrm (ARM=survival_spagrm) stops without it" \
+    && ok "GRAB missing (SPAGRM, 2 Dec 2026): fails, named as a hard failure" || bad "GRAB missing: rc=$rc $(grep -i grab <<< "$out")"
 out="$(FAKE_R_MISSING="qqman" bash "${C}/bin/check_envs.sh" 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "check_envs: FAIL (gwas-r)" && ok "any other missing R package also fails" || bad "qqman: rc=$rc"
 out="$(FAKE_R_MISSING="hyprcoloc" bash "${C}/bin/check_envs.sh" 2>&1)"; rc=$?
@@ -351,7 +356,7 @@ out="$(cd /tmp && env "${SITE[@]}" ARM=all "$L" --dry-run 2>&1)"; rc=$?
 [[ $rc -eq 0 && "$(grep -c '^=== ARM=' <<< "$out")" -eq 3 ]] && has "$out" "=== ARM=mrd_neg ===" && has "$out" "results/mrd_neg (RUN_LABEL=mrd_neg)" \
     && ok "ARM=all: the whole cohort, mrd_pos and mrd_neg (ARM_ALL), one launch each" || bad "arm all: rc=$rc $(grep '^===\|REFUSED' <<< "$out")"
 out="$(cd /tmp && env "${SITE[@]}" ARM=nope "$L" --dry-run 2>&1)"; rc=$?
-[[ $rc -ne 0 ]] && has "$out" "ARM=nope: no arm.nope line in" && has "$out" "(arms: mrd_pos mrd_neg pooled_unadjusted study_cohort survival_frailty survival_unrelated het_keep_all)" && ok "ARM naming no arm.<label>: refused, listing the arms" || bad "arm nope: rc=$rc"
+[[ $rc -ne 0 ]] && has "$out" "ARM=nope: no arm.nope line in" && has "$out" "(arms: mrd_pos mrd_neg pooled_unadjusted study_cohort survival_frailty survival_unrelated survival_spagrm het_keep_all)" && ok "ARM naming no arm.<label>: refused, listing the arms" || bad "arm nope: rc=$rc"
 out="$(cd /tmp && env "${SITE[@]}" QUANTITATIVE_TRAITS=mrd_level,efs "$L" --dry-run 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "efs is in both SURVIVAL_TRAITS and QUANTITATIVE_TRAITS" && ok "a trait in both model lists: refused" || bad "both lists: rc=$rc"
 out="$(cd /tmp && env "${SITE[@]}" COX_STRATA=mrd_level "$L" --dry-run 2>&1)"; rc=$?
@@ -1736,7 +1741,7 @@ o3="$(cd /tmp && env "${SITE[@]}" SURVIVAL_RELATEDNESS=frailty TRAITS_LIST=mrd,m
     && ok "SURVIVAL_RELATEDNESS other than the settings file's: refused without a RUN_LABEL (it would overwrite the primary), accepted with one; no survival trait: nothing to refuse, no step 1a" || bad "frailty label: $rc/$rc2/$rc3 $(grep REFUSED <<< "$out$o2$o3")"
 out="$(cd /tmp && env "${SITE[@]}" SURVIVAL_RELATEDNESS=related SURVIVAL_KIN_THRESH=0 SURVIVAL_REMOVED_WARN_SHARE=x SURVIVAL_TIE_SEED=0 "$L" --dry-run 2>&1)"; rc=$?
 o2="$(cd /tmp && env "${SITE[@]}" RUN_LABEL=relatedness "$L" --dry-run 2>&1)"; rc2=$?
-[[ $rc -eq 2 && $rc2 -eq 2 ]] && has "$out" "REFUSED: SURVIVAL_RELATEDNESS=related; use auto, unrelated or frailty" && has "$out" "REFUSED: SURVIVAL_KIN_THRESH=0; use a number > 0" \
+[[ $rc -eq 2 && $rc2 -eq 2 ]] && has "$out" "REFUSED: SURVIVAL_RELATEDNESS=related; use auto, unrelated, frailty or spagrm" && has "$out" "REFUSED: SURVIVAL_KIN_THRESH=0; use a number > 0" \
     && has "$out" "REFUSED: SURVIVAL_REMOVED_WARN_SHARE=x; use a number > 0" && has "$out" "REFUSED: SURVIVAL_TIE_SEED=0; use a whole number >= 1" && has "$o2" "RUN_LABEL=relatedness is the name of a results folder" \
     && ok "the four switches checked against their domains before anything is queued; RUN_LABEL=relatedness (the unrelated sets' folder) refused" || bad "domains: $rc/$rc2 $(grep REFUSED <<< "$out$o2")"
 rm -rf "${C:?}/results" "${C:?}/logs"
@@ -1964,6 +1969,112 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
         && ok "lead_snp_comparison.sh: '## primary_relatedness=' and '## comparison_relatedness=', and a warning when the models differ (unrelated vs none), not when only the reason's words do (auto vs explicit unrelated, both on the set)" || bad "comparison: rc=$rc/$rc2 $out $o2"
 else
     echo "  (real R with data.table, optparse, survival and Matrix not available: relatedness adapter checks skipped)"
+fi
+
+section "SURVIVAL_RELATEDNESS=spagrm (2 Dec 2026): Cox on everyone, P_TOTAL by SPAGRM (GRAB), the Tractor terms NA"
+out="$(cd /tmp && DRY_RUN=1 SURVIVAL_RELATEDNESS=spagrm bash "$G" EUR os survival 2>&1)"; rc=$?
+cmd="$(grep '^\[DRY-RUN\] Rscript' <<< "$out")"
+o2="$(cd /tmp && DRY_RUN=1 SURVIVAL_RELATEDNESS=spagrm GENO=/elsewhere/geno bash "$G" EUR os survival 2>&1)"
+[[ $rc -eq 0 ]] && has "$cmd" "--kinship ${C}/results/pcair/cohort.pcrelate.grm.rds --survival_relatedness spagrm --spagrm_plink ${C}/data/handoff/genotypes/cohort.hardcall.maf01 " \
+    && ! has "$cmd" "--unrelated" && ! has "$cmd" "--relatedness_decision" && has "$out" "[DRY-RUN] QC gate: bin/qc_gate.sh --require pcair_pc_merge,duplicates_removed --dir" \
+    && has "$out" "Relatives: SURVIVAL_RELATEDNESS=spagrm: Cox on every sample, no frailty; P_TOTAL by SPAGRM on the GRM's related pairs" \
+    && has "$(grep '^\[DRY-RUN\] Rscript' <<< "$o2")" "--spagrm_plink /elsewhere/geno " \
+    && ok "survival task with SURVIVAL_RELATEDNESS=spagrm: the GRM, --survival_relatedness spagrm and the bundle's hard calls for the pairwise IBD (GENO overrides), no unrelated set, no step 1a gate" || bad "spagrm task: rc=$rc $out"
+out="$(cd /tmp && env "${SITE[@]}" ARM=survival_spagrm "$L" --dry-run 2>&1)"; rc=$?
+o2="$(cd /tmp && env "${SITE[@]}" SURVIVAL_RELATEDNESS=spagrm "$L" --dry-run 2>&1)"; rc2=$?
+o3="$(cd /tmp && env "${SITE[@]}" SURVIVAL_RELATEDNESS=spagrm RUN_LABEL=spagrm_check GENO=/nonexistent/geno "$L" --dry-run 2>&1)"; rc3=$?
+o4="$(cd /tmp && env "${SITE[@]}" SURVIVAL_RELATEDNESS=spagrm RUN_LABEL=spagrm_check GENO=/nonexistent/geno "$L" 2>&1)"; rc4=$?
+[[ $rc -eq 0 && $rc2 -eq 2 && $rc3 -eq 0 && $rc4 -eq 2 ]] && ! has "$out" "WARNING" && has "$out" "results/survival_spagrm (RUN_LABEL=survival_spagrm)" \
+    && grep -qP '^  SURVIVAL_RELATEDNESS\tspagrm\tarm:survival_spagrm$' <<< "$out" \
+    && grep -qP '^  SURVIVAL_ANALYSIS\tCox \(coxph\) on everyone, relatives kept, no frailty, in every analysis; P_TOTAL by SPAGRM \(PMID 39915470, R package GRAB; SPA_CUTOFF=2\).*the Tractor terms \(P_<anc>, P_JOINT, P_HET\) not tested.*\tderived$' <<< "$out" \
+    && has "$out" "STEP 1a: no unrelated set (SURVIVAL_RELATEDNESS=spagrm" && ! grep -q 'unrelated sets (survival traits): sbatch' <<< "$out" \
+    && [[ "$(grep -c 'GWAS \(efs\|os\) (survival) / .*--dependency=afterok:dry1 ' <<< "$out")" -eq 8 ]] \
+    && has "$o2" "REFUSED: SURVIVAL_RELATEDNESS=spagrm, but this study's primary analysis is auto" \
+    && has "$o3" "WARNING: missing /nonexistent/geno.bed (SURVIVAL_RELATEDNESS=spagrm reads it in every survival GWAS task; a launch would refuse)" \
+    && has "$o4" "REFUSED: missing /nonexistent/geno.bed (SURVIVAL_RELATEDNESS=spagrm reads it" && [[ ! -d "${C}/results/spagrm_check/run_record" ]] \
+    && ok "ARM=survival_spagrm: SPAGRM in every analysis, no step 1a, params.tsv says so (results/survival_spagrm/); without a RUN_LABEL refused (not the study's primary); without the bundle's hard calls a dry run warns, a launch refuses" \
+    || bad "spagrm arm: rc=$rc/$rc2/$rc3/$rc4 $(grep -h 'REFUSED\|WARNING\|STEP 1a\|SURVIVAL_' <<< "$out$o2$o3$o4" | head -6)"
+grep -q "spagrm: meta.survival && survival_relatedness == 'spagrm'" "${C}/subworkflows/gwas/main.nf" && grep -q "if (!(survival_relatedness in \['frailty', 'spagrm'\]))" "${C}/subworkflows/gwas/main.nf" \
+    && grep -q 'rel_args = "--survival_relatedness spagrm --spagrm_plink relatedness/${rel_bed.baseName}"' "${C}/modules/local/tractor_genesis_adapter/main.nf" \
+    && grep -q "params.survival_relatedness in \['auto', 'unrelated', 'frailty', 'spagrm'\]" "${C}/main.nf" && grep -q "survival_relatedness = spagrm takes SPAGRM's sparse GRM from the GRM" "${C}/main.nf" \
+    && grep -q 'conda-forge::r-grab' "${C}/modules/local/tractor_genesis_adapter/main.nf" \
+    && grep -q "surv_rel in \['frailty', 'spagrm'\]" "${C}/modules/local/gxg_interaction/main.nf" && grep -q "surv_rel in \['frailty', 'spagrm'\]" "${C}/modules/local/prs_admixed/main.nf" \
+    && ok "Nextflow: survival_relatedness = spagrm accepted (with the GRM), no UNRELATED_SET, TRACTOR_GENESIS gets the group's PLINK hard calls for the IBD; GxG and PRS validation keep everyone" || bad "nextflow spagrm wiring"
+# the readers: a stratum table whose '## P_JOINT=not tested' line (spagrm) says P_JOINT is no test: P_TOTAL is used
+if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !requireNamespace("data.table", quietly = TRUE))' >/dev/null 2>&1 && python3 -c 'import pandas' >/dev/null 2>&1; then
+    TD="${W}/spagrm_read"; rm -rf "${TD:?}"; mkdir -p "$TD"
+    "${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages(library(data.table)); source(file.path(commandArgs(TRUE)[1], "bin", "sumstats_io.R"))
+        d <- data.table(STRATUM = "EUR", CHR = 1L, POS = 1:20 * 1000L, ID = paste0("1:", 1:20 * 1000, ":A:G"), REF = "A", ALT = "G", N = 100L,
+                        BETA_TOTAL = 0.1, SE_TOTAL = 0.05, P_TOTAL = c(1e-9, 1e-7, rep(0.5, 18)), P_JOINT = NA_real_, BETA_EUR = NA_real_, P_EUR = NA_real_, TESTABLE_TOTAL = 1L)
+        fwrite_sumstats(d, file.path(commandArgs(TRUE)[2], "sg.sumstats.gz"), c(model = "survival", P_JOINT = "not tested (SURVIVAL_RELATEDNESS=spagrm: the Tractor terms are NA, ## tractor_terms=); P_TOTAL is this table'"'"'s test"))' "$C" "$TD"
+    q1="$(cd "$TD" && "${REAL_RSCRIPT}" "${C}/bin/create_qq_plot.R" --sumstats sg.sumstats.gz --output-prefix q1 2>&1)"; r1=$?
+    q2="$(cd "$TD" && "${REAL_RSCRIPT}" "${C}/bin/create_qq_plot.R" --sumstats sg.sumstats.gz --p-col P_JOINT --output-prefix q2 2>&1)"; r2=$?
+    f1="$(cd "$TD" && python3 "${C}/bin/filter_gwas_results.py" --input sg.sumstats.gz --output f1.tsv --significant f1.sig.tsv --p-threshold 1e-5 2>&1)"; rf1=$?
+    f2="$(cd "$TD" && python3 "${C}/bin/filter_gwas_results.py" --input sg.sumstats.gz --output f2.tsv --significant f2.sig.tsv --p-col P_JOINT 2>&1)"; rf2=$?
+    [[ $r1 -eq 0 && $r2 -ne 0 && $rf1 -eq 0 && $rf2 -ne 0 ]] && has "$q1" "P column: P_TOTAL (P_JOINT in this file was not tested: SURVIVAL_RELATEDNESS=spagrm)" \
+        && has "$q2" "--p-col P_JOINT: in this file P_JOINT was not tested" && has "$f1" "P column: P_TOTAL (P_JOINT in this file was not tested: SURVIVAL_RELATEDNESS=spagrm)" \
+        && [[ "$(tail -n +2 "${TD}/f1.sig.tsv" | wc -l)" -eq 2 ]] && has "$f2" "--p-col P_JOINT: in this file P_JOINT was not tested" \
+        && grep -q "untested <- any(grepl(\"^## \*P_JOINT=not tested\", hdr))" "${C}/bin/run_gxg_interaction.R" && grep -q 'sumstats_p_joint_not_tested(lw$meta' "${C}/bin/calculate_prs_admixed.R" \
+        && grep -q "P_JOINT\" \]\] && grep -q '\^## \*P_JOINT=not tested'" "${C}/slurm/submit_full_pipeline.sh" \
+        && ok "a spagrm table ('## P_JOINT=not tested'): QQ plot and filter take P_TOTAL (2 hits, not the empty P_JOINT), an explicit P_JOINT is refused; GxG takes P_TOTAL, the LA-PRS refuses it, STEP 2 skips its P_JOINT QQ" \
+        || bad "spagrm readers: $r1/$r2/$rf1/$rf2 $(tail -2 <<< "$q1$q2$f1$f2")"
+else
+    echo "  (pandas or real R with data.table not available: the spagrm reader checks skipped)"
+fi
+# the adapter on toy Tractor files: refusals up front; with GRAB, the run; without it, a stop before anything is read
+if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse", "survival", "Matrix"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
+    TD="${W}/spagrm"; rm -rf "${TD:?}"; mkdir -p "$TD"
+    "${REAL_RSCRIPT}" "${C}/tests/toy/make_toy_tractor.R" "${TD}/toy" 120 60 AFR,EUR >/dev/null
+    # the GRM (2 x kinship) of the toy: a trio (T0003 the child of T0001 and T0002), a sib pair (T0010, T0011), first cousins (T0020, T0021);
+    # their pairwise IBD (pa = P(IBD 2), pb, pc = P(IBD 0)); and PLINK hard calls of the 120 for GRAB::getPairwiseIBD
+    "${REAL_RSCRIPT}" -e 'a <- commandArgs(TRUE); ids <- readLines(a[1]); k <- diag(0.5, length(ids)); dimnames(k) <- list(ids, ids)
+        r <- function(x, y, v) { k[x, y] <<- v; k[y, x] <<- v }
+        r("T0001", "T0003", 0.25); r("T0002", "T0003", 0.25); r("T0010", "T0011", 0.25); r("T0020", "T0021", 0.0625); saveRDS(2 * k, a[2])
+        writeLines(c("ID1\tID2\tpa\tpb\tpc", "T0003\tT0001\t0\t1\t0", "T0003\tT0002\t0\t1\t0", "T0011\tT0010\t0.25\t0.5\t0.25", "T0021\tT0020\t0\t0.25\t0.75"), a[3])
+        source(file.path(a[4], "bin", "spagrm.R")); set.seed(9); G <- matrix(rbinom(length(ids) * 3000, 2, 0.3), 3000)
+        write_plink_bed(G, a[5], ids, paste0("m", 1:3000), chr = rep(1:22, length.out = 3000), pos = 1:3000)' \
+        "${TD}/toy.samples.txt" "${TD}/grm.rds" "${TD}/ibd.tsv" "$C" "${TD}/geno"
+    ad() { (cd "$TD" && GWAS_QC_DIR="${TD}/qc" "${REAL_RSCRIPT}" "${C}/bin/tractor_genesis_adapter.R" --tractor_prefix toy --phenotype toy.phenotypes.tsv \
+            --trait os --model survival --time_col os_time --event_col os_event --ancestries AFR,EUR --ref_ancestry EUR \
+            --covariates sex,age_at_diagnosis --stratum TOY --min_stratum_n 50 --chromosome 22 --mac_min 3 "$@" 2>&1); }
+    o1="$(ad --survival_relatedness spagrm --spagrm_ibd ibd.tsv --output_prefix x/chr22)"; r1=$?
+    o2="$(ad --survival_relatedness spagrm --kinship grm.rds --output_prefix x/chr22)"; r2=$?
+    o3="$(ad --survival_relatedness spagrm --kinship grm.rds --spagrm_ibd ibd.tsv --unrelated_keep k.txt --output_prefix x/chr22)"; r3=$?
+    o4="$(ad --survival_relatedness frailty --kinship grm.rds --spagrm_ibd ibd.tsv --output_prefix x/chr22)"; r4=$?
+    o5="$(ad --model binary --trait mrd --survival_relatedness spagrm --kinship grm.rds --spagrm_ibd ibd.tsv --output_prefix x/chr22)"; r5=$?
+    [[ $r1 -ne 0 && $r2 -ne 0 && $r3 -ne 0 && $r4 -ne 0 && $r5 -ne 0 ]] && has "$o1" "--survival_relatedness spagrm needs --kinship (the GRM" \
+        && has "$o2" "needs --spagrm_plink (PLINK hard calls" && has "$o3" "--survival_relatedness spagrm is fitted on every sample, without step 1a" \
+        && has "$o4" "--spagrm_plink / --spagrm_ibd need --survival_relatedness spagrm" && has "$o5" "--survival_relatedness applies to --model survival only" \
+        && ok "spagrm refused up front: without the GRM, without the IBD source, with an unrelated set, the SPAGRM inputs with another model, on a binary trait" || bad "spagrm refusals: $r1/$r2/$r3/$r4/$r5"
+    if "${REAL_RSCRIPT}" -e 'quit(status = !requireNamespace("GRAB", quietly = TRUE))' >/dev/null 2>&1; then
+        out="$(ad --survival_relatedness spagrm --kinship grm.rds --spagrm_ibd ibd.tsv --null_model_rds cache/n.rds --output_prefix s/chr22)"; rc=$?
+        O="${TD}/s/chr22.tractor_genesis.genomic_order.tsv.gz"; H="$(zcat "$O" 2>/dev/null | grep '^##')"
+        [[ $rc -eq 0 ]] && grep -qx '## n=120' <<< "$H" \
+            && grep -q '^## relatedness=spagrm (SURVIVAL_RELATEDNESS=spagrm): Cox (coxph) on every sample, relatives kept, no frailty; P_TOTAL by SPAGRM (GRAB [0-9.]*) on the sparse GRM of grm.rds above 0.05 (4 related pair(s) among 7 samples in 3 families (size: 2 x2, 3 x1)) and the pairwise IBD probabilities (the table ibd.tsv)' <<< "$H" \
+            && grep -q '^## tractor_terms=NA under SURVIVAL_RELATEDNESS=spagrm' <<< "$H" && grep -q '^## P_JOINT=not tested' <<< "$H" && grep -q '^## spa=SPAGRM (Xu et al. 2025, PMID 39915470' <<< "$H" \
+            && grep -q '^## method=total-dose 1-df test by SPAGRM, relatives kept (the Tractor terms not tested' <<< "$H" \
+            && [[ "$(zcat "$O" | grep -v '^##' | awk -F'\t' 'NR == 1 {for (i = 1; i <= NF; i++) c[$i] = i; next} $c["P_TOTAL"] != "NA" && $c["P_JOINT"] == "NA" && $c["P_EUR"] == "NA" && $c["BETA_AFR"] == "NA"' | wc -l)" -eq 60 ]] \
+            && has "$out" "QC PASS adapter_relatedness (n=120) os / TOY / chr22: survival, spagrm: Cox (coxph) on every sample (120), relatives kept, no frailty" \
+            && grep -qx $'relatedness\tspagrm' "${TD}/s/chr22.run_counts.tsv" && grep -qx $'spagrm_pairs\t4' "${TD}/s/chr22.run_counts.tsv" && grep -qx $'n_spagrm_na\t0' "${TD}/s/chr22.run_counts.tsv" \
+            && ok "adapter, spagrm: everyone (120), Cox without a frailty, P_TOTAL from SPAGRM on 60 variants, the Tractor terms NA; '## relatedness=', '## tractor_terms=', '## P_JOINT=not tested'; PASS filed; run counts" \
+            || bad "adapter spagrm: rc=$rc $(tail -3 <<< "$out") | $H"
+        o2="$(ad --survival_relatedness spagrm --kinship grm.rds --spagrm_plink geno --threads 4 --chunk_size 7 --output_prefix p/chr22)"; r2=$?
+        o3="$(ad --survival_relatedness spagrm --kinship grm.rds --spagrm_ibd ibd.tsv --null_model_rds cache/n.rds --output_prefix s/chr21)"; r3=$?
+        head -2 "${TD}/ibd.tsv" > "${TD}/ibd1.tsv"; o4="$(ad --survival_relatedness spagrm --kinship grm.rds --spagrm_ibd ibd1.tsv --output_prefix f/chr22)"; r4=$?
+        cmpv="$("${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages(library(data.table)); a <- fread(cmd = paste("zcat", commandArgs(TRUE)[1]), skip = "STRATUM"); b <- fread(cmd = paste("zcat", commandArgs(TRUE)[2]), skip = "STRATUM")
+                cat(identical(a$ID, b$ID) && all(!is.na(b$P_TOTAL)) && max(abs(a$P_TOTAL - b$P_TOTAL)) < 1e-12, "\n")' "$O" "${TD}/p/chr22.tractor_genesis.genomic_order.tsv.gz" 2>&1)"
+        [[ $r2 -eq 0 && $r3 -eq 0 && $r4 -ne 0 ]] && has "$o2" "pairwise IBD: GRAB::getPairwiseIBD on geno (3000 autosomal markers, MAF > 0.01 among the analysed samples)" && [[ "$cmpv" == "TRUE " ]] \
+            && has "$o3" "null loaded from cache/n.rds" && has "$o4" "QC FAIL adapter_relatedness (n=120) os / TOY / chr22: survival, spagrm: 3 of the 4 related pair(s) (GRM > 0.05) have no pairwise IBD row in ibd1.tsv" \
+            && ok "spagrm: the IBD by GRAB::getPairwiseIBD from PLINK hard calls, 4 forked workers, the same P_TOTAL; the null and SPAGRM's objects from the cache; a related pair without IBD: FAIL, stop" \
+            || bad "spagrm plink / cache / missing IBD: $r2/$r3/$r4 cmp=$cmpv $(grep -h 'FAIL\|Error\|IBD' <<< "$o2$o4" | head -3)"
+    else
+        out="$(ad --survival_relatedness spagrm --kinship grm.rds --spagrm_ibd ibd.tsv --output_prefix g/chr22)"; rc=$?
+        [[ $rc -ne 0 ]] && has "$out" "needs the R package GRAB, which is not installed in this env" && has "$out" "Nothing is tested without it instead" \
+            && has "$out" "QC FAIL adapter_relatedness" && ! has "$out" "Loading phenotype data" && [[ ! -e "${TD}/g/chr22.run_counts.tsv" ]] \
+            && ok "--survival_relatedness spagrm without GRAB (not installed here): stops before reading anything, saying why; FAIL filed; no fallback" || bad "spagrm no GRAB: rc=$rc $(tail -2 <<< "$out")"
+    fi
+else
+    echo "  (real R with data.table, optparse, survival and Matrix not available: the spagrm adapter checks skipped)"
 fi
 
 section "QC-3 and SP-3 (1 Dec 2026): the heterozygosity outliers leave every analysis, the review group stays (ARM=het_keep_all keeps everyone); the adapter's lists keep testable hits only"
@@ -2595,6 +2706,9 @@ has "$o1" "ERROR: ${C}/results/relatedness/unrelated.counts.tsv is missing (step
     && grep -q -- "--het_flags ${C}/data/handoff/qc/heterozygosity_flags.tsv --het_exclude none" <<< "$o4" \
     && ok "GxG: a survival task without step 1a's decision stops, naming it; frailty: everyone (no decision needed, said in the analysis table); a binary trait is unchanged (no relatedness option), the heterozygosity outliers left out (exclude) or kept (keep)" \
     || bad "gxg relatedness variants: $(tail -2 <<< "$o1") | $(grep stub <<< "$o2$o3$o4")"
+GXT=(os survival); o5="$(gx SURVIVAL_RELATEDNESS=spagrm)"
+grep -q -- '--survival_relatedness spagrm --het_flags' <<< "$o5" && ! grep -q -- '--relatedness_decision' <<< "$o5" && ! has "$o5" "is missing (step 1a" \
+    && ok "GxG of a survival trait with SURVIVAL_RELATEDNESS=spagrm (2 Dec 2026): everyone, no step 1a decision needed" || bad "gxg spagrm: $(grep 'stub\|ERROR' <<< "$o5")"
 mk_decision
 
 section "PRS: ancestries from data/tractor/ancestries.txt; proportions must name the same ones; survival validation on the primary model's children (RL-3)"
@@ -2605,6 +2719,10 @@ grep -q -- "--ancestries AFR,AMR,EUR --ancestry_props EUR:0.35,AFR:0.15,AMR:0.50
 grep -q -- "--trait os --trait_type survival --time_col os_time --event_col os_event " "${C}/logs/prs_${jid}_1.out" && ok "PRS validation gets os_time / os_event" || bad "prs columns: $(grep stub "${C}/logs/prs_${jid}_1.out")"
 grep -q -- "--survival_relatedness auto --relatedness_decision ${C}/results/relatedness/unrelated.counts.tsv --relatedness_analysis POOLED --het_flags ${C}/data/handoff/qc/heterozygosity_flags.tsv --het_exclude outliers" "${C}/logs/prs_${jid}_1.out" \
     && ok "PRS validation of a survival trait (RL-3): step 1a's decision of the whole-cohort analysis (POOLED), and the heterozygosity outliers left out" || bad "prs relatedness: $(grep stub "${C}/logs/prs_${jid}_1.out")"
+out="$(cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" FAKE_SBATCH_RUN=1 SURVIVAL_RELATEDNESS=spagrm sbatch --parsable --output="${C}/logs/prssg_%A_%a.out" slurm/submit_prs_array.sh os 2>&1)"
+jid="$(head -1 <<< "$out")"
+grep -q -- "--survival_relatedness spagrm --het_flags" "${C}/logs/prssg_${jid}_1.out" && ! grep -q -- "--relatedness_decision" "${C}/logs/prssg_${jid}_1.out" \
+    && ok "PRS validation of a survival trait with SURVIVAL_RELATEDNESS=spagrm: everyone, no step 1a decision" || bad "prs spagrm: $(grep 'stub\|ERROR' "${C}/logs/prssg_${jid}_1.out")"
 # the validation itself (real R, --method validate on two score files): unrelated -> the POOLED set only; frailty -> everyone, said so
 if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse", "survival"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
     TV="${W}/prsval"; rm -rf "${TV:?}"; mkdir -p "${TV}/rel"
