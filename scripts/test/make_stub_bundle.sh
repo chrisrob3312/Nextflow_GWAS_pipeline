@@ -11,6 +11,19 @@
 # structural rule in the contract: the one key, the two hard-call sets, the subset rule, the 24-column
 # ancestry table, strata and per-stratum PCs, the alphabetical label list and the panel-order index map, the
 # phenotype header for MRD/EFS/OS, the covariate list, the QC verdicts and the manifest.
+# By default the stub is a bundle made before 1 Dec 2026: no QC flag tables, no sex check, no reports/. The QC tables of
+# 1-2 Dec 2026 (bin/check_handoff_bundle.sh sections 7-8), all synthetic:
+#   STUB_QC_TABLES=1      qc/flags_samples.tsv, qc/flags_variants.tsv, qc/qc_summary.tsv (S999 and two variants removed
+#                         upstream; S002 and S005 flagged by the sex check; one variant each flagged by hwe,
+#                         platform_frequency and differential_missingness), qc/sex_check.tsv and qc/platform_frequency.tsv
+#     STUB_SEX_CHECK=off  the sex check did not run (check_sex = false): its summary row off, no qc/sex_check.tsv
+#     STUB_PLATFORM_FREQ=off  no platform frequency check (its row off, no qc/platform_frequency.tsv)
+#     STUB_REPORTS=1      reports/ as upstream Module 9 writes it, and '# reports yes' in the manifest
+# The sex check (phenotype sex 1 = male, 2 = female, as the stub's phenotype file codes it): S001, S003, S004 OK and
+# agreeing with the phenotype file; S002 PROBLEM (genotype male, reported female) and the phenotype says female; S005
+# PROBLEM (genotype male, reported female) but the phenotype says male, as the genotypes do; S006 OK upstream (genotype
+# and reported male) but the phenotype file says female; S007 TOO_FEW_X_SNPS (no genotype sex); S008 NO_REPORTED_SEX
+# with an ambiguous genotype sex, the phenotype file female.
 set -euo pipefail
 OUT="${1:?out_dir}"; shift || true
 CHROM_SPEC="1-22"
@@ -102,6 +115,85 @@ printf 'id\tverdict\tn\tmessage\nM6_callrate_95\tPASS\t8\tall samples >= 0.95\nM
 printf 'param\tvalue\nrun_lai\ttrue\nlai_methods\tflare\nimputation_quality_method\t%s\n' "$QMETHOD" > run_record/params.tsv
 printf 'task_id\tname\tstatus\n1\tMODULE1:harmonize\tCOMPLETED\n' > run_record/trace.tsv
 
+# The QC tables of 1-2 Dec 2026 (STUB_QC_TABLES=1; the header above says what each sample stands for)
+REPORTS=no
+if [[ "${STUB_QC_TABLES:-0}" == 1 ]]; then
+  SEX_ON=1; [[ "${STUB_SEX_CHECK:-on}" == off ]] && SEX_ON=0
+  PF_ON=1; [[ "${STUB_PLATFORM_FREQ:-on}" == off ]] && PF_ON=0
+  # one sample (S999) removed upstream by the call rate: the intake had 9
+  printf 'step\tn_in\tn_out\tn_removed\treason\n01_intake\t9\t9\t0\t-\n05_sample_call_rate\t9\t8\t1\tcall rate below 0.95\n11_final_datasets\t8\t8\t0\t-\n' > qc/sample_accounting.tsv
+  { printf 'sample_id\tcheck\tmetric\tvalue\tthreshold\taction\tdetail\n'
+    printf 'S999\tsample_call_rate\tcall_rate\t0.91\t0.95\tremove\tcall rate below the threshold\n'
+    if [[ $SEX_ON == 1 ]]; then
+      printf 'S002\tsex_check\tx_chromosome_F\t0.97\tfemale < 0.2, male > 0.8\tflag\tgenotype sex male, reported female (reported_sex_file), chipA\n'
+      printf 'S005\tsex_check\tx_chromosome_F\t0.99\tfemale < 0.2, male > 0.8\tflag\tgenotype sex male, reported female (fam), chipB\n'
+    fi; } > qc/flags_samples.tsv
+  { printf 'variant_id\tcheck\tmetric\tvalue\tthreshold\taction\tdetail\n'
+    printf 'chr3:1000:A:G\tvariant_call_rate\tcall_rate\t0.90\t0.95\tremove\tcall rate below the threshold\n'
+    printf 'chr3:2000:C:T\tvariant_call_rate\tcall_rate\t0.85\t0.95\tremove\tcall rate below the threshold\n'
+    printf 'chr1:20000:C:T\thwe\thwe_p_min\t1e-08\t1e-06\tflag\tsmallest HWE p in EUR\n'
+    [[ $PF_ON == 1 ]] && printf 'chr1:10000:A:G\tplatform_frequency\tchip_vs_rest_p_min\t1e-12\t5e-08\tflag\tp < 5e-08 in major EUR: chipA (2) vs rest (1)\n'
+    printf 'chr2:20000:A:C\tdifferential_missingness\tcallrate_gap\t0.05\t0.02\tflag\tcall-rate gap between GrafAnc groups\n'; } > qc/flags_variants.tsv
+  { printf 'module\tstep\tcheck\tapplies_to\tthreshold\taction\tn_tested\tn_flagged\tn_removed\tfile\n'
+    printf '6\t01_quality_pass2\timputation_quality\tvariants\tINFO/MRSQ >= 0.3 (magicalrsq_threshold)\tremove\t10\t4\t4\t-\n'
+    printf '6\t05_callrate\tvariant_call_rate\tvariants\tcall rate >= 0.95\tremove\t8\t2\t2\tqc/flags_variants.tsv\n'
+    printf '6\t05_callrate\tsample_call_rate\tsamples\tcall rate >= 0.95\tremove\t9\t1\t1\tqc/flags_samples.tsv\n'
+    printf '6\t07_duplicates\tduplicates\tsamples\tKING kinship > 0.354\tremove\t8\t0\t0\tqc/flags_samples.tsv\n'
+    printf '6\t07_duplicates\trelated_pairs\tsample_pairs\tKING kinship >= 0.0884\tlist\t8\t0\t0\tqc/related_pairs.tsv\n'
+    printf '6\t08_heterozygosity\theterozygosity\tsamples\trobust |z| > 4\tflag\t8\t0\t0\tqc/flags_samples.tsv\n'
+    printf '6\t08_heterozygosity\theterozygosity_review\tsamples\t3 < robust |z| <= 4\tflag\t8\t0\t0\tqc/flags_samples.tsv\n'
+    printf '6\t09_hwe\thwe\tvariants\tHWE p < 1e-06\tflag\t6\t1\t0\tqc/flags_variants.tsv\n'
+    if [[ $PF_ON == 1 ]]; then printf '6\t09b_platform_frequency\tplatform_frequency\tvariants\tp < 5e-08 (platform_freq_p)\tflag\t6\t1\t0\tqc/flags_variants.tsv\n'
+    else printf '6\t09b_platform_frequency\tplatform_frequency\tvariants\toff (platform_freq_action = off)\toff\t0\t0\t0\t-\n'; fi
+    printf '6\t12_final_maf01\tmaf_mac\tvariants\tMAF >= 0.01 and MAC >= 10 in a GrafAnc group\tsplit\t6\t2\t0\t-\n'
+    printf '7\t02_callrate_by_ancestry\tdifferential_missingness\tvariants\tcall-rate gap > 0.02\tflag\t8\t1\t0\tqc/flags_variants.tsv\n'
+    if [[ $SEX_ON == 1 ]]; then printf '1\t-\tsex_check\tsamples\tfemale F < 0.2, male F > 0.8, >= 200 informative X SNPs\tflag\t6\t2\t0\tqc/sex_check.tsv\n'
+    else printf '1\t-\tsex_check\tsamples\toff (check_sex = false)\toff\t0\t0\t0\t-\n'; fi; } > qc/qc_summary.tsv
+  printf 'iid1\tiid2\tkinship\tdegree\taction\n' > qc/related_pairs.tsv
+  if [[ $SEX_ON == 1 ]]; then
+    { printf 'sample_id\tplatform\treported_sex\treported_sex_source\tgenotype_sex\tF\tx_snps\ty_calls\tstatus\n'
+      printf 'S001\tchipA\tmale\treported_sex_file\tmale\t0.98\t412\t30\tOK\n'
+      printf 'S002\tchipA\tfemale\treported_sex_file\tmale\t0.97\t405\t28\tPROBLEM\n'
+      printf 'S003\tchipA\tmale\treported_sex_file\tmale\t0.96\t410\t29\tOK\n'
+      printf 'S004\tchipA\tfemale\treported_sex_file\tfemale\t0.02\t399\t1\tOK\n'
+      printf 'S005\tchipB\tfemale\tfam\tmale\t0.99\t388\tNA\tPROBLEM\n'
+      printf 'S006\tchipB\tmale\tfam\tmale\t0.95\t391\tNA\tOK\n'
+      printf 'S007\tchipB\tmale\tfam\tnot_called\tNA\t150\tNA\tTOO_FEW_X_SNPS\n'
+      printf 'S008\tchipB\tunknown\tnone\tambiguous\t0.51\t380\tNA\tNO_REPORTED_SEX\n'; } > qc/sex_check.tsv
+  fi
+  if [[ $PF_ON == 1 ]]; then
+    { printf 'group_level\tgroup\tn_group\tplatform\tn_platform\tn_rest\trest_platforms\tstatus\tn_pcs\tn_variants_tested\tn_variants_failed\tmin_p\n'
+      printf 'major\tEUR\t3\tchipA\t2\t1\tchipB:1\ttested\t10\t6\t1\t1e-12\n'
+      printf 'major\tEUR\t3\tchipB\t1\t2\tchipA:2\tsame test as chipA vs rest (two chips in the group)\t-\t-\t-\t-\n'
+      printf 'major\tAFR\t2\tchipB\t2\t0\t-\tnot tested (one chip in the group)\t-\t-\t-\t-\n'; } > qc/platform_frequency.tsv
+  fi
+  if [[ "${STUB_REPORTS:-0}" == 1 ]]; then
+    REPORTS=yes; mkdir -p reports/variants
+    vlist() { local out="$1"; shift; { printf 'variant_id\treason\n'; printf '%s\n' "$@"; } | gzip -n > "$out"; }
+    vlist reports/variants/qc_variant_call_rate__cohort.txt.gz $'chr3:1000:A:G\tcall rate 0.90 < 0.95' $'chr3:2000:C:T\tcall rate 0.85 < 0.95'
+    vlist reports/variants/qc_hwe__cohort.txt.gz $'chr1:20000:C:T\tHWE p 1e-08 < 1e-06 (flagged)'
+    { printf 'stage\tmodule\tprocess\tunit\tn_samples_in\tn_samples_out\tn_samples_removed\tn_samples_flagged\tn_variants_in\tn_variants_out\tn_variants_removed\tn_variants_flagged\taction\tdetail_file\n'
+      printf 'qc_sample_call_rate\t6\tSAMPLE_CALL_RATE\tcohort\t9\t8\t1\t0\tNA\tNA\tNA\tNA\tremove\treports/dropped_samples.tsv\n'
+      printf 'qc_variant_call_rate\t6\tVARIANT_CALL_RATE\tcohort\tNA\tNA\tNA\tNA\t8\t6\t2\t0\tremove\treports/variants/qc_variant_call_rate__cohort.txt.gz\n'
+      printf 'qc_hwe\t6\tHWE\tcohort\tNA\tNA\tNA\tNA\t6\t6\t0\t1\tflag\treports/variants/qc_hwe__cohort.txt.gz\n'
+      if [[ $SEX_ON == 1 ]]; then printf 'sex_check\t1\tSEX_CHECK\tcohort\t8\t8\t0\t2\tNA\tNA\tNA\tNA\tflag\tqc/sex_check.tsv\n'; fi
+      printf 'accuracy\t8\tACCURACY\tcohort\tnot run\tnot run\tnot run\tnot run\tnot run\tnot run\tnot run\tnot run\tnot run\t-\n'; } > reports/accounting.tsv
+    printf '# Run accounting (stub)\n\nSee accounting.tsv.\n' > reports/accounting.md
+    { printf 'sample_id\tstage\treason\taction\n'
+      printf 'S999\tqc_sample_call_rate\tcall rate 0.91 < 0.95\tremove\n'
+      if [[ $SEX_ON == 1 ]]; then printf 'S002\tsex_check\tgenotype sex male, reported female\tflag\nS005\tsex_check\tgenotype sex male, reported female\tflag\n'; fi; } > reports/dropped_samples.tsv
+    cp qc/qc_summary.tsv reports/qc_summary.tsv
+    { printf 'report\tfile\tsource\tstatus\n'
+      printf 'accounting\treports/accounting.tsv\taccounting_report.py\twritten\n'
+      printf 'accounting_md\treports/accounting.md\taccounting_report.py\twritten\n'
+      printf 'dropped_samples\treports/dropped_samples.tsv\taccounting_report.py\twritten\n'
+      printf 'qc_summary\treports/qc_summary.tsv\tqc/qc_summary.tsv\tcopied\n'
+      printf 'variants_call_rate\treports/variants/qc_variant_call_rate__cohort.txt.gz\taccounting_report.py\twritten\n'
+      printf 'variants_hwe\treports/variants/qc_hwe__cohort.txt.gz\taccounting_report.py\twritten\n'
+      printf 'accuracy\treports/accuracy\tModule 8\tnot run (run_benchmarking = false)\n'; } > reports/index.tsv
+  fi
+fi
+
 # manifest in the documented format
 role() { case "$1" in
   genotypes/cohort.hardcall.nomaf.*) echo hardcall_nomaf;; genotypes/cohort.hardcall.maf01.*) echo hardcall_maf01;; genotypes/chr*.phased.dose.vcf.gz) echo dosage_vcf;;
@@ -112,9 +204,13 @@ role() { case "$1" in
   local_ancestry/ancestry_labels.txt) echo ancestry_labels;; local_ancestry/flare_index_map.tsv) echo flare_index_map;; phenotypes/phenotypes.tsv) echo phenotypes;;
   phenotypes/covariates.txt) echo covariates;; qc/removed_duplicates.tsv) echo removed_duplicates;;
   qc/sample_accounting.tsv) echo sample_accounting;; qc/qc_assertions.tsv) echo qc_assertions;;
+  qc/flags_samples.tsv) echo qc_flags_samples;; qc/flags_variants.tsv) echo qc_flags_variants;; qc/qc_summary.tsv) echo qc_summary;;
+  qc/sex_check.tsv) echo qc_sex_check;; qc/platform_frequency.tsv) echo qc_platform_frequency;; reports/*) echo report;;
   run_record/*) echo run_record;; *) echo other;; esac; }
+DIRS=(genotypes ancestry structure local_ancestry phenotypes qc run_record); [[ "$REPORTS" == yes ]] && DIRS+=(reports)
 { printf '# run_id\tstub-run\n# upstream_git_sha\t0000000\n# imputation_server\ttopmed\n# duplicates_removed\tno\n# imputation_quality_method\t%s\n# build\thg38\n' "${STUB_MANIFEST_METHOD:-$QMETHOD}"
+  [[ "$REPORTS" == yes ]] && printf '# reports\tyes\n'
   printf 'path\tsha256\tbytes\trole\n'
-  find genotypes ancestry structure local_ancestry phenotypes qc run_record -type f | LC_ALL=C sort | while read -r p; do
+  find "${DIRS[@]}" -type f | LC_ALL=C sort | while read -r p; do
     printf '%s\t%s\t%s\t%s\n' "$p" "$(sha256sum "$p" | cut -d' ' -f1)" "$(stat -c %s "$p")" "$(role "$p")"; done; } > manifest.tsv
 echo "stub bundle written to $OUT (chromosomes $CHROM_SPEC)"

@@ -2059,6 +2059,47 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
         || bad "adapter floor: $r7/$r8 NU=$NU $(grep -i 'validity\|significant' <<< "$o7$o8" | head -4)"
 fi
 
+section "The bundle checker's QC tables of 1-2 Dec 2026 (sections 7, 7b, 7c, 8, ported from the harmonization copy): checked when there, an older bundle accepted"
+MK="${C}/scripts/test/make_stub_bundle.sh"; CK="${C}/bin/check_handoff_bundle.sh"
+# remanifest_qc B: B's manifest rebuilt after a deliberate edit (its '#' lines kept; reports/ with the role report)
+remanifest_qc() { ( cd "$1" && { grep '^#' manifest.tsv; printf 'path\tsha256\tbytes\trole\n'
+    d=(); for x in genotypes ancestry structure local_ancestry phenotypes qc run_record reports; do [[ -d "$x" ]] && d+=("$x"); done
+    find "${d[@]}" -type f | LC_ALL=C sort | while read -r p; do r=other
+        case "$p" in genotypes/cohort.hardcall.maf01.*) r=hardcall_maf01;; genotypes/cohort.hardcall.nomaf.*) r=hardcall_nomaf;; reports/*) r=report;; esac
+        printf '%s\t%s\t%s\t%s\n' "$p" "$(sha256sum "$p" | cut -d' ' -f1)" "$(stat -c %s "$p")" "$r"; done; } > manifest.new && mv manifest.new manifest.tsv ); }
+ck() { "$CK" "$1" --no-sha --allow-missing-tools 2>&1; }
+QB="${W}/qcb"; rm -rf "${W:?}"/qcb*
+STUB_QC_TABLES=1 STUB_REPORTS=1 bash "$MK" "$QB" >/dev/null 2>&1
+STUB_QC_TABLES=1 STUB_SEX_CHECK=off STUB_PLATFORM_FREQ=off bash "$MK" "${QB}_off" >/dev/null 2>&1
+o1="$(ck "${C}/data/handoff")"; r1=$?; o2="$(ck "$QB")"; r2=$?; o3="$(ck "${QB}_off")"; r3=$?
+[[ $r1 -eq 0 && $r2 -eq 0 && $r3 -eq 0 ]] \
+    && has "$o1" "QC flags: none (no qc/flags_samples.tsv, qc/flags_variants.tsv or qc/qc_summary.tsv: a bundle made before 1 Dec 2026); reports: none (manifest '# reports' absent: made before 2 Dec 2026)" \
+    && has "$o2" "QC flags: 3 sample row(s), 5 variant row(s), sex check: 2 PROBLEM of 6 compared, platform frequency: 1 flagged of 6 tested in 1 comparison(s) (flag); reports: 5 step(s) accounted (1 not run), 1 sample(s) removed and 2 flagged in dropped_samples.tsv" \
+    && has "$o3" "QC flags: 1 sample row(s), 4 variant row(s), sex check off, platform frequency off; reports: none" \
+    && ok "checker: a bundle made before 1 Dec 2026 (no QC tables, no reports/) accepted as before, and said so; one with the flag tables, the sex check, the platform frequency check and reports/ checked and accepted; both checks off: accepted, said so" \
+    || bad "checker, the QC tables: $r1/$r2/$r3 $(tail -1 <<< "$o1") | $(tail -1 <<< "$o2") | $(tail -1 <<< "$o3")"
+check "checker: sections 7, 7b, 7c and 8 name the harmonization commits they were ported from" \
+    bash -c "grep -q 'harmonization ec81eec' '$CK' && grep -q 'harmonization 92f0011' '$CK' && grep -q 'harmonization d06658c' '$CK' && grep -q 'harmonization 2e250b4' '$CK' && grep -q 'b1eb603' '$CK'"
+qc_refuse() {   # NAME SOURCE CMD WANT: a copy of SOURCE broken by CMD (run inside it), the manifest rebuilt: refused with WANT
+    local b="${W}/qcb_$1" out rc; rm -rf "$b"; cp -r "$2" "$b"; (cd "$b" && eval "$3"); remanifest_qc "$b"
+    out="$(ck "$b")"; rc=$?
+    if [[ $rc -ne 0 ]] && has "$out" "$4"; then ok "checker refuses $1: '$4'"; else bad "checker $1: rc=$rc $(tail -1 <<< "$out")"; fi; }
+qc_refuse sex_problem_not_flagged "$QB" "sed -i 's/\tNA\tPROBLEM\$/\tNA\tOK/' qc/sex_check.tsv" "the sex_check rows of flags_samples.tsv are not the PROBLEM samples of sex_check.tsv"
+qc_refuse sex_rows_out_of_order "$QB" "awk 'NR == 2 {a = \$0; next} NR == 3 {print; print a; next} {print}' qc/sex_check.tsv > t && mv t qc/sex_check.tsv" "sex_check.tsv rows are not the .fam IIDs in .fam order"
+qc_refuse sex_status_unknown "$QB" "sed -i 's/\tTOO_FEW_X_SNPS\$/\tMAYBE/' qc/sex_check.tsv" "sex_check.tsv row of S007 (MAYBE): 9 tab-separated fields and a status OK, PROBLEM, NO_REPORTED_SEX or TOO_FEW_X_SNPS"
+qc_refuse sex_table_missing "$QB" "rm qc/sex_check.tsv" "qc_summary.tsv says the sex check ran (sex_check flag) but qc/sex_check.tsv is missing or empty"
+qc_refuse sex_table_but_check_off "${QB}_off" "cp '${QB}/qc/sex_check.tsv' qc/" "qc_summary.tsv says the sex check is off, but qc/sex_check.tsv is in the bundle"
+qc_refuse one_table_of_three "$QB" "rm qc/flags_variants.tsv" "qc/flags_variants.tsv is missing, but the bundle carries the other QC tables of 1 Dec 2026"
+qc_refuse old_bundle_with_sex_table "${C}/data/handoff" "cp '${QB}/qc/sex_check.tsv' qc/" "qc/sex_check.tsv is in the bundle without qc/qc_summary.tsv"
+qc_refuse removed_sample_in_fam "$QB" "sed -i 's/^S999\t/S001\t/' qc/flags_samples.tsv" "flags_samples.tsv lists S001 (sample_call_rate) as removed upstream, but it is in the .fam"
+qc_refuse summary_count_off "$QB" "sed -i 's/^\(6\t09_hwe\thwe\tvariants\tHWE p < 1e-06\tflag\t6\t\)1\t/\12\t/' qc/qc_summary.tsv" "qc_summary.tsv says check hwe (flag) flagged 2 and removed 0, but qc/flags_variants.tsv lists 1, 0 with action remove"
+qc_refuse platform_status_unknown "$QB" "sed -i 's/\tnot tested (one chip in the group)\t/\tskipped\t/' qc/platform_frequency.tsv" "platform_frequency.tsv row of major AFR chipB (skipped)"
+qc_refuse reports_undeclared "$QB" "sed -i '/^# reports\t/d' manifest.tsv" "reports/ is in the bundle but the manifest does not declare it ('# reports yes')"
+qc_refuse report_not_indexed "$QB" "printf 'x\n' > reports/notes.txt" "reports/notes.txt is in reports/ but not in reports/index.tsv"
+qc_refuse report_removals_off "$QB" "sed -i '/^S999\t/d' reports/dropped_samples.tsv" "reports/dropped_samples.tsv names 0 removed sample(s), but qc/sample_accounting.tsv removes 1"
+qc_refuse reports_without_qc_tables "${C}/data/handoff" "{ head -1 manifest.tsv; printf '# reports\tyes\n'; tail -n +2 manifest.tsv; } > m && mv m manifest.tsv; cp -r '${QB}/reports' reports" \
+    "the manifest declares reports/ ('# reports yes') but the bundle has no QC tables"
+
 section "Study term of the survival models (1 Dec 2026): strata(study group) the main model, the covariate form for the lead SNPs, small study groups merged by enrolment period"
 # The settings, the task command lines and the launch (no R needed)
 out="$(SETTINGS_FILE=none bash -c 'source "$1/bin/run_record.sh"; printf "%s|%s|%s|[%s]" "$(rr_default COX_STUDY_TERM)" "$(rr_default MIN_EVENTS_PER_STUDY)" "$(rr_default STUDY_MERGE_OVERLAP)" "$(rr_default STUDY_PERIODS)"' _ "$C")"
