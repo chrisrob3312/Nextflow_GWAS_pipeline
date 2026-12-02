@@ -7,7 +7,7 @@
 # (slurm/submit_full_pipeline.sh, or the direct-submit form in docs/HPC_SITE.md).
 
 # ============================================================================
-# STEP 1a: the survival traits' unrelated set of each analysis, and the primary model it implies
+# STEP 1a: the survival and binary traits' unrelated set of each analysis, and the primary models it implies
 # ============================================================================
 # Decisions GW-11 (30 Nov 2026) and RL-1, RL-2, the auto switch (1 Dec 2026). Once per launch, after step 0 and
 # before any survival fit, bin/unrelated_set.R chooses one unrelated set PER ANALYSIS: each stratum of
@@ -20,16 +20,21 @@
 # SAMPLE_SUBSET is set (its ID and subset columns). Step 0's duplicates / MZ twins are not candidates.
 # SURVIVAL_RELATEDNESS=auto: per analysis, the primary survival model is Cox on its unrelated set when at most
 # SURVIVAL_REMOVED_WARN_SHARE of its candidates leave it, else the Cox frailty model on everyone with the GRM;
-# unrelated: Cox on the unrelated set everywhere (a WARNING above the share).
+# unrelated: Cox on the unrelated set everywhere (a WARNING above the share). The binary traits (BINARY_RELATEDNESS,
+# decided 2 Dec 2026) read the same sets: auto = logistic regression on the set at most the same share, else the
+# GENESIS logistic mixed model with the GRM on everyone; unrelated = the set everywhere.
 # Writes <results>/relatedness/unrelated.<analysis>.kept.txt, unrelated.removed.tsv and unrelated.counts.tsv (the
 # decision table every survival GWAS task, GxG and PRS validation read; results/<RUN_LABEL>/ for a labelled run),
 # the run record's relatedness.tsv, one sample-accounting row per analysis, and the verdict unrelated_set, which
 # every survival GWAS task's QC gate requires (QC_REQUIRE_UNRELATED).
 #
 # Usage (normally submitted by slurm/submit_full_pipeline.sh when a survival trait runs with
-# SURVIVAL_RELATEDNESS=auto or unrelated; by hand, from the repo root, after step 0, with the site arguments of
-# docs/HPC_SITE.md "Submitting one script by hand"):
-#   sbatch <site args> slurm/submit_unrelated_set.sh
+# SURVIVAL_RELATEDNESS=auto or unrelated, or a binary trait with BINARY_RELATEDNESS=auto or unrelated; by hand, from
+# the repo root, after step 0, with the site arguments of docs/HPC_SITE.md "Submitting one script by hand"):
+#   sbatch <site args> slurm/submit_unrelated_set.sh [<survival mode> <binary mode>]
+# The two modes (auto | unrelated | none) say which decisions the table carries; the launcher passes them (none for
+# a trait type this launch does not run, or whose rule keeps everyone). Without them: SURVIVAL_RELATEDNESS and
+# BINARY_RELATEDNESS, each none unless auto or unrelated.
 # DRY_RUN=1 prints the command and stops; nothing is activated, created or run:
 #   DRY_RUN=1 bash slurm/submit_unrelated_set.sh
 # ============================================================================
@@ -56,9 +61,14 @@ KIN="${PCAIR_DIR}/cohort.pcrelate.kinship.rds"          # PC-Relate kinship, sca
 DUPS="${PCAIR_DIR}/cohort.removed_duplicates.tsv"       # step 0's duplicates / MZ twins (CP-13)
 STRATA_FILE="${STRATA_FILE:-${HANDOFF_DIR}/ancestry/strata.tsv}"
 GENO_PREFIX="${GENO:-${HANDOFF_DIR}/genotypes/cohort.hardcall.maf01}"   # its .bed: the call rates of the tie-break
-MODE="${SURVIVAL_RELATEDNESS:-$(rr_default SURVIVAL_RELATEDNESS)}"
-[[ "${MODE}" == auto || "${MODE}" == unrelated ]] \
-    || { echo "ERROR: SURVIVAL_RELATEDNESS=${MODE}: step 1a chooses unrelated sets for auto or unrelated only (frailty and spagrm keep everyone)" >&2; exit 2; }
+_set_mode() { [[ "$1" == auto || "$1" == unrelated ]] && echo "$1" || echo none; }
+MODE="${1:-$(_set_mode "${SURVIVAL_RELATEDNESS:-$(rr_default SURVIVAL_RELATEDNESS)}")}"              # the survival traits
+BINARY_MODE="${2:-$(_set_mode "${BINARY_RELATEDNESS:-$(rr_default BINARY_RELATEDNESS)}")}"           # the binary traits (2 Dec 2026)
+for m in "${MODE}" "${BINARY_MODE}"; do
+    [[ "$m" == auto || "$m" == unrelated || "$m" == none ]] || { echo "ERROR: step 1a mode '${m}': auto, unrelated or none" >&2; exit 2; }
+done
+[[ "${MODE}" != none || "${BINARY_MODE}" != none ]] \
+    || { echo "ERROR: SURVIVAL_RELATEDNESS=${SURVIVAL_RELATEDNESS:-$(rr_default SURVIVAL_RELATEDNESS)}, BINARY_RELATEDNESS=${BINARY_RELATEDNESS:-$(rr_default BINARY_RELATEDNESS)}: step 1a chooses unrelated sets for auto or unrelated only (frailty, spagrm and grm keep everyone)" >&2; exit 2; }
 # The analyses: every stratum of this launch, and POOLED (everyone: STRATA_LIST=POOLED, GxG's pooled task, PRS
 # validation). STRATA_LIST=POOLED alone: POOLED only.
 STRATA_RUN="${STRATA_LIST:-$(bundle_strata)}" || exit 1
@@ -74,6 +84,7 @@ CMD=(Rscript "${SCRIPT_DIR}/bin/unrelated_set.R"
     --warn_share "${SURVIVAL_REMOVED_WARN_SHARE:-$(rr_default SURVIVAL_REMOVED_WARN_SHARE)}"
     --seed "${SURVIVAL_TIE_SEED:-$(rr_default SURVIVAL_TIE_SEED)}"
     --mode "${MODE}"
+    --binary_mode "${BINARY_MODE}"
     --analyses "${ANALYSES}"
     --call_rate_bed "${GENO_PREFIX}"
     --out_prefix "${OUT_DIR}/unrelated")
@@ -109,4 +120,4 @@ mkdir -p "${OUT_DIR}"
 rr_args "$(print_cmd "${CMD[@]}")" "${INPUTS[@]}"
 "${CMD[@]}"
 
-echo "Completed: the survival traits' unrelated sets and models of ${ANALYSES} -> ${OUT_DIR}/unrelated.counts.tsv"
+echo "Completed: the unrelated sets and models (survival ${MODE}, binary ${BINARY_MODE}) of ${ANALYSES} -> ${OUT_DIR}/unrelated.counts.tsv"

@@ -17,6 +17,11 @@
 #   auto  SURVIVAL_RELATEDNESS=auto: per analysis, the primary survival model is Cox (coxph) on the unrelated
 #         set when at most SURVIVAL_REMOVED_WARN_SHARE (0.05) of its candidates leave it, else the Cox frailty
 #         model (coxme) on everyone with the GRM. unrelated / frailty stay as explicit choices.
+# Decided 2 Dec 2026 (the owner): the binary traits follow the same rule with the same sets (BINARY_RELATEDNESS):
+#   auto = per analysis, logistic regression (the GENESIS null without the GRM) on the unrelated set when at most the
+#   same share leaves it, else the GENESIS logistic mixed model with the GRM on everyone; unrelated / grm explicit.
+#   --binary_mode writes that decision beside the survival one (binary_primary, binary_reason); --mode none when no
+#   survival trait reads the set (SURVIVAL_RELATEDNESS frailty or spagrm, or no survival trait in the launch).
 #
 # The rule. It never reads an outcome or any phenotype column; the only phenotype column it may read is the
 # SAMPLE_SUBSET column, which says who is in the analysis at all.
@@ -35,7 +40,8 @@
 #      pair above the threshold is left.
 #   4. The primary model of each analysis (--mode): auto = unrelated when the share removed (removed /
 #      candidates) is at most --warn_share, frailty above it; unrelated = unrelated whatever the share (a
-#      WARNING above --warn_share: the relatives are not few).
+#      WARNING above --warn_share: the relatives are not few); none = no survival decision (primary "none").
+#      For the binary traits (--binary_mode, 2 Dec 2026) the same with grm in place of frailty.
 #
 # Sourced (the functions; base R only) by tractor_genesis_adapter.R, run_gxg_interaction.R and
 # calculate_prs_admixed.R, which read the decision of their analysis (read_relatedness_decision) and re-check
@@ -54,8 +60,9 @@
 #                             relatives still in the set, with their kinships, that made it go; draw: the seeded
 #                             draw when the random pick decided)
 #   <out_prefix>.counts.tsv   the decision table, one row per analysis: analysis n_candidates n_removed n_kept
-#                             share_removed primary kept_file reason; '##' lines: the mode, threshold, seed, share,
-#                             subset, heterozygosity outliers, pairs by degree, related pairs split across strata
+#                             share_removed primary kept_file reason binary_primary binary_reason; '##' lines: the
+#                             mode, binary_mode, threshold, seed, share, subset, heterozygosity outliers, pairs by
+#                             degree, related pairs split across strata
 #   $GWAS_RUN_DIR/relatedness.tsv   the same table, for the run record
 # and files (bin/qc_assert.R) the verdict unrelated_set: PASS when every kept list, read back from disk, holds no
 # pair above the threshold; FAIL when one does, or is missing, or the inputs are refused (exit 2). One
@@ -213,14 +220,22 @@ select_unrelated <- function(kin, thresh = UNRELATED_KIN_THRESH, call_rate = NUL
 # relatedness_primary(n_removed, n_candidates, warn_share, mode): the primary survival model of an analysis.
 # auto: "unrelated" when the share removed is at most warn_share (5 % of 100 is still unrelated), "frailty"
 # above it; unrelated: "unrelated" whatever the share. No candidate: "unrelated" (nothing is fitted anyway).
-relatedness_primary <- function(n_removed, n_candidates, warn_share = UNRELATED_WARN_SHARE, mode = c("auto", "unrelated")) {
+relatedness_primary <- function(n_removed, n_candidates, warn_share = UNRELATED_WARN_SHARE, mode = c("auto", "unrelated", "none")) {
     mode <- match.arg(mode)
+    if (mode == "none") return("none")
     if (mode == "unrelated" || n_candidates <= 0) return("unrelated")
     if (n_removed / n_candidates <= warn_share + 1e-12) "unrelated" else "frailty"
+}
+# binary_relatedness_primary(...): the primary binary model of an analysis (BINARY_RELATEDNESS, 2 Dec 2026): the same
+# rule, with "grm" (the GENESIS logistic mixed model with the GRM, everyone) where survival has "frailty"
+binary_relatedness_primary <- function(n_removed, n_candidates, warn_share = UNRELATED_WARN_SHARE, mode = c("auto", "unrelated", "none")) {
+    p <- relatedness_primary(n_removed, n_candidates, warn_share, match.arg(mode))
+    if (p == "frailty") "grm" else p
 }
 
 # relatedness_reason(...): why, in words, for the decision table, the '## relatedness=' line and the logs
 relatedness_reason <- function(mode, primary, n_removed, n_candidates, warn_share, thresh) {
+    if (mode == "none") return("no survival trait reads this set (SURVIVAL_RELATEDNESS frailty or spagrm, or no survival trait in the launch)")
     if (n_candidates <= 0) return("no candidate in this analysis: nothing is fitted")
     pct <- function(x) sprintf("%.2f %%", 100 * x)
     share <- n_removed / n_candidates
@@ -233,6 +248,25 @@ relatedness_reason <- function(mode, primary, n_removed, n_candidates, warn_shar
     } else {
         sprintf("SURVIVAL_RELATEDNESS=unrelated (chosen, not decided by the share): %s%s", base,
                 if (share > warn_share + 1e-12) sprintf("; more than %s: relatives are not few (SURVIVAL_RELATEDNESS=auto would fit the frailty model here)", ws) else "")
+    }
+}
+
+# binary_relatedness_reason(...): the same for the binary traits (BINARY_RELATEDNESS, 2 Dec 2026); "the primary model is"
+# as in the survival reason, so a reader strips the model the same way
+binary_relatedness_reason <- function(mode, primary, n_removed, n_candidates, warn_share, thresh) {
+    if (mode == "none") return("no binary trait reads this set (BINARY_RELATEDNESS=grm, or no binary trait in the launch)")
+    if (n_candidates <= 0) return("no candidate in this analysis: nothing is fitted")
+    pct <- function(x) sprintf("%.2f %%", 100 * x)
+    share <- n_removed / n_candidates
+    base <- sprintf("%d of %d candidates (%s) %s the unrelated set at kinship > %s", n_removed, n_candidates, pct(share),
+                    if (primary == "grm") "would leave" else "leave", format(thresh))
+    ws <- sprintf("SURVIVAL_REMOVED_WARN_SHARE %s (%s)", format(warn_share), pct(warn_share))
+    if (mode == "auto") {
+        if (primary == "unrelated") sprintf("BINARY_RELATEDNESS=auto: %s, at most %s: the primary model is logistic regression on the unrelated set", base, ws)
+        else sprintf("BINARY_RELATEDNESS=auto: %s, more than %s: the primary model is the GENESIS logistic mixed model with the GRM, everyone", base, ws)
+    } else {
+        sprintf("BINARY_RELATEDNESS=unrelated (chosen, not decided by the share): %s%s", base,
+                if (share > warn_share + 1e-12) sprintf("; more than %s: relatives are not few (BINARY_RELATEDNESS=auto would fit the GRM mixed model here)", ws) else "")
     }
 }
 
@@ -260,8 +294,9 @@ check_unrelated <- function(kin, ids, thresh) {
 
 # read_relatedness_decision(file, analysis): the row of the decision table (<out_prefix>.counts.tsv) for one
 # analysis, with the table's '##' lines: list(analysis, primary, n_candidates, n_removed, n_kept, share,
-# reason, kept_file (resolved next to the table), meta = named '##' values, file). Stops, naming what is
-# missing, when the table or the row is not there.
+# reason, kept_file (resolved next to the table), binary_primary, binary_reason (NA in a table from before 2 Dec
+# 2026, without them), meta = named '##' values, file). Stops, naming what is missing, when the table or the row is
+# not there. primary is "none" when no survival trait reads the set (--mode none); a survival reader refuses that.
 read_relatedness_decision <- function(file, analysis) {
     if (is.null(file) || !nzchar(file) || !file.exists(file))
         stop("the relatedness decision ", file %||% "(none given)", " is missing (step 1a, the unrelated set, writes it before any survival fit)", call. = FALSE)
@@ -274,10 +309,13 @@ read_relatedness_decision <- function(file, analysis) {
     if (length(miss)) stop(file, " lacks the column(s) ", paste(miss, collapse = ", "), " (a table from before 1 Dec 2026? rerun step 1a)", call. = FALSE)
     row <- tab[tab$analysis == analysis, , drop = FALSE]
     if (nrow(row) != 1) stop(file, " has no row for the analysis ", analysis, " (it has: ", paste(tab$analysis, collapse = ", "), ")", call. = FALSE)
-    if (!row$primary %in% c("unrelated", "frailty")) stop(file, ": analysis ", analysis, " has primary '", row$primary, "' (unrelated or frailty expected)", call. = FALSE)
+    if (!row$primary %in% c("unrelated", "frailty", "none")) stop(file, ": analysis ", analysis, " has primary '", row$primary, "' (unrelated, frailty or none expected)", call. = FALSE)
+    bp <- if ("binary_primary" %in% names(row)) row$binary_primary else NA_character_
+    if (!is.na(bp) && !bp %in% c("unrelated", "grm", "none")) stop(file, ": analysis ", analysis, " has binary_primary '", bp, "' (unrelated, grm or none expected)", call. = FALSE)
     list(analysis = analysis, primary = row$primary, n_candidates = as.integer(row$n_candidates), n_removed = as.integer(row$n_removed),
          n_kept = as.integer(row$n_kept), share = as.numeric(row$share_removed), reason = row$reason,
-         kept_file = file.path(dirname(file), row$kept_file), meta = meta, file = file)
+         kept_file = file.path(dirname(file), row$kept_file), binary_primary = bp,
+         binary_reason = if ("binary_reason" %in% names(row)) row$binary_reason else NA_character_, meta = meta, file = file)
 }
 
 # decision_matches(dec, sample_subset, het_mode, thresh): NULL when the decision was made for the same subset,
@@ -313,7 +351,9 @@ if (any(grepl("^--file=.*unrelated_set\\.R$", commandArgs(FALSE)))) {
         make_option("--seed", type = "integer", default = UNRELATED_SEED_DEFAULT,
                     help = "seed of the random pick that breaks a tie left after the call rate (SURVIVAL_TIE_SEED) [default: 20261201]"),
         make_option("--mode", type = "character", default = "unrelated",
-                    help = "auto: per analysis, unrelated when the share removed is at most --warn_share, else frailty; unrelated: unrelated everywhere [default: unrelated]"),
+                    help = "the survival traits (SURVIVAL_RELATEDNESS): auto: per analysis, unrelated when the share removed is at most --warn_share, else frailty; unrelated: unrelated everywhere; none: no survival trait reads the set [default: unrelated]"),
+        make_option("--binary_mode", type = "character", default = "none",
+                    help = "the binary traits (BINARY_RELATEDNESS, 2 Dec 2026): auto: per analysis, unrelated when the share removed is at most --warn_share, else grm (the GENESIS logistic mixed model with the GRM); unrelated: unrelated everywhere; none: no binary trait reads the set [default: none]"),
         make_option("--analyses", type = "character", default = "POOLED",
                     help = "the analyses to choose a set for, comma-separated: strata of --strata_file, and POOLED (everyone) [default: POOLED]"),
         make_option("--exclude", type = "character", default = NULL,
@@ -343,7 +383,9 @@ if (any(grepl("^--file=.*unrelated_set\\.R$", commandArgs(FALSE)))) {
     if (!is.finite(opt$thresh) || opt$thresh <= 0) refuse("--thresh must be a number > 0")
     if (!is.finite(opt$warn_share) || opt$warn_share <= 0) refuse("--warn_share must be a number > 0")
     if (is.na(opt$seed) || opt$seed < 1) refuse("--seed must be a whole number >= 1")
-    if (!opt$mode %in% c("auto", "unrelated")) refuse("--mode must be auto or unrelated (frailty keeps everyone: no set is chosen)")
+    if (!opt$mode %in% c("auto", "unrelated", "none")) refuse("--mode must be auto, unrelated or none (frailty and spagrm keep everyone: no set is chosen for them)")
+    if (!opt$binary_mode %in% c("auto", "unrelated", "none")) refuse("--binary_mode must be auto, unrelated or none (grm keeps everyone)")
+    if (opt$mode == "none" && opt$binary_mode == "none") refuse("--mode none and --binary_mode none: no trait reads the set, nothing to choose")
     if (!opt$het_exclude %in% c("outliers", "none")) refuse("--het_exclude must be outliers or none")
     if (!file.exists(opt$kinship)) refuse("--kinship ", opt$kinship, " does not exist (step 0 links the bundle's PC-Relate kinship there)")
     kin <- tryCatch(as_kinship(readRDS(opt$kinship), basename(opt$kinship)), error = function(e) refuse(conditionMessage(e)))
@@ -441,12 +483,15 @@ if (any(grepl("^--file=.*unrelated_set\\.R$", commandArgs(FALSE)))) {
         s <- select_unrelated(kin, opt$thresh, cr, cand, opt$seed)
         sel[[a]] <- s
         prim <- relatedness_primary(nrow(s$removed), length(cand), opt$warn_share, opt$mode)
+        bprim <- binary_relatedness_primary(nrow(s$removed), length(cand), opt$warn_share, opt$binary_mode)
         kf <- paste0(basename(opt$out_prefix), ".", a, ".kept.txt")
         writeLines(c(sprintf("# unrelated set of the analysis %s: %d of %d candidates kept (kinship > %s, seed %d; bin/unrelated_set.R)", a,
                              length(s$kept), length(cand), t_s, opt$seed), s$kept), file.path(dirname(opt$out_prefix), kf))
         rows[[a]] <- data.table(analysis = a, n_candidates = length(cand), n_removed = nrow(s$removed), n_kept = length(s$kept),
                                 share_removed = if (length(cand)) round(nrow(s$removed) / length(cand), 4) else 0, primary = prim, kept_file = kf,
-                                reason = relatedness_reason(opt$mode, prim, nrow(s$removed), length(cand), opt$warn_share, opt$thresh))
+                                reason = relatedness_reason(opt$mode, prim, nrow(s$removed), length(cand), opt$warn_share, opt$thresh),
+                                binary_primary = bprim,
+                                binary_reason = binary_relatedness_reason(opt$binary_mode, bprim, nrow(s$removed), length(cand), opt$warn_share, opt$thresh))
         if (nrow(s$removed)) rem_all[[a]] <- cbind(data.table(analysis = a), as.data.table(s$removed))
     }
     counts <- rbindlist(rows)
@@ -459,7 +504,10 @@ if (any(grepl("^--file=.*unrelated_set\\.R$", commandArgs(FALSE)))) {
     setcolorder(rem, c("analysis", "step", "iid", "stratum"))
     removed_file <- paste0(opt$out_prefix, ".removed.tsv")
     mode_txt <- if (opt$mode == "auto") "auto (per analysis: Cox on the unrelated set when at most the warn share leaves it, else the Cox frailty model on everyone with the GRM)" else
-        "unrelated (Cox on the unrelated set in every analysis)"
+        if (opt$mode == "none") "none (no survival trait reads this set)" else "unrelated (Cox on the unrelated set in every analysis)"
+    bmode_txt <- switch(opt$binary_mode,
+        auto = "auto (per analysis: logistic regression on the unrelated set when at most the warn share leaves it, else the GENESIS logistic mixed model with the GRM on everyone)",
+        unrelated = "unrelated (logistic regression on the unrelated set in every analysis)", none = "none (no binary trait reads this set)")
     # related pairs split across two strata whose members are both kept, each in its own stratum's set: they enter the
     # pooled file and MR-MEGA as independent (the cohort-wide set of 30 Nov removed one of them)
     split_txt <- "not counted (no strata file, or fewer than two strata among the analyses)"
@@ -471,14 +519,22 @@ if (any(grepl("^--file=.*unrelated_set\\.R$", commandArgs(FALSE)))) {
         split_txt <- sprintf("%d (pairs above %s whose two members are in two different strata and both kept, each in its own stratum's set: they enter the pooled file and MR-MEGA as independent)%s",
                              sum(x), t_s, if (any(x)) paste0("; e.g. ", paste(utils::head(sprintf("%s (%s)-%s (%s)", pr_all$a[x], sa[x], pr_all$b[x], sb[x]), 3), collapse = ", ")) else "")
     } else if (!is.null(strata) && length(st_an) >= 2) split_txt <- sprintf("0 (no pair above %s)", t_s)
-    common_meta <- c(mode = opt$mode, relatedness = mode_txt, threshold = t_s, removes = deg_s, seed = format(opt$seed),
+    common_meta <- c(mode = opt$mode, relatedness = mode_txt, binary_mode = opt$binary_mode, binary_relatedness = bmode_txt, threshold = t_s, removes = deg_s, seed = format(opt$seed),
                      tie_break = "the lower call rate, then the seeded random pick (one uniform draw per sample of the kinship matrix, with the seed; the lowest draw goes); never the ID",
                      warn_share = format(opt$warn_share), sample_subset = opt$sample_subset %||% "none", het_exclude = opt$het_exclude,
                      heterozygosity = het_note, candidates = cand_rule, call_rate = cr_src, pairs_by_degree = deg_txt, pairs_split_across_strata = split_txt)
-    fwrite_sumstats(rem, removed_file, c(table = "samples removed from the survival analyses as relatives, per analysis (decisions GW-11, RL-1, 1 Dec 2026)",
-                                         rule = rule, common_meta[c("mode", "threshold", "removes", "seed", "tie_break", "sample_subset", "het_exclude", "call_rate")],
+    fwrite_sumstats(rem, removed_file, c(table = "samples removed from the survival and binary analyses as relatives, per analysis (decisions GW-11, RL-1, 1 Dec 2026; binary traits 2 Dec 2026)",
+                                         rule = rule, common_meta[c("mode", "binary_mode", "threshold", "removes", "seed", "tie_break", "sample_subset", "het_exclude", "call_rate")],
                                          analyses = paste(analyses, collapse = ","), n_removed = nrow(rem)))
     above <- counts[n_candidates > 0 & share_removed > opt$warn_share + 1e-12]
+    bwarn <- if (opt$binary_mode == "unrelated" && nrow(above))
+        sprintf("relatives are not few in %s: more than SURVIVAL_REMOVED_WARN_SHARE = %s (%s) of the candidates removed at kinship > %s. BINARY_RELATEDNESS=unrelated was chosen; BINARY_RELATEDNESS=auto would fit the GRM mixed model there (consider it as primary)",
+                paste(sprintf("%s (%d of %d, %s)", above$analysis, above$n_removed, above$n_candidates, pct(above$share_removed)), collapse = ", "),
+                format(opt$warn_share), pct(opt$warn_share), t_s) else NULL
+    grm <- counts[binary_primary == "grm"]
+    grm_txt <- if (nrow(grm)) sprintf("%s: more than SURVIVAL_REMOVED_WARN_SHARE = %s (%s) of the candidates would leave the unrelated set, so the primary binary model there is the GENESIS logistic mixed model with the GRM on everyone: its P_JOINT is the score test, uncorrected (no likelihood-ratio refit with a GRM)",
+                                      paste(sprintf("%s (%d of %d, %s)", grm$analysis, grm$n_removed, grm$n_candidates, pct(grm$share_removed)), collapse = ", "),
+                                      format(opt$warn_share), pct(opt$warn_share)) else NULL
     warn <- if (opt$mode == "unrelated" && nrow(above))
         sprintf("relatives are not few in %s: more than SURVIVAL_REMOVED_WARN_SHARE = %s (%s) of the candidates removed at kinship > %s. SURVIVAL_RELATEDNESS=unrelated was chosen; SURVIVAL_RELATEDNESS=auto would fit the frailty model there (consider it as primary)",
                 paste(sprintf("%s (%d of %d, %s)", above$analysis, above$n_removed, above$n_candidates, pct(above$share_removed)), collapse = ", "),
@@ -487,17 +543,18 @@ if (any(grepl("^--file=.*unrelated_set\\.R$", commandArgs(FALSE)))) {
     frailty_txt <- if (nrow(frailty)) sprintf("%s: more than SURVIVAL_REMOVED_WARN_SHARE = %s (%s) of the candidates would leave the unrelated set, so the primary survival model there is the Cox frailty model (coxme) on everyone, with the GRM: no joint-test refit, and its saddlepoint ignores the relatedness",
                                               paste(sprintf("%s (%d of %d, %s)", frailty$analysis, frailty$n_removed, frailty$n_candidates, pct(frailty$share_removed)), collapse = ", "),
                                               format(opt$warn_share), pct(opt$warn_share)) else NULL
-    meta <- c(table = "the unrelated set of each analysis and the primary survival model it implies (decisions GW-11, RL-1, RL-2, auto: 1 Dec 2026)",
+    meta <- c(table = "the unrelated set of each analysis and the primary survival and binary models it implies (decisions GW-11, RL-1, RL-2, auto: 1 Dec 2026; binary traits 2 Dec 2026)",
               common_meta, kept = paste0(basename(opt$out_prefix), ".<analysis>.kept.txt"), removed = removed_file,
-              if (!is.null(warn)) c(warning = warn), if (!is.null(frailty_txt)) c(frailty_primary = frailty_txt))
+              if (!is.null(warn)) c(warning = warn), if (!is.null(frailty_txt)) c(frailty_primary = frailty_txt),
+              if (!is.null(bwarn)) c(binary_warning = bwarn), if (!is.null(grm_txt)) c(grm_primary = grm_txt))
     counts_file <- paste0(opt$out_prefix, ".counts.tsv")
     fwrite_sumstats(counts, counts_file, meta)
     run_dir <- Sys.getenv("GWAS_RUN_DIR")
     if (nzchar(run_dir) && dir.exists(run_dir)) fwrite_sumstats(counts, file.path(run_dir, "relatedness.tsv"), meta)
     for (i in seq_len(nrow(counts)))
         qc_account("unrelated_set", counts$n_candidates[i], counts$n_kept[i], stratum = counts$analysis[i],
-                   reason = sprintf("survival traits: of each pair with kinship > %s (%s) one sample removed, among this analysis's candidates (seed %d); primary model: %s",
-                                    t_s, deg_s, opt$seed, counts$primary[i]))
+                   reason = sprintf("survival and binary traits: of each pair with kinship > %s (%s) one sample removed, among this analysis's candidates (seed %d); primary model: survival %s, binary %s",
+                                    t_s, deg_s, opt$seed, counts$primary[i], counts$binary_primary[i]))
 
     # 5. the verdict: every kept list, read back from disk, holds no pair above the threshold
     checks <- lapply(seq_len(nrow(counts)), function(i) {
@@ -509,17 +566,21 @@ if (any(grepl("^--file=.*unrelated_set\\.R$", commandArgs(FALSE)))) {
     })
     ok <- all(vapply(checks, `[[`, NA, "ok"))
     qc_assert("unrelated_set", ok, n = sum(counts$n_kept),
-              message = sprintf("kinship > %s (%s), seed %d, SURVIVAL_RELATEDNESS=%s: %s; read back: %s%s", t_s, deg_s, opt$seed, opt$mode,
-                                paste(sprintf("%s %d of %d removed (%s) -> %s", counts$analysis, counts$n_removed, counts$n_candidates, pct(counts$share_removed), counts$primary), collapse = "; "),
+              message = sprintf("kinship > %s (%s), seed %d, SURVIVAL_RELATEDNESS=%s%s: %s; read back: %s%s%s", t_s, deg_s, opt$seed, opt$mode,
+                                if (opt$binary_mode != "none") paste0(", BINARY_RELATEDNESS=", opt$binary_mode) else "",
+                                paste(sprintf("%s %d of %d removed (%s) -> %s%s", counts$analysis, counts$n_removed, counts$n_candidates, pct(counts$share_removed), counts$primary,
+                                              if (opt$binary_mode != "none") paste0(", binary ", counts$binary_primary) else ""), collapse = "; "),
                                 if (ok) "no related pair in any kept list" else paste(vapply(checks[!vapply(checks, `[[`, NA, "ok")], `[[`, "", "message"), collapse = "; "),
-                                if (is.null(warn)) "" else paste0("; WARNING: ", warn)))
-    cat(sprintf("\nUnrelated sets (seed %d, SURVIVAL_RELATEDNESS=%s) -> %s\n", opt$seed, opt$mode, counts_file))
-    print(counts[, .(analysis, n_candidates, n_removed, n_kept, share_removed, primary)])
+                                if (is.null(warn)) "" else paste0("; WARNING: ", warn), if (is.null(bwarn)) "" else paste0("; WARNING (binary): ", bwarn)))
+    cat(sprintf("\nUnrelated sets (seed %d, SURVIVAL_RELATEDNESS=%s, BINARY_RELATEDNESS=%s) -> %s\n", opt$seed, opt$mode, opt$binary_mode, counts_file))
+    print(counts[, .(analysis, n_candidates, n_removed, n_kept, share_removed, primary, binary_primary)])
     cat("Related pairs split across strata:", split_txt, "\n")
     if (nrow(rem)) { cat("\nRemoved (", removed_file, "):\n", sep = ""); print(utils::head(rem[, .(analysis, step, iid, stratum, n_relatives, relatives, kinship, draw)], 20)) }
     bar <- strrep("!", 100)
     if (!is.null(warn)) { cat("\n", bar, "\nWARNING: ", warn, "\n", bar, "\n", sep = ""); message("WARNING: ", warn) }
-    if (!is.null(frailty_txt)) { cat("\n", bar, "\nNOTE: ", frailty_txt, ". SPAGRM (PMID 39915470) is the published saddlepoint for related samples, if many relatives must stay\n", bar, "\n", sep = ""); message("NOTE: ", frailty_txt) }
+    if (!is.null(frailty_txt)) { cat("\n", bar, "\nNOTE: ", frailty_txt, ". SPAGRM (PMID 39915470) is the published saddlepoint for related samples, if many relatives must stay (SURVIVAL_RELATEDNESS=spagrm)\n", bar, "\n", sep = ""); message("NOTE: ", frailty_txt) }
+    if (!is.null(bwarn)) { cat("\n", bar, "\nWARNING: ", bwarn, "\n", bar, "\n", sep = ""); message("WARNING: ", bwarn) }
+    if (!is.null(grm_txt)) { cat("\n", bar, "\nNOTE: ", grm_txt, "\n", bar, "\n", sep = ""); message("NOTE: ", grm_txt) }
     if (!ok) { cat("ERROR: an unrelated set failed its check\n", file = stderr()); quit(save = "no", status = 1) }
     cat("Done.\n")
 }

@@ -23,8 +23,8 @@
 #                         --output results/gwas/os/POOLED.ivw_descriptive.sumstats.gz
 # The output starts with "##" lines: strata= (pooled), strata_skipped= (below MIN_STRATUM_N, from
 # --strata_skipped), backgrounds= (the ancestry backgrounds pooled), method=, sorted_on=, covariates=,
-# heterozygosity= (the outliers left out or kept, QC-3), and, for a survival trait, relatedness= (how each stratum
-# handled relatives: its model and why), study_term= and study_groups= (its study term and study groups, 1 Dec 2026);
+# heterozygosity= (the outliers left out or kept, QC-3), and, for a survival trait (and a binary one, since 2 Dec 2026),
+# relatedness= (how each stratum handled relatives: its model and why), study_term= and study_groups= (its study term and study groups, 1 Dec 2026);
 # each once when the strata agree, per stratum (<key>_<stratum>=) when they differ.
 # ============================================================================
 
@@ -66,7 +66,7 @@ for (s in strata) {
     if (!file.exists(f)) { cat("  ", s, ": missing (", f, ")\n"); next }
     m_s <- sumstats_meta(f)
     cov_by_stratum[s] <- sumstats_meta_value(m_s, "covariates")
-    rel_by_stratum[s] <- sumstats_meta_value(m_s, "relatedness")      # survival tables (decision GW-11)
+    rel_by_stratum[s] <- sumstats_meta_value(m_s, "relatedness")      # survival tables (decision GW-11); binary tables (BINARY_RELATEDNESS, 2 Dec 2026)
     st_by_stratum[s] <- sumstats_meta_value(m_s, "study_term")       # survival tables (the study term, 1 Dec 2026)
     sg_by_stratum[s] <- sumstats_meta_value(m_s, "study_groups")
     het_by_stratum[s] <- sumstats_meta_value(m_s, "heterozygosity")   # every table (QC-3, 1 Dec 2026)
@@ -251,8 +251,8 @@ if (length(bg) >= 1) local({
 # Fisher P_JOINT
 sort_col <- if (has_total) "P_TOTAL" else "P_JOINT"
 setorderv(pooled, sort_col, na.last = TRUE)
-# The strata's "## covariates=" lines (CP-08), "## relatedness=" (a survival trait's handling of relatives,
-# decision GW-11) and "## study_term=" / "## study_groups=" (its study term and study groups, 1 Dec 2026; the groups
+# The strata's "## covariates=" lines (CP-08), "## relatedness=" (a survival or binary trait's handling of relatives,
+# decision GW-11; binary traits 2 Dec 2026) and "## study_term=" / "## study_groups=" (its study term and study groups, 1 Dec 2026; the groups
 # differ by stratum): one line when the strata agree, one per stratum otherwise, none when no stratum has it
 carry_meta <- function(by_stratum, key) {
     known <- by_stratum[!is.na(by_stratum)]

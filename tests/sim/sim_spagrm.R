@@ -36,6 +36,7 @@ if (length(args) && args[1] == "--summary") {
     rows <- list()
     for (f in fs) {
         r <- readRDS(f); d <- r$d
+        if (!is.list(r) || is.null(r$ibd) || !all(methods %in% names(d))) next      # another simulation's output
         for (m in methods) {
             p <- d[[m]]; n <- sum(!is.na(p))
             oe <- vapply(alphas, function(a) { o <- sum(p < a, na.rm = TRUE); sprintf("%.2f (%d/%.0f)", o / (n * a), o, n * a) }, "")

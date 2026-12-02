@@ -197,11 +197,12 @@ assumes unrelated people) and the refit apply to it. With a GRM in the null (the
 **Relatives in the survival traits (decision GW-11, 30 Nov 2026; decisions RL-1, RL-2, the tie-break and the auto
 switch, 1 Dec 2026).** A standard Cox model assumes the people are independent. With few relatives, leaving one of
 each related pair out costs little power and makes the saddlepoint correction and the joint-test refit valid; with
-many, the frailty model on everyone (coxme with the GRM) is the better primary model. Binary and quantitative traits
-keep the GRM in their GENESIS null whatever `SURVIVAL_RELATEDNESS` says.
+many, the frailty model on everyone (coxme with the GRM) is the better primary model. Quantitative traits keep the GRM
+in their GENESIS linear null whatever the settings say; the **binary traits follow the same rule** since 2 Dec 2026
+(`BINARY_RELATEDNESS`, below).
 
 *The unrelated set, chosen within each analysis (RL-1, RL-2).* Once per launch, after step 0 and before any survival
-fit, step 1a (`slurm/submit_unrelated_set.sh`, `bin/unrelated_set.R`) chooses one unrelated set **per analysis**: each
+fit, step 1a (`slurm/submit_unrelated_set.sh`, `bin/unrelated_set.R`; also for the binary traits, below) chooses one unrelated set **per analysis**: each
 ancestry stratum of the launch (its members in the bundle's `strata.tsv`) and POOLED (everyone the launch analyses:
 `STRATA_LIST=POOLED`, GxG's pooled task, PRS validation). The candidates of an analysis are its people only: within
 the launch's `SAMPLE_SUBSET` (an MRD arm, a REDIAL-only run), without the heterozygosity outliers the launch leaves
@@ -228,18 +229,53 @@ sets.
   **Above it**: the primary model is the Cox frailty model (coxme) on everyone in the analysis, with the GRM. What the
   frailty route lacks, said in every such table and in the log: **no joint-test refit** (`P_JOINT` stays the score
   test), and **its saddlepoint ignores the relatedness** (the CGF treats the people as independent; the GRM enters
-  through the null only). SPAGRM (PMID 39915470) is the published saddlepoint for related samples, if many relatives
-  must stay. The decision is made when each GWAS task runs, from step 1a's output: every survival task gets both
+  through the null only). SPAGRM (PMID 39915470), the published saddlepoint for related samples, is the option below
+  (`spagrm`). The decision is made when each GWAS task runs, from step 1a's output: every survival task gets both
   inputs (the analysis's unrelated set with its kinship, and the GRM) and step 1a's decision table, and the adapter
   takes the one the table names for its analysis (stopping, naming coxme, when coxme is not installed: no fallback).
 - `unrelated`: Cox on the unrelated set in every analysis, whatever the share (a loud WARNING in the log, the verdict
   and `summary.md` above the share: the relatives are not few).
 - `frailty`: coxme on the GRM, everyone, in every analysis; no step 1a.
+- `spagrm` (2 Dec 2026, optional; `ARM=survival_spagrm`): everyone, relatives kept, an ordinary Cox model (coxph, no
+  frailty) with the analysis's covariates and study term, and the SNP's p-value from **SPAGRM** (Xu et al., *Nature
+  Communications* 2025, PMID 39915470), run through the R package GRAB (Wenjian Bi's group; `envs/gwas-r.yml`). In
+  plain words: the test asks how surprising the SNP's association with the Cox residuals is if the genotypes were
+  shuffled as inheritance shuffles them, so two sibs' genotypes are drawn together, not as strangers. It takes the
+  related pairs from the GRM (pairs above 0.05, GRAB's default; about 4th degree or closer) and, for the pairs, how much
+  of their DNA they share identical by descent (estimated by GRAB from the bundle's hard calls,
+  `genotypes/cohort.hardcall.maf01`). No step 1a; the task stops if GRAB is not installed. **It tests one genotype per
+  variant**, the total allele dose: `P_TOTAL` is SPAGRM's, and the ancestry-specific Tractor terms (`P_<anc>`,
+  `P_JOINT`, `P_HET`) have no published SPAGRM form, so they are left empty (`NA`) under it, with a `## tractor_terms=`
+  line saying why and a `## P_JOINT=not tested` line from which every reader takes `P_TOTAL` instead. When to choose
+  it, what it does not cover and the null simulations: `docs/methods/SPA_CORRECTION.md`, section 10.
 
 The model `auto` did not choose stays available as the sensitivity analysis: `ARM=survival_frailty` (frailty in every
 analysis: the sensitivity analysis wherever auto chose the unrelated set) and `ARM=survival_unrelated` (Cox on each
 analysis's set: the sensitivity analysis wherever auto chose the frailty model); `relatedness.tsv` says which analysis
-is which (section 5).
+is which (section 5). `ARM=survival_spagrm` runs SPAGRM in every analysis beside the primary.
+
+*The binary traits (`BINARY_RELATEDNESS`, decided 2 Dec 2026 by the owner, so MRD and the survival analyses are
+methodologically parallel).* Until 2 Dec a binary trait always used the GENESIS logistic mixed model with the GRM, so
+its joint test (`P_JOINT`) was the uncorrected score test: no likelihood-ratio refit is possible with a GRM, and that
+test ran 4-27 times the nominal rate at 1e-4 in the null simulations (`docs/methods/SPA_CORRECTION.md` 7.6). Now:
+
+- `auto` (this study's setting): per analysis, with **the same unrelated sets and the same share** as the survival
+  traits (step 1a writes a second decision column, `binary_primary`, beside the survival one): **at most
+  `SURVIVAL_REMOVED_WARN_SHARE` removed**: ordinary logistic regression (the GENESIS null without the GRM) on the
+  unrelated set, so fastSPA and the joint-test refit apply; **above it**: the GENESIS logistic mixed model with the GRM,
+  everyone, its uncorrected joint test stated in every table (`## relatedness=grm (...): ... P_JOINT is the score test,
+  uncorrected ...`), the verdict and the log, as the survival frailty route states its weaker correction.
+- `unrelated`: logistic regression on the unrelated set in every analysis (`ARM=binary_unrelated`).
+- `grm`: the mixed model with the GRM, everyone, in every analysis: the rule before 2 Dec 2026 (`ARM=binary_grm`).
+
+GxG and PRS validation of a binary trait keep the binary GWAS's children, as for a survival trait (RL-3). Quantitative
+traits (MRD level) keep the GENESIS linear mixed model with the GRM: with a near-normal outcome the score test with the
+GRM in the null is well calibrated (the residuals are not skewed and the mixed model is the exact model of the
+relatedness), so there is nothing for an unrelated set to fix. Building this showed two faults of the binary GENESIS
+route that had never run here (no GENESIS in the test environment): GWASTools refuses an annotation column named `sex`
+unless it holds M / F, so the study's numeric `sex` covariate stopped every binary and quantitative null (renamed
+`sex_covariate` inside GENESIS's annotation only), and GENESIS 2.40's mixed-model `fitted.values` are on the logit
+scale, so fastSPA's probabilities were wrong (now expit of the linear predictor with the random effects, SAIGE's mu).
 
 *What step 1a writes.* `<results>/relatedness/unrelated.<analysis>.kept.txt` (each analysis's kept IDs, after a `#`
 line saying what it is), `unrelated.removed.tsv` (per analysis, each removed sample with the relatives still in the set
@@ -249,24 +285,26 @@ and why; `##` lines: the mode, threshold, seed, subset, heterozygosity rule, the
 related pairs split across two strata and kept in both: they enter the pooled file and MR-MEGA as independent), the run
 record's `relatedness.tsv`, one sample-accounting row per analysis, and the verdict `unrelated_set` (`FAIL` when a kept
 list, read back, holds a pair above the threshold or is missing; `Rscript bin/unrelated_set.R --check <kept list>
---kinship <kinship.rds> --thresh <T>` re-checks one by hand). Every survival GWAS array waits on step 1a; each task
-reads its analysis's row (a table chosen for another `SAMPLE_SUBSET` or heterozygosity rule, or without the row, is a
-`FAIL` of `adapter_relatedness`, and the task stops), keeps its members of the set (accounting step `unrelated_set`),
-re-checks them against the kinship, and fits coxph; or fits coxme on everyone.
+--kinship <kinship.rds> --thresh <T>` re-checks one by hand). Every survival GWAS array waits on step 1a, and every
+binary one with `BINARY_RELATEDNESS` auto or unrelated; each task reads its analysis's row (a table chosen for another
+`SAMPLE_SUBSET` or heterozygosity rule, or without the row, is a `FAIL` of `adapter_relatedness`, and the task stops),
+keeps its members of the set (accounting step `unrelated_set`), re-checks them against the kinship, and fits coxph (a
+binary trait: logistic regression); or fits coxme (a binary trait: the GRM mixed model) on everyone.
 
 *The cohort-wide set of 30 Nov is not kept as an option.* Its one property the per-analysis sets lack, that a related
 pair split across two strata lost a member before the strata were pooled, is reported instead (`## pairs_split_across_strata=`
 in the decision table, and `summary.md`), so whether it matters can be seen; a second mode would have doubled what
 every table, the tests and these documents must say. A whole-cohort set still exists, as POOLED's.
 
-Every survival table says which model ran and why: `## relatedness=unrelated (SURVIVAL_RELATEDNESS=auto: 2 of 812
+Every survival table (and, since 2 Dec 2026, every binary table: `unrelated` or `grm`, with `BINARY_RELATEDNESS`) says
+which model ran and why: `## relatedness=unrelated (SURVIVAL_RELATEDNESS=auto: 2 of 812
 candidates (0.25 %) leave the unrelated set at kinship > 0.0884, at most SURVIVAL_REMOVED_WARN_SHARE 0.05 (5.00 %)): Cox
 (coxph) on this analysis's unrelated set ...`, or `## relatedness=frailty (SURVIVAL_RELATEDNESS=auto: ... more than ...):
 Cox mixed model (coxme) with a frailty on the GRM, every sample, relatives kept; no joint-test refit, and the
 saddlepoint's CGF ignores the relatedness ...` (`docs/SUMSTATS_SCHEMA.md`); the run counts hold `relatedness`,
-`relatedness_given` and `relatedness_share`; `params.tsv` records the switches and `SURVIVAL_ANALYSIS`, the rule in
-words; `summary.md` has a section "Relatives in the survival analyses" with every analysis's counts, model and reason,
-and says at its top where the frailty model is primary. Without `--survival_relatedness` (the adapter run by hand) the
+`relatedness_given` and `relatedness_share`; `params.tsv` records the switches and `SURVIVAL_ANALYSIS` /
+`BINARY_ANALYSIS`, the rules in words; `summary.md` has a section "Relatives in the survival and binary analyses" with
+every analysis's counts, models and reasons, and says at its top where the frailty or the GRM mixed model is primary. Without `--survival_relatedness` (the adapter run by hand) the
 adapter does as before: with a GRM, a coxme null (stopping without coxme, `coxme required`, unless
 `--allow_unrelated_cox`), without one a Cox model on every sample, and the table says so.
 
@@ -468,7 +506,7 @@ Each pair reports Wald and LRT p-values with Bonferroni over pairs and BH FDR.
 | PC scale | (none) | `PC_SCALE` (`stratum` default, or `cohort`) | which PCs a stratum's GWAS adjusts for; POOLED always uses the cohort PCs |
 | MIX stratum | (none) | `MIX_RETAIN` (`true` default, or `false`) | `false` leaves the bundle's MIX stratum out of the default strata |
 | Run label | (none) | `RUN_LABEL` (empty default) | a sensitivity arm's results go under `results/<RUN_LABEL>/` |
-| Relatives in the survival traits | `survival_relatedness` (`auto`), `survival_kin_thresh`, `survival_removed_warn_share`, `survival_tie_seed`, `unrelated_kinship` (RL-4: `UNRELATED_SET` per Tractor group, POOLED for GxG and PRS validation; section 11) | `SURVIVAL_RELATEDNESS` (built-in `unrelated`; this study `auto`; or `frailty`), `SURVIVAL_KIN_THRESH` (0.0884), `SURVIVAL_REMOVED_WARN_SHARE` (0.05), `SURVIVAL_TIE_SEED` (20261201); `arm.survival_frailty`, `arm.survival_unrelated` | decided 30 Nov 2026 (GW-11) and 1 Dec 2026 (RL-1, RL-2, the tie-break, auto): an unrelated set chosen within each analysis; per analysis Cox on it when at most 5 % of its candidates leave it, else coxme on the GRM, everyone (section 3); the other model as `ARM=survival_frailty` / `ARM=survival_unrelated`; a launch whose `SURVIVAL_RELATEDNESS` is not the settings file's needs a `RUN_LABEL`, so the primary results are not overwritten |
+| Relatives in the survival and binary traits | `survival_relatedness` (`auto`; or `spagrm`, 2 Dec 2026: TRACTOR_GENESIS gets each Tractor group's PLINK set for the IBD), `binary_relatedness` (`auto`, 2 Dec 2026), `survival_kin_thresh`, `survival_removed_warn_share`, `survival_tie_seed`, `unrelated_kinship` (RL-4: `UNRELATED_SET` per Tractor group, POOLED for GxG and PRS validation; section 11) | `SURVIVAL_RELATEDNESS` (built-in `unrelated`; this study `auto`; or `frailty`, `spagrm`), `BINARY_RELATEDNESS` (built-in and this study `auto`; or `unrelated`, `grm`), `SURVIVAL_KIN_THRESH` (0.0884), `SURVIVAL_REMOVED_WARN_SHARE` (0.05), `SURVIVAL_TIE_SEED` (20261201); `arm.survival_frailty`, `arm.survival_unrelated`, `arm.survival_spagrm`, `arm.binary_grm`, `arm.binary_unrelated` | decided 30 Nov 2026 (GW-11) and 1 Dec 2026 (RL-1, RL-2, the tie-break, auto): an unrelated set chosen within each analysis; per analysis Cox on it when at most 5 % of its candidates leave it, else coxme on the GRM, everyone (section 3); the other model as `ARM=survival_frailty` / `ARM=survival_unrelated`; a launch whose `SURVIVAL_RELATEDNESS` is not the settings file's needs a `RUN_LABEL`, so the primary results are not overwritten |
 | Heterozygosity outliers | (not applied: the Nextflow path reads no bundle) | `HET_OUTLIERS` (`exclude`, the default, or `keep`); `arm.het_keep_all` | decided 1 Dec 2026 (QC-3): the bundle's \|z\| > 4 outliers (`qc/heterozygosity_flags.tsv`) leave every analysis, the review group stays; `keep` is the sensitivity arm (`ARM=het_keep_all`); a launch whose `HET_OUTLIERS` is not the settings file's needs a `RUN_LABEL` |
 | Study term of the survival traits | (not passed: none, and every table says so) | `COX_STUDY_TERM` (built-in `none`; this study `strata`, or `covariate`), `MIN_EVENTS_PER_STUDY` (10), `STUDY_MERGE_OVERLAP` (`share`, or `years`), `STUDY_PERIODS` (built-in empty; this study `config/study_periods.tsv`; template `config/study_periods.template.tsv`); the column is `STUDY_GROUP_COL` | decided 1 Dec 2026 (section 3, "The study term"): the main model stratified on the study group, the covariate form for the lead SNPs beside it; a study group with too few events merged with a neighbouring study period, a merge without the periods refused; a launch whose `COX_STUDY_TERM` is not the settings file's needs a `RUN_LABEL`; the study column cannot also be `COX_STRATA`, in `COX_EXTRA_COVARIATES` or in `COVARIATES` (a `FACTOR_COVARIATES` entry on it is left out of the survival tasks); survival traits only |
 | Covariates | `covariate_cols`, `gxg_covariates` | `COVARIATES` (default: the bundle's `phenotypes/covariates.txt`, this study `sex, age_at_diagnosis, wbc_dx_log10, cyto_risk`, then `PC1..PC<N_PCS_MODEL>`) | the launcher refuses a name that is not a column, the adapter a non-numeric one that `FACTOR_COVARIATES` does not declare; the list used is written as `## covariates=` above every results table |
@@ -510,13 +548,18 @@ names it for each analysis). The model it did not choose runs beside it as an ar
 slurm/submit_full_pipeline.sh                          # primary: per analysis, Cox on its unrelated set, or coxme above 5 %
 ARM=survival_frailty slurm/submit_full_pipeline.sh     # coxme on the GRM, everyone, every analysis -> results/survival_frailty/
 ARM=survival_unrelated slurm/submit_full_pipeline.sh   # Cox on each analysis's unrelated set, every analysis -> results/survival_unrelated/
+ARM=survival_spagrm slurm/submit_full_pipeline.sh      # Cox on everyone, P_TOTAL by SPAGRM, every analysis -> results/survival_spagrm/
+ARM=binary_grm slurm/submit_full_pipeline.sh           # MRD: the GENESIS mixed model with the GRM, everyone -> results/binary_grm/
+ARM=binary_unrelated slurm/submit_full_pipeline.sh     # MRD: logistic regression on each analysis's set -> results/binary_unrelated/
 ARM=mrd_pos SURVIVAL_RELATEDNESS=frailty RUN_LABEL=mrd_pos_frailty slurm/submit_full_pipeline.sh   # another arm's frailty version
 ```
 
 `arm.survival_frailty` sets `SURVIVAL_RELATEDNESS=frailty TRAITS_LIST=efs,os`, `arm.survival_unrelated`
-`SURVIVAL_RELATEDNESS=unrelated TRAITS_LIST=efs,os` (the binary and quantitative traits are the same in all of them).
-Where auto chose the unrelated set (relatives few) the frailty arm is that analysis's sensitivity analysis; where it
-chose the frailty model, the unrelated arm is. Neither is in `ARM_ALL`, so `ARM=all` runs neither.
+`SURVIVAL_RELATEDNESS=unrelated TRAITS_LIST=efs,os`, `arm.survival_spagrm` `SURVIVAL_RELATEDNESS=spagrm TRAITS_LIST=efs,os`;
+`arm.binary_grm` `BINARY_RELATEDNESS=grm TRAITS_LIST=mrd` and `arm.binary_unrelated` `BINARY_RELATEDNESS=unrelated
+TRAITS_LIST=mrd` (2 Dec 2026). Where auto chose the unrelated set (relatives few) the frailty (GRM) arm is that analysis's
+sensitivity analysis; where it chose the frailty (GRM) model, the unrelated arm is. None is in `ARM_ALL`, so `ARM=all`
+runs none of them.
 
 **The heterozygosity sensitivity arm (QC-3, 1 Dec 2026).** `ARM=het_keep_all slurm/submit_full_pipeline.sh` runs every
 trait with the bundle's heterozygosity outliers kept (`HET_OUTLIERS=keep`, `results/het_keep_all/`); every table counts
@@ -588,7 +631,7 @@ flowchart TD
     S1["STEP 1  submit_gwas_array.sh<br/>traits x strata, 22-chromosome arrays<br/>Tractor-GENESIS for every trait<br/>--ancestries from data/tractor/&lt;stratum&gt;/ancestries.txt"]
     S0b["STEPS 0b-0d  RUN_TRACTOR_PREP=true<br/>submit_la_extract.sh: FLARE -> Tractor (22 tasks, lai)<br/>submit_tractor_layout.sh: ancestries, then strata x 22 split"]
     S0 -.-> S0b -.-> S1
-    S1a["STEP 1a  submit_unrelated_set.sh<br/>the survival traits' unrelated set of each analysis<br/>(each stratum, and POOLED) from the PC-Relate kinship,<br/>and its primary model (auto: Cox, or coxme above 5 %)<br/>SURVIVAL_RELATEDNESS=auto (this study) or unrelated"]
+    S1a["STEP 1a  submit_unrelated_set.sh<br/>the survival and binary traits' unrelated set of each analysis<br/>(each stratum, and POOLED) from the PC-Relate kinship,<br/>and its primary models (auto: Cox / logistic, or coxme / GRM above 5 %)<br/>SURVIVAL_ / BINARY_RELATEDNESS=auto (this study) or unrelated"]
     S0 --> S1a -->|"survival traits"| S1
     S0 --> S1
     S2["STEP 2  per trait: strata disjoint, every stratum complete or skipped<br/>chr* -> <stratum>.sumstats.gz, QQ + lambda GC per stratum<br/>bin/meta_analyze_strata.R -> POOLED.ivw_descriptive.sumstats.gz"]
@@ -608,9 +651,11 @@ flowchart TD
 
 Dashed steps are off by default and run only with their `RUN_*` variable set to `true`; every
 launch prints the ones it deferred. STEP 1a (one job, after step 0) runs whenever a survival trait runs with
-`SURVIVAL_RELATEDNESS=auto` or `unrelated`; the survival GWAS arrays wait on it and each task reads its analysis's
-decision when it runs (so every survival task gets both inputs, the unrelated set and the GRM), the binary and
-quantitative ones do not wait (section 3). Steps 0b-0d (CP-16, `RUN_TRACTOR_PREP=true`) make the Tractor
+`SURVIVAL_RELATEDNESS=auto` or `unrelated`, or a binary trait with `BINARY_RELATEDNESS=auto` or `unrelated` (2 Dec
+2026); those GWAS arrays wait on it and each task reads its analysis's decision when it runs (so every such task gets
+both inputs, the unrelated set and the GRM), the quantitative ones do not wait (section 3); with
+`SURVIVAL_RELATEDNESS=frailty` or `spagrm` the survival traits read no set, with `BINARY_RELATEDNESS=grm` the binary
+ones. Steps 0b-0d (CP-16, `RUN_TRACTOR_PREP=true`) make the Tractor
 files from the bundle's FLARE output instead of expecting `data/tractor/<S>/` to be prepared: 0b
 runs Tractor's `extract_tracts_flare.py` per chromosome (`bin/la_flare_to_tractor.sh`: labels from
 the index map, checked against the FLARE VCF's own `##ANCESTRY` line; every ancestry needs a
@@ -708,7 +753,7 @@ Every launch of `slurm/submit_full_pipeline.sh` writes `results/run_record/<run_
 | `jobs.tsv` | the launcher | every job it submitted: label, job id |
 | `trace.d/*.tsv` | each task, for itself | one row per task (below) |
 | `trace.tsv` | the finalise job | all rows, plus `state`, `max_rss`, `elapsed` from `sacct`, `exit_from`, `task_status` |
-| `summary.md` | the finalise job | tasks per step: exit codes, strata skipped below `MIN_STRATUM_N`, largest MaxRSS, longest Elapsed; the tasks that did not exit 0; the adapter's totals; the QC assertions per id, with every FAIL and OVERRIDE; the relatives in the survival analyses (the rule, step 1a's counts, share, primary model and reason per analysis, the seed, the related pairs split across strata; at the top, where the frailty model is primary, or the warning when relatives are not few under `SURVIVAL_RELATEDNESS=unrelated`); the heterozygosity outliers (`HET_OUTLIERS`, the bundle's counts, the accounting rows per analysis); the lead SNPs and the validity floor (`lead_snps.tsv`); the lambda GC table |
+| `summary.md` | the finalise job | tasks per step: exit codes, strata skipped below `MIN_STRATUM_N`, largest MaxRSS, longest Elapsed; the tasks that did not exit 0; the adapter's totals; the QC assertions per id, with every FAIL and OVERRIDE; the relatives in the survival and binary analyses (the rule, step 1a's counts, share, primary models and reasons per analysis, the seed, the related pairs split across strata; at the top, where the frailty model or the GRM mixed model is primary, or the warning when relatives are not few under `SURVIVAL_RELATEDNESS=unrelated` or `BINARY_RELATEDNESS=unrelated`); the heterozygosity outliers (`HET_OUTLIERS`, the bundle's counts, the accounting rows per analysis); the lead SNPs and the validity floor (`lead_snps.tsv`); the lambda GC table |
 | `relatedness.tsv` | step 1a (`bin/unrelated_set.R`) | the decision table: per analysis (each stratum, and POOLED) `analysis`, `n_candidates`, `n_removed`, `n_kept`, `share_removed`, `primary` (unrelated or frailty), `kept_file`, `reason`; `##` lines: the mode, threshold, seed, subset, heterozygosity rule, the candidates, pairs by degree, related pairs split across strata, the kept and removed files, `frailty_primary=` (auto: where the frailty model is primary) or `warning=` (unrelated: where more than `SURVIVAL_REMOVED_WARN_SHARE` is removed) |
 | `lambda_gc.d/<trait>.tsv`, `lambda_gc.tsv` | each combine job; merged by the finalise job | genomic-control lambda per trait, stratum and P column (`P_JOINT`, `P_TOTAL`), with the number of P values and the QQ plot's path |
 | `lead_snps.d/<trait>.tsv`, `lead_snps.tsv` | each combine job; merged by the finalise job | per trait, stratum and P column: the model, `LEAD_SNP_P`, the variants below it, those left out as untestable (decision SP-3) and those listed |
@@ -787,7 +832,7 @@ is there and did not fail. "The check did not run" and "the check passed" are ke
 | gate | runs in | requires | filed by |
 |---|---|---|---|
 | step 0 -> 1 | every GWAS task, before the adapter; step 1a | `pcair_pc_merge`: every row of each `*.phenotypes.with_pcs.tsv` has its PCs; `duplicates_removed`: the duplicate / MZ check ran (below) | `bin/ingest_structure.R` (`pcair_pc_merge` once per file: cohort and each stratum), or the comparator `bin/genesis_pcair_pcrelate.R` |
-| step 1a -> 1 | every survival GWAS task with `SURVIVAL_RELATEDNESS=auto` or `unrelated`, before the adapter (`QC_REQUIRE_UNRELATED`) | `unrelated_set`: every analysis's unrelated set, read back from disk, holds no pair above `SURVIVAL_KIN_THRESH` (`FAIL` when one does, is missing, or the kinship was refused) | `bin/unrelated_set.R` (step 1a) |
+| step 1a -> 1 | every survival GWAS task with `SURVIVAL_RELATEDNESS=auto` or `unrelated`, and every binary one with `BINARY_RELATEDNESS=auto` or `unrelated` (2 Dec 2026), before the adapter (`QC_REQUIRE_UNRELATED`) | `unrelated_set`: every analysis's unrelated set, read back from disk, holds no pair above `SURVIVAL_KIN_THRESH` (`FAIL` when one does, is missing, or the kinship was refused) | `bin/unrelated_set.R` (step 1a) |
 | step 1 -> 2 | the combine job, before combining | `adapter_stratum_check` (samples belong to the stratum; `INFO` when no strata file), `adapter_sample_join` (phenotype and Tractor samples overlap), `adapter_grm_cover` (every joined sample is in the GRM; `INFO` without `--kinship`), `adapter_model_n` (the null model was fitted on exactly the complete cases; `INFO` for a stratum skipped below `MIN_STRATUM_N`), `adapter_null_converged` (the null fit converged, with its warnings, e.g. coxph's "coefficient may be infinite" naming the covariate; `INFO` when the fitter reports no convergence, `FAIL` for a survival trait with no event, which also stops the task), `adapter_hapcount_sum` (every sample's hapcounts over the modelled ancestries sum to 2 at every variant; a `FAIL` also stops the task; `INFO` for a one-ancestry stratum without a hapcount file), `adapter_relatedness` (1 Dec 2026: a survival trait fitted on its analysis's unrelated set (`--survival_relatedness unrelated`, or `auto` where step 1a chose it) analysed only members of the set and no pair of them is above the threshold; a `FAIL`, when step 1a's decision or the set is missing, was chosen for another subset or heterozygosity rule, a pair is related, or the frailty model was chosen and coxme is not installed, also stops the task; `INFO` for every other task, naming what it does with relatives, and why), `adapter_study_term` (1 Dec 2026: the study term of a survival trait, its groups and merges, `PASS`; `INFO` for a binary or quantitative trait, without a study term, or when it is a no-op; a `FAIL`, when the study groups needed a merge and the enrolment periods were missing or lacked a group, also stops the task) | `bin/tractor_genesis_adapter.R`, every task |
 
 `structure_ingest` (`PASS`, or `FAIL` with the reason the ingest refused) is filed too, for the

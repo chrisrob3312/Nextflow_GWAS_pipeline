@@ -560,6 +560,27 @@ check("study_side_by_side: the main form's columns first (_STUDY_STRATA), then t
                                      "BETA_TOTAL_STUDY_COVARIATE", "SE_TOTAL_STUDY_COVARIATE", "P_TOTAL_STUDY_COVARIATE", "P_JOINT_STUDY_COVARIATE")) &&
       identical(sbs$SAME_DIRECTION, c("yes", "no", NA)))
 
+# --- the binary traits' relatedness rule (BINARY_RELATEDNESS, 2 Dec 2026): step 1a's binary decision -------------------
+check("binary decision: 5 of 100 (5 %) -> unrelated, 6 of 100 -> grm; unrelated mode stays unrelated; none -> none; the survival rule with grm for frailty",
+      binary_relatedness_primary(5, 100, 0.05, "auto") == "unrelated" && binary_relatedness_primary(6, 100, 0.05, "auto") == "grm" &&
+      binary_relatedness_primary(60, 100, 0.05, "unrelated") == "unrelated" && binary_relatedness_primary(6, 100, 0.05, "none") == "none" &&
+      relatedness_primary(6, 100, 0.05, "none") == "none" && relatedness_primary(6, 100, 0.05, "auto") == "frailty")
+check("binary reason: names BINARY_RELATEDNESS, the share and the model, with 'the primary model is' as the survival one (readers strip it the same way)",
+      grepl("^BINARY_RELATEDNESS=auto: 6 of 100 candidates \\(6.00 %\\) would leave the unrelated set at kinship > 0.0884, more than SURVIVAL_REMOVED_WARN_SHARE 0.05 \\(5.00 %\\): the primary model is the GENESIS logistic mixed model with the GRM, everyone$",
+            binary_relatedness_reason("auto", "grm", 6, 100, 0.05, 0.0884)) &&
+      sub(": the primary model is .*$", "", binary_relatedness_reason("auto", "unrelated", 5, 100, 0.05, 0.0884)) ==
+          "BINARY_RELATEDNESS=auto: 5 of 100 candidates (5.00 %) leave the unrelated set at kinship > 0.0884, at most SURVIVAL_REMOVED_WARN_SHARE 0.05 (5.00 %)" &&
+      grepl("no binary trait reads this set", binary_relatedness_reason("none", "none", 1, 10, 0.05, 0.0884)))
+dec_b <- tempfile(fileext = ".tsv")
+writeLines(c("## seed=20261201", "## binary_mode=auto",
+             "analysis\tn_candidates\tn_removed\tn_kept\tshare_removed\tprimary\tkept_file\treason\tbinary_primary\tbinary_reason",
+             "EUR\t100\t2\t98\t0.02\tnone\tunrelated.EUR.kept.txt\tno survival trait reads this set\tunrelated\tBINARY_RELATEDNESS=auto: 2 of 100",
+             "AFR\t50\t5\t45\t0.1\tnone\tunrelated.AFR.kept.txt\tno survival trait reads this set\tgrm\tBINARY_RELATEDNESS=auto: 5 of 50"), dec_b)
+db_e <- read_relatedness_decision(dec_b, "EUR"); db_a <- read_relatedness_decision(dec_b, "AFR")
+check("read_relatedness_decision: the binary decision beside the survival one (primary none: no survival trait reads it); a table without the binary columns gives NA",
+      db_e$primary == "none" && db_e$binary_primary == "unrelated" && db_a$binary_primary == "grm" && grepl("^BINARY_RELATEDNESS=auto: 5 of 50", db_a$binary_reason) &&
+      is.na(read_relatedness_decision(dec_f, "EUR")$binary_primary))
+
 # --- SPAGRM (SURVIVAL_RELATEDNESS=spagrm, 2 Dec 2026; bin/spagrm.R): the plumbing without GRAB, then GRAB itself -----
 source(file.path(here, "..", "bin", "spagrm.R"))
 ids_g <- sprintf("G%02d", 1:8)

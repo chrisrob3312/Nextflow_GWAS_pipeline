@@ -67,6 +67,16 @@ SAMPLE_SUBSET="${SAMPLE_SUBSET-$(rr_default SAMPLE_SUBSET)}"
 # that model is Cox on it, everyone where it is the frailty model or SURVIVAL_RELATEDNESS=spagrm (the validation has no
 # kinship model, and says so)
 REL_IN=()
+# A binary trait (BINARY_RELATEDNESS, decided 2 Dec 2026): the binary GWAS's children of POOLED the same way
+if ! trait_is_survival "${TRAIT}" && ! trait_is_quantitative "${TRAIT}"; then
+    BIN_REL="${BINARY_RELATEDNESS:-$(rr_default BINARY_RELATEDNESS)}"
+    SURV_ARGS+=(--binary_relatedness "${BIN_REL}")
+    if [[ "${BIN_REL}" != grm ]]; then
+        REL_DECISION="${GWAS_RESULTS}/relatedness/unrelated.counts.tsv"
+        [[ -s "${REL_DECISION}" ]] || { echo "ERROR: ${REL_DECISION} is missing (step 1a writes it; BINARY_RELATEDNESS=${BIN_REL})" >&2; exit 1; }
+        SURV_ARGS+=(--relatedness_decision "${REL_DECISION}" --relatedness_analysis POOLED); REL_IN=("${REL_DECISION}")
+    fi
+fi
 if trait_is_survival "${TRAIT}"; then
     SURV_REL="${SURVIVAL_RELATEDNESS:-$(rr_default SURVIVAL_RELATEDNESS)}"
     SURV_ARGS+=(--survival_relatedness "${SURV_REL}")

@@ -43,7 +43,10 @@ by the call rate and then a seeded random pick), and per analysis the primary mo
 set when at most 5 % of its people leave it, because a Cox model assumes independent people and, with few relatives,
 that costs little power and keeps the saddlepoint correction and the joint-test refit valid; above 5 % it is the Cox
 frailty model on everyone (coxme, the GRM). The other model is the sensitivity analysis (`ARM=survival_frailty`,
-`ARM=survival_unrelated`). The bundle's heterozygosity outliers (|z| > 4) are left out of every analysis
+`ARM=survival_unrelated`); SPAGRM, a saddlepoint test for related samples, keeps everyone (`SURVIVAL_RELATEDNESS=spagrm`,
+`ARM=survival_spagrm`, 2 Dec 2026). The binary traits follow the same rule since 2 Dec 2026 (`BINARY_RELATEDNESS`:
+logistic regression on the set, else the GENESIS logistic mixed model with the GRM; `ARM=binary_grm`,
+`ARM=binary_unrelated`). The bundle's heterozygosity outliers (|z| > 4) are left out of every analysis
 (`HET_OUTLIERS`; `ARM=het_keep_all` keeps them). See "Running on SLURM without Nextflow", step 3.
 
 ### SAIGE
@@ -211,8 +214,13 @@ pipeline"); the run record is described in [docs/WORKFLOW.md](docs/WORKFLOW.md),
    (5 %) of its candidates leave the set, its survival GWAS is a Cox model on the set, without the GRM; above it, the
    Cox frailty model on everyone with the GRM (no joint-test refit; its saddlepoint ignores relatedness; it needs
    coxme). Every table and the run record say which, and the share. `ARM=survival_frailty` and
-   `ARM=survival_unrelated` run the other model as the sensitivity analysis. Binary and quantitative traits keep the
-   GRM either way ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 3). **Heterozygosity outliers** (1 Dec 2026):
+   `ARM=survival_unrelated` run the other model as the sensitivity analysis. `SURVIVAL_RELATEDNESS=spagrm` (2 Dec 2026,
+   `ARM=survival_spagrm`) keeps everyone in an ordinary Cox model and takes `P_TOTAL` from SPAGRM (R package GRAB),
+   the ancestry-specific tests left empty ([docs/methods/SPA_CORRECTION.md](docs/methods/SPA_CORRECTION.md) section 10).
+   **Relatives in MRD** (2 Dec 2026): `BINARY_RELATEDNESS=auto` applies the same rule and the same sets to the binary
+   traits (logistic regression on the set, else the GENESIS logistic mixed model with the GRM, whose uncorrected joint
+   test every table then states); `ARM=binary_grm`, `ARM=binary_unrelated`. Quantitative traits keep the GRM
+   ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 3). **Heterozygosity outliers** (1 Dec 2026):
    `HET_OUTLIERS=exclude` leaves the bundle's |z| > 4 outliers out of every analysis, counted; `ARM=het_keep_all`
    keeps them.
    **Study in EFS and OS** (decided 1 Dec 2026): `COX_STUDY_TERM=strata` makes the main survival model a Cox model
@@ -248,7 +256,7 @@ pipeline"); the run record is described in [docs/WORKFLOW.md](docs/WORKFLOW.md),
    ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 9).
 7. **QC gates.** Steps file QC verdicts and per-join sample counts into the run record's `qc/`;
    each GWAS task requires the structure step's `pcair_pc_merge` (a survival task with `SURVIVAL_RELATEDNESS`
-   auto or unrelated also step 1a's `unrelated_set`), the combine job the adapter's join checks (and `adapter_study_term`, the study term). A failed **or missing** verdict stops the job (exit 3);
+   auto or unrelated, or a binary task with `BINARY_RELATEDNESS` auto or unrelated, also step 1a's `unrelated_set`), the combine job the adapter's join checks (and `adapter_study_term`, the study term). A failed **or missing** verdict stops the job (exit 3);
    `QC_GATE_OVERRIDE=<id>` proceeds on purpose and is recorded
    ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 10).
 
@@ -469,7 +477,8 @@ Saddlepoint approximation for Cox proportional hazards GWAS:
 - Handles time-to-event outcomes (e.g., disease onset, death)
 - Accounts for censoring
 - Assumes unrelated people: on the SLURM path each survival analysis is run on its own unrelated set unless more
-  than 5 % of its people are related, when the frailty model on everyone is primary (above, GENESIS)
+  than 5 % of its people are related, when the frailty model on everyone is primary (above, GENESIS); SPAGRM, its
+  extension to related samples, is `SURVIVAL_RELATEDNESS=spagrm` (2 Dec 2026)
 
 ### MR-MEGA Meta-Analysis
 Meta-regression of genetic association data:

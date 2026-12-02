@@ -101,6 +101,10 @@ option_list <- list(
                 help = paste("Survival traits: the GWAS's SURVIVAL_RELATEDNESS. auto / unrelated: --relatedness_decision names this",
                              "analysis's primary model (step 1a): unrelated = its unrelated set only; frailty = everyone (GxG has no kinship",
                              "model: Cox without the kinship matrix, said so). frailty, spagrm: everyone, said so")),
+    make_option("--binary_relatedness", type = "character", default = NULL,
+                help = paste("Binary traits (2 Dec 2026): the GWAS's BINARY_RELATEDNESS. auto / unrelated: --relatedness_decision's binary",
+                             "decision of this analysis: unrelated = its unrelated set only; grm = everyone (GxG's logistic fits have no",
+                             "kinship model, said so). grm: everyone, said so")),
     make_option("--relatedness_decision", type = "character", default = NULL,
                 help = "Step 1a's decision table (<results>/relatedness/unrelated.counts.tsv), with --survival_relatedness auto / unrelated"),
     make_option("--relatedness_analysis", type = "character", default = NULL,
@@ -439,6 +443,33 @@ if (opt$model == "survival" && !is.null(opt$survival_relatedness)) {
             analysis_info$relatedness <- sprintf("unrelated (%s): the unrelated set of %s, %s, as the survival GWAS", why, ra, basename(dec$kept_file))
         } else {
             analysis_info$relatedness <- sprintf("frailty (%s): %s", why, no_kin)
+        }
+    }
+    cat("Relatives:", analysis_info$relatedness, "\n")
+}
+# A binary trait (BINARY_RELATEDNESS, decided 2 Dec 2026: the survival rule): the binary GWAS's children, the same way
+# (the decision table's binary_primary): its unrelated set, or everyone where it is the GRM mixed model (said so)
+if (opt$model == "binary" && !is.null(opt$binary_relatedness)) {
+    if (!opt$binary_relatedness %in% c("auto", "unrelated", "grm")) stop("--binary_relatedness must be auto, unrelated or grm")
+    no_kin_b <- "everyone, relatives kept: GxG has no kinship model, so its logistic fits treat them as independent"
+    if (opt$binary_relatedness == "grm") {
+        analysis_info$relatedness <- paste0("grm (BINARY_RELATEDNESS=grm): ", no_kin_b)
+    } else {
+        if (is.null(opt$relatedness_decision)) stop("--binary_relatedness ", opt$binary_relatedness, " needs --relatedness_decision (step 1a's unrelated.counts.tsv)")
+        ra <- opt$relatedness_analysis %||% opt$stratum %||% "POOLED"
+        dec <- read_relatedness_decision(opt$relatedness_decision, ra)
+        if (is.na(dec$binary_primary) || dec$binary_primary == "none") stop(basename(opt$relatedness_decision), " carries no binary decision (rerun step 1a with BINARY_RELATEDNESS)")
+        mism <- decision_matches(dec, opt$sample_subset, opt$het_exclude)
+        if (!is.null(mism)) stop(basename(opt$relatedness_decision), " was chosen for another analysis than this GxG task's (", mism, ")")
+        why <- sub(": the primary model is .*$", "", dec$binary_reason)
+        if (dec$binary_primary == "unrelated") {
+            keep <- read_kept(dec$kept_file, allow_empty = dec$n_candidates == 0)
+            n0 <- nrow(pheno)
+            pheno <- pheno[get(id_col) %in% keep]
+            qc_account("gxg_unrelated_set", n0, nrow(pheno), paste0(gxg_where, ": the binary GWAS's unrelated set of ", ra, " (", basename(dec$kept_file), ")"))
+            analysis_info$relatedness <- sprintf("unrelated (%s): the unrelated set of %s, %s, as the binary GWAS", why, ra, basename(dec$kept_file))
+        } else {
+            analysis_info$relatedness <- sprintf("grm (%s): %s", why, no_kin_b)
         }
     }
     cat("Relatives:", analysis_info$relatedness, "\n")

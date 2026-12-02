@@ -91,6 +91,18 @@ FACTOR_COVARIATES="${FACTOR_COVARIATES-$(rr_default FACTOR_COVARIATES)}"
 # it, everyone where it is the frailty model, and everyone with SURVIVAL_RELATEDNESS=spagrm (GxG has no kinship model,
 # and says so). Binary and quantitative traits are unchanged. The heterogeneity job, all strata in one run, takes POOLED's.
 REL_ARGS=""; HET_REL_ARGS=""
+# A binary trait (BINARY_RELATEDNESS, decided 2 Dec 2026: the survival rule): the binary GWAS's children the same way:
+# step 1a's unrelated set where its model is logistic regression on it, everyone where it is the GRM mixed model
+if [[ "${MODEL}" == "binary" ]]; then
+    BIN_REL="${BINARY_RELATEDNESS:-$(rr_default BINARY_RELATEDNESS)}"
+    REL_ARGS="--binary_relatedness ${BIN_REL}"; HET_REL_ARGS="${REL_ARGS}"
+    if [[ "${BIN_REL}" != grm ]]; then
+        REL_DECISION="${GWAS_RESULTS}/relatedness/unrelated.counts.tsv"
+        [[ -s "${REL_DECISION}" ]] || { echo "ERROR: ${REL_DECISION} is missing (step 1a writes it; BINARY_RELATEDNESS=${BIN_REL})" >&2; exit 1; }
+        REL_ARGS+=" --relatedness_decision ${REL_DECISION} --relatedness_analysis ${STRATUM}"
+        HET_REL_ARGS+=" --relatedness_decision ${REL_DECISION} --relatedness_analysis POOLED"
+    fi
+fi
 if [[ "${MODEL}" == "survival" ]]; then
     SURV_REL="${SURVIVAL_RELATEDNESS:-$(rr_default SURVIVAL_RELATEDNESS)}"
     REL_ARGS="--survival_relatedness ${SURV_REL}"; HET_REL_ARGS="${REL_ARGS}"

@@ -187,6 +187,15 @@ option_list <- list(
                              "dependent through the sparse GRM of --kinship and the pairwise IBD probabilities (--spagrm_plink or",
                              "--spagrm_ibd); the Tractor terms (P_<anc>, P_JOINT, P_HET) are not tested (NA: SPAGRM tests one",
                              "genotype per variant). Not given: as before (the GRM, coxme, when --kinship is given). Written as '## relatedness='")),
+    # Relatives in a binary trait (decided 2 Dec 2026 by the owner, parallel to the survival rule; BINARY_RELATEDNESS)
+    make_option(c("--binary_relatedness"), type = "character", default = NULL,
+                help = paste("Binary only. unrelated: logistic regression (the GENESIS null without the GRM) on the samples of",
+                             "--unrelated_keep (step 1a's unrelated set of this analysis; --kinship refused), so the fastSPA",
+                             "saddlepoint and the joint-test refit apply; grm: the GENESIS logistic mixed model with the --kinship",
+                             "GRM, every sample (P_JOINT the score test, uncorrected: no refit with a GRM, said in every table);",
+                             "auto: the one --relatedness_decision's binary_primary names for this analysis (unrelated when at most",
+                             "SURVIVAL_REMOVED_WARN_SHARE of its candidates left the set, else grm), so it needs --unrelated_kinship",
+                             "and --kinship both. Not given: as before (the GRM when --kinship is given). Written as '## relatedness='")),
     make_option(c("--relatedness_decision"), type = "character", default = NULL,
                 help = paste("Step 1a's decision table (<results>/relatedness/unrelated.counts.tsv): each analysis's candidates, share",
                              "removed, primary model and why; required by --survival_relatedness auto, read by unrelated for the share")),
@@ -301,7 +310,8 @@ if (!is.null(opt$msp) || !is.null(opt$gds)) {
 # the shared helpers are loaded). Each refuses what would blur which one ran.
 if (!opt$het_exclude %in% c("outliers", "none")) stop("--het_exclude must be outliers or none (got '", opt$het_exclude, "')")
 if (opt$het_exclude == "outliers" && is.null(opt$het_flags)) stop("--het_exclude outliers needs --het_flags (the bundle's qc/heterozygosity_flags.tsv)")
-relatedness_given <- opt$survival_relatedness       # as given (auto is resolved to unrelated or frailty below)
+# as given (auto is resolved to unrelated or frailty / grm below); %||% is defined further down (base R has it from 4.4 only)
+relatedness_given <- if (!is.null(opt$survival_relatedness)) opt$survival_relatedness else opt$binary_relatedness
 if (!is.null(opt$survival_relatedness)) {
     if (!opt$survival_relatedness %in% c("unrelated", "frailty", "auto", "spagrm")) stop("--survival_relatedness must be auto, unrelated, frailty or spagrm (got '", opt$survival_relatedness, "')")
     if (opt$model != "survival") stop("--survival_relatedness applies to --model survival only (binary and quantitative traits keep the GRM in the GENESIS null)")
@@ -329,11 +339,33 @@ if (!is.null(opt$survival_relatedness)) {
         if (is.null(opt$kinship)) stop("--survival_relatedness frailty needs --kinship (the GRM the frailty is on)")
         if (!is.null(opt$unrelated_keep)) stop("--survival_relatedness frailty is fitted on every sample: drop --unrelated_keep")
     }
-} else if (!is.null(opt$unrelated_keep) || !is.null(opt$unrelated_kinship) || !is.null(opt$relatedness_decision)) {
-    stop("--unrelated_keep / --unrelated_kinship / --relatedness_decision need --survival_relatedness auto or unrelated")
+} else if (is.null(opt$binary_relatedness) && (!is.null(opt$unrelated_keep) || !is.null(opt$unrelated_kinship) || !is.null(opt$relatedness_decision))) {
+    stop("--unrelated_keep / --unrelated_kinship / --relatedness_decision need --survival_relatedness or --binary_relatedness auto or unrelated")
 }
 if (!identical(opt$survival_relatedness, "spagrm") && (!is.null(opt$spagrm_plink) || !is.null(opt$spagrm_ibd)))
     stop("--spagrm_plink / --spagrm_ibd need --survival_relatedness spagrm")
+# Relatives in a binary trait (2 Dec 2026, the owner: as the survival rule): unrelated = logistic regression on the
+# analysis's unrelated set (no GRM); grm = the GENESIS logistic mixed model with the GRM, everyone; auto = step 1a's
+# decision for this analysis (its binary_primary). Each refuses what would blur which one ran.
+if (!is.null(opt$binary_relatedness)) {
+    if (!opt$binary_relatedness %in% c("auto", "unrelated", "grm")) stop("--binary_relatedness must be auto, unrelated or grm (got '", opt$binary_relatedness, "')")
+    if (opt$model != "binary") stop("--binary_relatedness applies to --model binary only (survival traits: --survival_relatedness; quantitative traits keep the GRM in the GENESIS linear null)")
+    if (isTRUE(opt$allow_unrelated_cox)) stop("--allow_unrelated_cox is for a Cox null: not with --binary_relatedness")
+    if (opt$binary_relatedness == "auto") {
+        if (is.null(opt$relatedness_decision)) stop("--binary_relatedness auto needs --relatedness_decision (step 1a's unrelated.counts.tsv: the model of each analysis)")
+        if (is.null(opt$unrelated_kinship)) stop("--binary_relatedness auto needs --unrelated_kinship (to re-check the unrelated set, should step 1a have chosen it)")
+        if (is.null(opt$kinship)) stop("--binary_relatedness auto needs --kinship, the GRM (should step 1a have chosen the GRM mixed model): the task gets both inputs")
+        if (!is.finite(opt$unrelated_kin_thresh) || opt$unrelated_kin_thresh <= 0) stop("--unrelated_kin_thresh must be a number > 0")
+    } else if (opt$binary_relatedness == "unrelated") {
+        if (!is.null(opt$kinship)) stop("--binary_relatedness unrelated fits no GRM: drop --kinship (the GRM mixed model is --binary_relatedness grm)")
+        if ((is.null(opt$unrelated_keep) && is.null(opt$relatedness_decision)) || is.null(opt$unrelated_kinship))
+            stop("--binary_relatedness unrelated needs --unrelated_keep (the unrelated set; or --relatedness_decision naming it) and --unrelated_kinship (to re-check it)")
+        if (!is.finite(opt$unrelated_kin_thresh) || opt$unrelated_kin_thresh <= 0) stop("--unrelated_kin_thresh must be a number > 0")
+    } else {
+        if (is.null(opt$kinship)) stop("--binary_relatedness grm needs --kinship (the GRM of the mixed model)")
+        if (!is.null(opt$unrelated_keep) || !is.null(opt$relatedness_decision)) stop("--binary_relatedness grm is fitted on every sample: drop --unrelated_keep / --relatedness_decision")
+    }
+}
 if (opt$model != "survival") suppressPackageStartupMessages({ library(GENESIS); library(GWASTools) })
 
 # ============================================================================
@@ -380,21 +412,25 @@ source(file.path(.adapter_dir, "qc_assert.R"))    # qc_assert / qc_account (CP-1
 source(file.path(.adapter_dir, "sumstats_io.R"))
 source(file.path(.adapter_dir, "tractor_model.R")) # the score test (genesis_ops, cox_ops, test_variant_tractor)
 source(file.path(.adapter_dir, "landmark.R"))      # landmark_eoi (--time_origin eoi), parse_sample_subset
-source(file.path(.adapter_dir, "unrelated_set.R")) # read_kept, check_unrelated (--survival_relatedness unrelated)
+source(file.path(.adapter_dir, "unrelated_set.R")) # read_kept, check_unrelated (--survival_relatedness / --binary_relatedness unrelated)
 source(file.path(.adapter_dir, "study_term.R"))    # the study term: merge rule, design, tables (--study_term)
 source(file.path(.adapter_dir, "spagrm.R"))        # SPAGRM through GRAB (--survival_relatedness spagrm)
 dir.create(dirname(opt$output_prefix), recursive = TRUE, showWarnings = FALSE)  # fwrite_sumstats: "## covariates=" above every table (CP-08)
 # Step 1a's decision for this analysis (--relatedness_decision): with --survival_relatedness auto it names the model
 # (unrelated: Cox on the analysis's unrelated set; frailty: coxme on the GRM, everyone), and why (the share of its
-# candidates the unrelated set would remove); with unrelated it gives the share and the kept list. Read before
-# anything else: a missing table, a missing row, or a table chosen for another subset or heterozygosity rule than
-# this task's is a FAIL (adapter_relatedness), and the task stops.
+# candidates the unrelated set would remove); with unrelated it gives the share and the kept list. A binary trait
+# (--binary_relatedness, 2 Dec 2026) reads the same row's binary decision (binary_primary: unrelated, or grm: the
+# GENESIS logistic mixed model with the GRM, everyone). Read before anything else: a missing table, a missing row, or
+# a table chosen for another subset or heterozygosity rule than this task's is a FAIL (adapter_relatedness), and the
+# task stops.
 rel_decision <- NULL
 rel_where <- sprintf("%s / %s / chr%s", opt$trait, opt$stratum %||% "unnamed", opt$chromosome %||% "all")
+rel_is_binary <- opt$model == "binary" && !is.null(opt$binary_relatedness)
+rel_var <- if (rel_is_binary) "BINARY_RELATEDNESS" else "SURVIVAL_RELATEDNESS"
 if (!is.null(opt$relatedness_decision)) {
     rel_analysis <- opt$relatedness_analysis %||% opt$stratum
     fail_dec <- function(msg) {
-        qc_assert("adapter_relatedness", FALSE, message = paste0(rel_where, ": survival, ", relatedness_given, ": ", msg))
+        qc_assert("adapter_relatedness", FALSE, message = paste0(rel_where, ": ", opt$model, ", ", relatedness_given, ": ", msg))
         stop(msg, call. = FALSE)
     }
     if (is.null(rel_analysis)) fail_dec("--relatedness_decision needs --relatedness_analysis or --stratum (the analysis's row)")
@@ -402,16 +438,24 @@ if (!is.null(opt$relatedness_decision)) {
     mism <- decision_matches(rel_decision, opt$sample_subset, opt$het_exclude, opt$unrelated_kin_thresh)
     if (!is.null(mism)) fail_dec(paste0(basename(opt$relatedness_decision), " was chosen for another analysis than this task's (", mism,
                                         "): rerun step 1a with this launch's settings"))
-    if (identical(relatedness_given, "unrelated") && identical(rel_decision$primary, "frailty"))
-        fail_dec(paste0(basename(opt$relatedness_decision), " says SURVIVAL_RELATEDNESS=auto chose the frailty model for ", rel_analysis,
-                        ", but this task was given --survival_relatedness unrelated: the table is from another launch"))
+    # this trait type's decision: the survival one (primary, reason) or the binary one (binary_primary, binary_reason)
+    dec_primary <- if (rel_is_binary) rel_decision$binary_primary else rel_decision$primary
+    dec_reason  <- if (rel_is_binary) rel_decision$binary_reason else rel_decision$reason
+    if (is.na(dec_primary) || dec_primary == "none")
+        fail_dec(paste0(basename(opt$relatedness_decision), " carries no ", if (rel_is_binary) "binary" else "survival", " decision for ", rel_analysis,
+                        " (step 1a ran with ", rel_var, " not auto or unrelated): rerun step 1a with this launch's settings"))
+    other <- if (rel_is_binary) "grm" else "frailty"
+    if (identical(relatedness_given, "unrelated") && identical(dec_primary, other))
+        fail_dec(paste0(basename(opt$relatedness_decision), " says ", rel_var, "=auto chose the ", if (rel_is_binary) "GRM mixed" else "frailty", " model for ", rel_analysis,
+                        ", but this task was given --", tolower(rel_var), " unrelated: the table is from another launch"))
+    rel_decision$primary <- dec_primary; rel_decision$reason <- dec_reason
     if (is.null(opt$unrelated_keep)) opt$unrelated_keep <- rel_decision$kept_file
     if (identical(relatedness_given, "auto")) {
-        opt$survival_relatedness <- rel_decision$primary
-        if (rel_decision$primary == "unrelated") opt$kinship <- NULL else opt$unrelated_keep <- NULL
+        if (rel_is_binary) opt$binary_relatedness <- dec_primary else opt$survival_relatedness <- dec_primary
+        if (dec_primary == "unrelated") opt$kinship <- NULL else opt$unrelated_keep <- NULL
     }
-    cat("Relatives (", basename(opt$relatedness_decision), ", analysis ", rel_analysis, "): --survival_relatedness ", relatedness_given,
-        if (identical(relatedness_given, "auto")) paste0(" -> ", rel_decision$primary) else "", ": ", rel_decision$reason, "\n", sep = "")
+    cat("Relatives (", basename(opt$relatedness_decision), ", analysis ", rel_analysis, "): --", tolower(rel_var), " ", relatedness_given,
+        if (identical(relatedness_given, "auto")) paste0(" -> ", dec_primary) else "", ": ", dec_reason, "\n", sep = "")
 }
 # The coxme routes (frailty, explicit or chosen by auto) need coxme: checked before anything is read, and filed, so a
 # missing package stops the task here, named, instead of any fit without the GRM (decision GW-11: no fallback)
@@ -677,17 +721,23 @@ if (!is.null(opt$het_flags)) {
 # it among this analysis's candidates, on the kinship alone, before any fit) and re-checks them against the kinship:
 # adapter_relatedness FAILs, and the task stops, when the set is missing or empty, or a pair of the samples kept
 # here is above the threshold. Every other task files INFO, saying what it does with relatives. The combine step's
-# gate requires the verdict (QC_REQUIRE_GWAS).
-relatedness_mode <- if (opt$model != "survival") "grm" else opt$survival_relatedness %||% "as_given"
+# gate requires the verdict (QC_REQUIRE_GWAS). A binary trait with --binary_relatedness (2 Dec 2026) the same:
+# unrelated = logistic regression on the set; grm = the GENESIS logistic mixed model with the GRM, everyone.
+relatedness_mode <- if (opt$model == "survival") opt$survival_relatedness %||% "as_given" else if (rel_is_binary) opt$binary_relatedness else "grm"
+# what the binary GRM route lacks, said in its table, the verdict and the log (the owner, 2 Dec 2026: "its uncorrected
+# joint test stated in the output", as the survival frailty route states its weaker correction)
+grm_lacks <- paste("P_JOINT is the score test, uncorrected: there is no likelihood-ratio refit with a GRM (the k-df score test ran 4-27x",
+                   "the nominal rate at 1e-4 in the null simulations, docs/methods/SPA_CORRECTION.md 7.6); the 1-df tests keep fastSPA",
+                   "with the GRM's variance (SAIGE's rescaling)")
 n_relatives_left_out <- NA_integer_
 rel_why <- if (!is.null(rel_decision)) rel_decision$reason else NULL
 if (relatedness_mode == "unrelated") {
     fail_rel <- function(msg) {
-        qc_assert("adapter_relatedness", FALSE, n = length(joined), message = paste0(qc_where, ": survival, unrelated set: ", msg))
+        qc_assert("adapter_relatedness", FALSE, n = length(joined), message = paste0(qc_where, ": ", opt$model, ", unrelated set: ", msg))
         stop(msg, call. = FALSE)
     }
     keep_u <- tryCatch(read_kept(opt$unrelated_keep, allow_empty = isTRUE(rel_decision$n_candidates == 0)), error = function(e)
-        fail_rel(paste0(conditionMessage(e), " (step 1a, slurm/submit_unrelated_set.sh, writes it before any survival fit)")))
+        fail_rel(paste0(conditionMessage(e), " (step 1a, slurm/submit_unrelated_set.sh, writes it before any survival or binary fit)")))
     n_j <- length(joined)
     joined <- intersect(joined, keep_u)
     n_relatives_left_out <- n_j - length(joined)
@@ -700,8 +750,8 @@ if (relatedness_mode == "unrelated") {
     rm(kin_u)
     if (!chk_u$ok) fail_rel(sprintf("%s, against %s: %s", basename(opt$unrelated_keep), basename(opt$unrelated_kinship), chk_u$message))
     qc_assert("adapter_relatedness", TRUE, n = length(joined),
-              message = sprintf("%s: survival, unrelated set %s (kinship > %s, %s): %d of %d joined samples left out as relatives; %s in %s; no GRM in the null%s",
-                                qc_where, basename(opt$unrelated_keep), format(opt$unrelated_kin_thresh), kin_degree_label(opt$unrelated_kin_thresh),
+              message = sprintf("%s: %s, unrelated set %s (kinship > %s, %s): %d of %d joined samples left out as relatives; %s in %s; no GRM in the null%s",
+                                qc_where, opt$model, basename(opt$unrelated_keep), format(opt$unrelated_kin_thresh), kin_degree_label(opt$unrelated_kin_thresh),
                                 n_relatives_left_out, n_j, chk_u$message, basename(opt$unrelated_kinship), if (is.null(rel_why)) "" else paste0("; ", rel_why)))
     cat("  Unrelated set ", basename(opt$unrelated_keep), " (kinship > ", format(opt$unrelated_kin_thresh), "): ", n_j, " -> ", length(joined),
         " joined samples (", n_relatives_left_out, " left out as relatives); no pair above the threshold among them\n", sep = "")
@@ -714,7 +764,9 @@ if (relatedness_mode == "unrelated") {
         "; the Tractor terms are not tested\n", sep = "")
 } else {
     qc_assert("adapter_relatedness", verdict = "INFO", n = length(joined), message = paste0(qc_where, ": ", switch(relatedness_mode,
-        grm = paste0(opt$model, " trait: ", if (is.null(kinship)) "no --kinship: every sample, no GRM" else "the GRM in the GENESIS null, every sample"),
+        grm = if (rel_is_binary) paste0("binary, grm: the GENESIS logistic mixed model with the GRM, every sample, relatives kept (",
+                                        if (is.null(rel_why)) "BINARY_RELATEDNESS=grm" else rel_why, "); ", grm_lacks)
+              else paste0(opt$model, " trait: ", if (is.null(kinship)) "no --kinship: every sample, no GRM" else "the GRM in the GENESIS null, every sample"),
         frailty = paste0("survival, frailty: coxme frailty on the GRM, every sample, relatives kept; no joint-test refit, the saddlepoint's CGF ignores the relatedness",
                          if (is.null(rel_why)) " (SURVIVAL_RELATEDNESS=frailty)" else paste0(" (", rel_why, ")")),
         as_given = paste0("survival, --survival_relatedness not given: ", if (!is.null(kinship)) "the GRM (coxme frailty, or --allow_unrelated_cox), every sample" else
@@ -725,6 +777,10 @@ if (relatedness_mode == "unrelated") {
             ". It has no joint-test refit (P_JOINT stays the score test), and its saddlepoint's CGF ignores the relatedness",
             " (it enters through the null only); SPAGRM (PMID 39915470) is the published saddlepoint for related samples, if many",
             " relatives must stay in the primary analysis (SURVIVAL_RELATEDNESS=spagrm, ARM=survival_spagrm)\n", sep = "")
+    # The binary GRM route (2 Dec 2026), the same way
+    if (relatedness_mode == "grm" && rel_is_binary)
+        cat("  NOTE (relatives): the GENESIS logistic mixed model with the GRM, everyone", if (is.null(rel_why)) " (BINARY_RELATEDNESS=grm)" else paste0(" (", rel_why, ")"),
+            ". ", grm_lacks, "\n", sep = "")
 }
 if (!is.null(kinship)) {
     # The GRM is keyed by the .fam IID (docs/HANDOFF_CONTRACT.md rule 1): a joined sample missing
@@ -739,7 +795,7 @@ if (!is.null(kinship)) {
                                   " joined sample(s) are not in it: ", paste(head(off_grm, 5), collapse = ", "), ")")
 } else {
     qc_assert("adapter_grm_cover", verdict = "INFO", n = length(joined), message = paste0(qc_where, if (relatedness_mode == "unrelated")
-        ": no GRM by design (--survival_relatedness unrelated: relatives left out instead, adapter_relatedness)" else ": no --kinship; fitted without relatedness"))
+        paste0(": no GRM by design (--", tolower(rel_var), " unrelated: relatives left out instead, adapter_relatedness)") else ": no --kinship; fitted without relatedness"))
 }
 # Survival time from the end of induction (--time_origin eoi, decided 17 Nov 2026; bin/landmark.R):
 # a child whose event or censoring is at or before its end-of-induction day, or who has none, is
@@ -1024,6 +1080,7 @@ null_key <- list(cache_format = NULL_CACHE_FORMAT, values_md5 = null_values_md5,
                  kinship = if (!is.null(opt$kinship)) unname(tools::md5sum(opt$kinship)) else NA_character_,
                  allow_unrelated_cox = isTRUE(opt$allow_unrelated_cox),
                  survival_relatedness = opt$survival_relatedness %||% NA_character_,
+                 binary_relatedness = opt$binary_relatedness %||% NA_character_,
                  time_origin = if (opt$model == "survival") c(opt$time_origin, if (opt$time_origin == "eoi") opt$eoi_col) else NA_character_,
                  cox_strata = opt$cox_strata %||% NA_character_,
                  factor_covariates = if (length(factor_spec)) paste(names(factor_spec), factor_spec, sep = ":") else character(),
@@ -1157,15 +1214,19 @@ if (!is.null(null_ops)) {
                                                  what = sprintf("sensitivity form of the study term (%s), for the lead SNPs: ", study_sens_form))
 
 } else {
-    scanAnnot <- ScanAnnotationDataFrame(data.frame(
-        scanID = common_samples,
-        pheno[, c(opt$trait, covariates), with = FALSE]
-    ))
+    # GWASTools reserves an annotation column named "sex" for the values M / F (ScanAnnotationDataFrame's validity check),
+    # so the study's numeric sex covariate (0 / 1, CP-08) stopped every binary and quantitative null (found 2 Dec 2026): in
+    # GENESIS's annotation only, that column is named sex_covariate; the model is the same
+    ann_cols <- c(opt$trait, covariates)
+    ann_names <- ifelse(ann_cols == "sex", "sex_covariate", ann_cols)
+    if (anyDuplicated(ann_names)) stop("covariate names clash once 'sex' is renamed sex_covariate for GENESIS: ", paste(ann_cols, collapse = ", "))
+    ann <- as.data.frame(pheno[, ann_cols, with = FALSE]); names(ann) <- ann_names
+    scanAnnot <- ScanAnnotationDataFrame(data.frame(scanID = common_samples, ann, check.names = FALSE))
     fam <- if (opt$model == "binary") binomial(link = "logit") else gaussian()
     ff <- fit_recorded(fitNullModel(
         scanAnnot,
-        outcome = opt$trait,
-        covars = covariates,
+        outcome = ann_names[1],
+        covars = if (length(covariates)) ann_names[-1] else NULL,
         cov.mat = kinship,
         family = fam,
         verbose = opt$verbose
@@ -1234,9 +1295,18 @@ build_assoc_opts <- function(ops, X, strata) {
     if (spa_method != "none" && !spagrm_on) {
         mu_null <- NULL
         if (spa_method == "bernoulli") {
-            mu_null <- as.numeric(nullmod$fit$fitted.values %||% nullmod$fitted.values %||% numeric(0))
+            # The Bernoulli probabilities of the null (2 Dec 2026, checked against GENESIS 2.40.0): a logistic regression's
+            # fit$fitted.values are the probabilities, but a logistic MIXED model's (with the GRM) are X beta on the logit
+            # scale, and its fit$linear.predictor is X beta + the random effects: mu = expit(linear predictor), the fitted
+            # probabilities given the random effects, as SAIGE's mu. Before, the logit-scale values were taken for
+            # probabilities and the GRM route stopped (NaN) or erred.
+            lp_null <- nullmod$fit$linear.predictor
+            mu_null <- if (!is.null(lp_null)) stats::plogis(as.numeric(lp_null)) else as.numeric(nullmod$fit$fitted.values %||% nullmod$fitted.values %||% numeric(0))
             if (length(mu_null) != n_samples) stop("binary SPA: the GENESIS null model has no fitted values for the ", n_samples,
                                                    " samples (fit$fitted.values); rerun with --spa_method none, or update GENESIS")
+            if (anyNA(mu_null) || any(mu_null <= 0 | mu_null >= 1))
+                stop("binary SPA: the GENESIS null model's fitted values are not probabilities (", paste(signif(range(mu_null), 3), collapse = " to "),
+                     "): rerun with --spa_method none, or check the GENESIS version")
         }
         spa <- spa_prepare(spa_method, resid = ops$PY, X = X, strata = strata, mu = mu_null, cutoff = opt$spa_cutoff)
     }
@@ -1373,6 +1443,16 @@ relatedness_header <- if (opt$model == "survival") c(relatedness = switch(relate
     as_given = if (has_grm) "frailty on the GRM (coxme), every sample, relatives kept (--survival_relatedness not given)"
                else if (!is.null(kinship)) "none: every sample, relatives kept, Cox WITHOUT the GRM (--allow_unrelated_cox, coxme not installed; --survival_relatedness not given)"
                else "none: every sample as given, no GRM and no unrelated set (--survival_relatedness not given)"))
+# A binary table with --binary_relatedness (2 Dec 2026): the same line, the model's word first (unrelated, grm)
+if (rel_is_binary) relatedness_header <- c(relatedness = switch(relatedness_mode,
+    unrelated = sprintf(paste("unrelated (%s): logistic regression (the GENESIS null without the GRM) on this analysis's unrelated set %s: of each pair",
+                              "with kinship > %s (%s) one sample was removed before any fit, among this analysis's candidates, without the phenotypes%s;",
+                              "no GRM in the null, so the fastSPA saddlepoint and the joint-test refit apply"),
+                        if (is.null(rel_why_short)) "BINARY_RELATEDNESS=unrelated" else rel_why_short,
+                        basename(opt$unrelated_keep), format(opt$unrelated_kin_thresh), kin_degree_label(opt$unrelated_kin_thresh),
+                        if (is.na(rel_seed)) "" else paste0(" (ties: the lower call rate, then the seeded random pick, seed ", rel_seed, ")")),
+    grm = sprintf("grm (%s): the GENESIS logistic mixed model with the GRM, every sample, relatives kept; %s",
+                  if (is.null(rel_why_short)) "BINARY_RELATEDNESS=grm" else rel_why_short, grm_lacks)))
 # "## key=value" lines above every results table (CP-19, docs/SUMSTATS_SCHEMA.md): the same on every
 # chromosome of a stratum x trait, so the combine step keeps them once
 sumstats_header <- c(stratum = opt$stratum %||% "none", trait = opt$trait, model = opt$model, n = n_samples,

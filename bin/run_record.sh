@@ -109,8 +109,9 @@ RR_SWITCHES=(
     "VALID_MAC_MIN|20|validity floor: TESTABLE_<test> = 1 only from this minor allele count (--valid_mac_min; tests/sim: survival calibrated to P 1e-5 from MAC 20, binary from 10); a flag, never a filter|int1"
     "VALID_EVENTS_MIN|1|validity floor (survival / binary): and from this many EXPECTED events / cases among the minor-allele carriers, carriers x events / N (--valid_events_min)|int1"
     "SURVIVAL_RELATEDNESS|unrelated|relatives in the survival traits (decision GW-11, 30 Nov 2026; auto 1 Dec 2026; this study: auto): step 1a chooses an unrelated set within each analysis (each stratum of the launch, and POOLED; one of each pair with kinship > SURVIVAL_KIN_THRESH removed before any fit); auto = per analysis, the primary model is Cox (coxph) on that set when at most SURVIVAL_REMOVED_WARN_SHARE of its candidates leave it, else the Cox frailty model (coxme) on everyone with the GRM; unrelated = Cox on the unrelated set in every analysis (no GRM: the retrospective SPA and the joint-test refit apply); frailty = coxme with a frailty on the GRM, everyone, no step 1a (needs coxme; ARM=survival_frailty); spagrm (2 Dec 2026) = Cox (coxph) on everyone, no frailty, P_TOTAL by SPAGRM (R package GRAB): the genotypes of relatives treated as dependent through the GRM's related pairs and their pairwise IBD probabilities (from the bundle's genotypes/cohort.hardcall.maf01), no step 1a; the Tractor terms (P_<anc>, P_JOINT, P_HET) are not tested under it (NA: SPAGRM tests one genotype per variant; ARM=survival_spagrm); binary and quantitative traits keep the GRM either way|enum:auto,unrelated,frailty,spagrm"
-    "SURVIVAL_KIN_THRESH|0.0884|kinship (PC-Relate, scaleKin = 1) above which a pair is related for the unrelated survival set: 0.0884 = 2nd degree or closer; 0.0442 would also remove 3rd-degree pairs (KIN_THRESH is another thing: the PC-AiR unrelated set of the comparator)|num"
-    "SURVIVAL_REMOVED_WARN_SHARE|0.05|share of an analysis's candidates leaving its unrelated set (0.05 = 5 %) above which SURVIVAL_RELATEDNESS=auto fits the frailty model as primary there (at most it: Cox on the unrelated set); with SURVIVAL_RELATEDNESS=unrelated, a WARNING in the log and the run record (the relatives are not few)|num"
+    "SURVIVAL_KIN_THRESH|0.0884|kinship (PC-Relate, scaleKin = 1) above which a pair is related for the unrelated survival (and binary, BINARY_RELATEDNESS) set: 0.0884 = 2nd degree or closer; 0.0442 would also remove 3rd-degree pairs (KIN_THRESH is another thing: the PC-AiR unrelated set of the comparator)|num"
+    "SURVIVAL_REMOVED_WARN_SHARE|0.05|share of an analysis's candidates leaving its unrelated set (0.05 = 5 %) above which SURVIVAL_RELATEDNESS=auto fits the frailty model as primary there (at most it: Cox on the unrelated set), and BINARY_RELATEDNESS=auto the GENESIS logistic mixed model with the GRM (at most it: logistic regression on the set); with SURVIVAL_RELATEDNESS / BINARY_RELATEDNESS=unrelated, a WARNING in the log and the run record (the relatives are not few)|num"
+    "BINARY_RELATEDNESS|auto|relatives in the binary traits (decided 2 Dec 2026, the owner: the survival rule, so the two analyses are parallel; this study: auto): auto = per analysis, logistic regression (the GENESIS null without the GRM) on step 1a's unrelated set of that analysis when at most SURVIVAL_REMOVED_WARN_SHARE of its candidates leave it (so the fastSPA saddlepoint and the joint-test refit apply), else the GENESIS logistic mixed model with the GRM on everyone, whose P_JOINT is the uncorrected score test (no refit with a GRM: said in every table); unrelated = logistic regression on the unrelated set in every analysis (ARM=binary_unrelated); grm = the GENESIS logistic mixed model with the GRM, everyone, the rule before 2 Dec 2026 (ARM=binary_grm); the sets are step 1a's, the survival traits' (SURVIVAL_KIN_THRESH, SURVIVAL_TIE_SEED); quantitative traits keep the GENESIS linear mixed model with the GRM, well calibrated|enum:auto,unrelated,grm"
     "SURVIVAL_TIE_SEED|20261201|seed of the random pick that breaks a tie left after the call rate when step 1a chooses an unrelated set (one uniform draw per sample; the lowest draw leaves the set; never the ID: decided 1 Dec 2026); recorded in the removed table and relatedness.tsv|int1"
     "HET_OUTLIERS|exclude|heterozygosity outliers of the bundle's qc/heterozygosity_flags.tsv (QC-3, decided 1 Dec 2026): exclude = the outlier_high_F / outlier_low_F samples (robust z beyond 4 either way) leave the GWAS, the unrelated sets, GxG and PRS validation, the review group (z between 3 and 4) stays; keep = everyone (the sensitivity arm, ARM=het_keep_all)|enum:exclude,keep"
     "MIX_RETAIN|true|analyse the bundle's MIX stratum (false: left out of the default STRATA_LIST, and refused in it)|bool"
@@ -547,11 +548,15 @@ _rr_summary() {
     fi
     # The unrelated-set step's warning (SURVIVAL_RELATEDNESS=unrelated, more than SURVIVAL_REMOVED_WARN_SHARE of an
     # analysis left out) and, with auto, the analyses whose primary survival model is the frailty model
-    local rel_warn="" rel_frailty=""
+    local rel_warn="" rel_frailty="" rel_bwarn="" rel_grm=""
     [[ -f "${dir}/relatedness.tsv" ]] && rel_warn="$(sed -n 's/^## warning=//p' "${dir}/relatedness.tsv" | head -1)"
     [[ -f "${dir}/relatedness.tsv" ]] && rel_frailty="$(sed -n 's/^## frailty_primary=//p' "${dir}/relatedness.tsv" | head -1)"
+    [[ -f "${dir}/relatedness.tsv" ]] && rel_bwarn="$(sed -n 's/^## binary_warning=//p' "${dir}/relatedness.tsv" | head -1)"
+    [[ -f "${dir}/relatedness.tsv" ]] && rel_grm="$(sed -n 's/^## grm_primary=//p' "${dir}/relatedness.tsv" | head -1)"
     [[ -z "$rel_warn" ]] || echo "- **WARNING (relatives in the survival analyses): ${rel_warn}.**"
     [[ -z "$rel_frailty" ]] || echo "- **The primary survival model is the frailty model in ${rel_frailty}.**"
+    [[ -z "$rel_bwarn" ]] || echo "- **WARNING (relatives in the binary analyses): ${rel_bwarn}.**"
+    [[ -z "$rel_grm" ]] || echo "- **The primary binary model is the GRM mixed model in ${rel_grm}.**"
     echo ""
     echo "## Tasks by step"
     echo ""
@@ -602,33 +607,40 @@ _rr_summary() {
         echo "No qc/ directory: no step filed a QC verdict in this run."
     fi
     echo ""
-    echo "## Relatives in the survival analyses"
+    echo "## Relatives in the survival and binary analyses"
     echo ""
-    local rel_mode="" rel_desc=""
+    local rel_mode="" rel_desc="" bin_mode="" bin_desc=""
     if [[ -f "${dir}/params.tsv" ]]; then
         rel_mode="$(awk -F'\t' '$1 == "SURVIVAL_RELATEDNESS" {print $2; exit}' "${dir}/params.tsv")"
         rel_desc="$(awk -F'\t' '$1 == "SURVIVAL_ANALYSIS" {print $2; exit}' "${dir}/params.tsv")"
+        bin_mode="$(awk -F'\t' '$1 == "BINARY_RELATEDNESS" {print $2; exit}' "${dir}/params.tsv")"
+        bin_desc="$(awk -F'\t' '$1 == "BINARY_ANALYSIS" {print $2; exit}' "${dir}/params.tsv")"
     fi
-    if [[ -z "$rel_desc" ]]; then
-        echo "No survival trait in this launch (no SURVIVAL_ANALYSIS row in params.tsv)."
+    if [[ -n "$bin_desc" ]]; then echo "BINARY_RELATEDNESS=${bin_mode}: ${bin_desc}."; echo ""; fi
+    if [[ -z "$rel_desc" && -z "$bin_desc" ]]; then
+        echo "No survival or binary trait in this launch (no SURVIVAL_ANALYSIS or BINARY_ANALYSIS row in params.tsv)."
     else
-        echo "SURVIVAL_RELATEDNESS=${rel_mode}: ${rel_desc}."
+        [[ -z "$rel_desc" ]] || echo "SURVIVAL_RELATEDNESS=${rel_mode}: ${rel_desc}."
         if [[ -s "${dir}/relatedness.tsv" ]]; then
             echo ""
             [[ -z "$rel_warn" ]] || { echo "**WARNING: ${rel_warn}.**"; echo ""; }
             [[ -z "$rel_frailty" ]] || { echo "**Frailty model primary: ${rel_frailty}.**"; echo ""; }
+            [[ -z "$rel_bwarn" ]] || { echo "**WARNING (binary): ${rel_bwarn}.**"; echo ""; }
+            [[ -z "$rel_grm" ]] || { echo "**GRM mixed model primary (binary): ${rel_grm}.**"; echo ""; }
             echo "The unrelated set of each analysis (step 1a; relatedness.tsv): kinship > $(sed -n 's/^## threshold=//p' "${dir}/relatedness.tsv" | head -1)" \
                  "($(sed -n 's/^## removes=//p' "${dir}/relatedness.tsv" | head -1)); ties: the lower call rate, then the seeded random pick" \
                  "(seed $(sed -n 's/^## seed=//p' "${dir}/relatedness.tsv" | head -1)); candidates: $(sed -n 's/^## candidates=//p' "${dir}/relatedness.tsv" | head -1);" \
                  "pairs among them by degree: $(sed -n 's/^## pairs_by_degree=//p' "${dir}/relatedness.tsv" | head -1); related pairs split across strata:" \
                  "$(sed -n 's/^## pairs_split_across_strata=//p' "${dir}/relatedness.tsv" | head -1); the samples left out, and why, in $(sed -n 's/^## removed=//p' "${dir}/relatedness.tsv" | head -1)."
             echo ""
-            awk -F'\t' '/^##/ {next} !h {h = 1; for (i = 1; i <= NF; i++) c[$i] = i
-                             print "| analysis | candidates | removed | kept | share removed | primary model | why |"; print "|---|---|---|---|---|---|---|"; next}
-                        {printf "| %s | %s | %s | %s | %s | %s | %s |\n", $c["analysis"], $c["n_candidates"], $c["n_removed"], $c["n_kept"], $c["share_removed"], $c["primary"], $c["reason"]}' "${dir}/relatedness.tsv"
-        elif [[ "$rel_mode" == unrelated || "$rel_mode" == auto ]]; then
+            awk -F'\t' '/^##/ {next} !h {h = 1; for (i = 1; i <= NF; i++) c[$i] = i; b = ("binary_primary" in c)
+                             print "| analysis | candidates | removed | kept | share removed | primary model (survival) | why |" (b ? " primary model (binary) | why |" : "")
+                             print "|---|---|---|---|---|---|---|" (b ? "---|---|" : ""); next}
+                        {printf "| %s | %s | %s | %s | %s | %s | %s |", $c["analysis"], $c["n_candidates"], $c["n_removed"], $c["n_kept"], $c["share_removed"], $c["primary"], $c["reason"]
+                         if (b) printf " %s | %s |", $c["binary_primary"], $c["binary_reason"]; printf "\n"}' "${dir}/relatedness.tsv"
+        elif [[ "$rel_mode" == unrelated || "$rel_mode" == auto || "$bin_mode" == unrelated || "$bin_mode" == auto ]]; then
             echo ""
-            echo "No relatedness.tsv: the unrelated-set step (step 1a) did not finish; without its verdict unrelated_set no survival GWAS task passes its QC gate."
+            echo "No relatedness.tsv: the unrelated-set step (step 1a) did not finish; without its verdict unrelated_set no survival or binary GWAS task that reads the set passes its QC gate."
         fi
     fi
     echo ""

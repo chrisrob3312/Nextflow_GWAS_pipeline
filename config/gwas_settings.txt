@@ -104,7 +104,7 @@ FIRTH_EVENTS_MIN = 10
 VALID_MAC_MIN = 20
 VALID_EVENTS_MIN = 1
 
-## Relatives in the survival traits (decision GW-11, 30 Nov 2026; RL-1, RL-2 and the auto switch, 1 Dec 2026) ------
+## Relatives in the survival and binary traits (decision GW-11, 30 Nov 2026; RL-1, RL-2 and the auto switch, 1 Dec 2026; binary traits 2 Dec 2026) ------
 # A standard Cox model assumes the people are independent. With few relatives, leaving one of each related pair
 #   out costs little power and makes the saddlepoint correction and the joint-test refit valid (both assume
 #   unrelated people); with many, the Cox frailty model on everyone (the GRM) is the better primary model
@@ -128,6 +128,17 @@ VALID_EVENTS_MIN = 1
 #   available as sensitivity analyses: ARM=survival_frailty, ARM=survival_unrelated, ARM=survival_spagrm (below).
 #   docs/methods/SPA_CORRECTION.md section 10 says when to choose spagrm.  [auto | unrelated | frailty | spagrm]
 SURVIVAL_RELATEDNESS = auto
+# BINARY_RELATEDNESS (decided 2 Dec 2026: the binary traits, MRD here, follow the survival rule, so the two analyses are
+#   parallel): auto = per analysis, ordinary logistic regression on the same unrelated set when at most
+#   SURVIVAL_REMOVED_WARN_SHARE of its candidates leave it (so the small-sample corrections apply: the fastSPA
+#   saddlepoint and the joint-test refit, which assume unrelated people), else the GENESIS logistic mixed model with the
+#   GRM on everyone, whose joint test (P_JOINT) is then the plain, uncorrected score test (every table says so).
+#   unrelated = logistic regression on the unrelated set in every analysis; grm = the mixed model with the GRM,
+#   everyone, in every analysis (the rule before 2 Dec 2026). The sets and their settings are the survival traits'
+#   (SURVIVAL_KIN_THRESH, SURVIVAL_REMOVED_WARN_SHARE, SURVIVAL_TIE_SEED). Quantitative traits (MRD level) keep the
+#   GENESIS linear mixed model with the GRM, which is well calibrated with relatives (a normal outcome: nothing skewed
+#   to correct). The model auto did not choose: ARM=binary_grm or ARM=binary_unrelated (below).  [auto | unrelated | grm]
+BINARY_RELATEDNESS = auto
 # SURVIVAL_KIN_THRESH: a pair whose PC-Relate kinship is above this is related. 0.0884 = 2nd degree or closer
 #   (parent-child, full sibs, half sibs, grandparent, avuncular); 0.0442 would also remove 3rd-degree pairs (first
 #   cousins). Not KIN_THRESH, which is the PC-AiR unrelated set of the structure comparator.  [a number > 0]
@@ -232,6 +243,14 @@ LEAD_SNP_P = 1e-5
 arm.survival_frailty = SURVIVAL_RELATEDNESS=frailty TRAITS_LIST=efs,os
 arm.survival_unrelated = SURVIVAL_RELATEDNESS=unrelated TRAITS_LIST=efs,os
 arm.survival_spagrm = SURVIVAL_RELATEDNESS=spagrm TRAITS_LIST=efs,os
+# The same for the binary traits (BINARY_RELATEDNESS, 2 Dec 2026): ARM=binary_grm fits MRD with the GENESIS logistic
+# mixed model on the GRM, everyone, in every analysis (the sensitivity analysis wherever auto chose the unrelated set);
+# ARM=binary_unrelated fits logistic regression on each analysis's unrelated set (where auto chose the GRM). Not in
+# ARM_ALL.
+#     ARM=binary_grm slurm/submit_full_pipeline.sh                                                # results/binary_grm/
+#     ARM=binary_unrelated slurm/submit_full_pipeline.sh                                          # results/binary_unrelated/
+arm.binary_grm = BINARY_RELATEDNESS=grm TRAITS_LIST=mrd
+arm.binary_unrelated = BINARY_RELATEDNESS=unrelated TRAITS_LIST=mrd
 # The heterozygosity sensitivity arm (QC-3): every trait with everyone, the outliers kept.
 #     ARM=het_keep_all slurm/submit_full_pipeline.sh                                              # results/het_keep_all/
 arm.het_keep_all = HET_OUTLIERS=keep

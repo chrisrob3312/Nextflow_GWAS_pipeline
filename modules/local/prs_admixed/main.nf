@@ -151,7 +151,10 @@ process PRS_VALIDATE_STRATIFIED {
     def rel = relatedness instanceof List ? relatedness : (relatedness ? [relatedness] : [])
     def rel_counts = rel.find { it.name.endsWith('.counts.tsv') }
     def surv_rel = params.survival_relatedness ?: 'auto'
-    def rel_arg = !meta.survival ? '' : (surv_rel in ['frailty', 'spagrm'] ? "--survival_relatedness ${surv_rel}" :
+    def bin_rel = params.binary_relatedness ?: 'auto'
+    def rel_arg = meta.binary ? (bin_rel == 'grm' ? '--binary_relatedness grm' :
+        (rel_counts ? "--binary_relatedness ${bin_rel} --relatedness_decision relatedness/${rel_counts.name} --relatedness_analysis POOLED" : '')) :
+        !meta.survival ? '' : (surv_rel in ['frailty', 'spagrm'] ? "--survival_relatedness ${surv_rel}" :
         (rel_counts ? "--survival_relatedness ${surv_rel} --relatedness_decision relatedness/${rel_counts.name} --relatedness_analysis POOLED" : ''))
     """
     # the script looks for *.sscore in the working directory
