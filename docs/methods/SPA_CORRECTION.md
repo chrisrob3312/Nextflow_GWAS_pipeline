@@ -480,8 +480,9 @@ follow the same one-method rule (section 2); they are a comparison, not a second
 combined with the main one.
 
 **Small study groups.** A study group with fewer than `MIN_EVENTS_PER_STUDY` (10) events in an analysis is merged with a
-neighbouring study period (the one its enrolment overlaps most, else the nearest; ties: shorter period goes first,
-closer midpoint, fewer events), repeatedly, from the enrolment periods in `STUDY_PERIODS`; without them (or without a
+neighbouring study period (the one its enrolment overlaps most as a share of the two periods' combined span,
+`STUDY_MERGE_OVERLAP=share`, 2 Dec 2026; else the nearest; ties: shorter period goes first, closer midpoint, fewer
+events), repeatedly, from the enrolment periods in `STUDY_PERIODS` (`config/study_periods.tsv`); without them (or without a
 row for a group) the analysis stops rather than merge by another rule. Why: under (c) a group with no event has an
 infinite coefficient (monotone likelihood: coxph warns, `adapter_null_converged` records it) and a group with a handful
 of events an unstable one; under (b) such a group adds a risk set with almost no information. Merging by time keeps

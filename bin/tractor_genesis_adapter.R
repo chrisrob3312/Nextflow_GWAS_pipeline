@@ -93,6 +93,11 @@ option_list <- list(
     make_option(c("--min_events_per_study"), type = "integer", default = 10,
                 help = paste("With --study_term: a study group with fewer events among the analysed samples is merged with a neighbouring",
                              "study period (--study_periods), repeatedly, before any fit (MIN_EVENTS_PER_STUDY) [default: 10]")),
+    make_option(c("--study_merge_overlap"), type = "character", default = "share",
+                help = paste("With --study_term: which study period a small study group is merged into: share = the one whose",
+                             "enrolment period overlaps its own the most as a share of the two periods' combined span (the closest era);",
+                             "years = the most years of overlap (a long-running cohort then takes every small study); no overlap: the",
+                             "nearest in time, either way (STUDY_MERGE_OVERLAP) [default: share]")),
     make_option(c("--study_periods"), type = "character", default = NULL,
                 help = paste("With --study_term: the enrolment periods, a tab-separated table study_group / enrol_start / enrol_end (years",
                              "or ISO dates; STUDY_PERIODS), read only when a merge is needed; a merge without it, or without a row for a",
@@ -263,6 +268,7 @@ if (!is.null(opt$cox_strata) && opt$model != "survival") stop("--cox_strata appl
 if (!opt$study_term %in% c("none", "strata", "covariate")) stop("--study_term must be strata, covariate or none (got '", opt$study_term, "')")
 if (opt$study_term != "none" && opt$model != "survival") stop("--study_term applies to --model survival only (binary and quantitative traits have no study term)")
 if (is.na(opt$min_events_per_study) || opt$min_events_per_study < 1) stop("--min_events_per_study must be a whole number >= 1")
+if (!opt$study_merge_overlap %in% c("share", "years")) stop("--study_merge_overlap must be share or years (got '", opt$study_merge_overlap, "')")
 if (!is.finite(opt$study_sensitivity_p) || opt$study_sensitivity_p <= 0 || opt$study_sensitivity_p > 1) stop("--study_sensitivity_p must be in (0, 1]")
 if (opt$study_term != "none" && identical(opt$cox_strata, opt$study_col))
     stop("--cox_strata ", opt$cox_strata, " is the study column: --study_term ", opt$study_term, " already puts the study group in the model; drop --cox_strata (COX_STRATA)")
@@ -798,7 +804,8 @@ if (study_active) {
         qc_assert("adapter_study_term", FALSE, n = n_samples, message = paste0(qc_where, ": ", msg))
         stop(msg, call. = FALSE)
     }
-    study <- tryCatch(study_groups_for(pheno[[opt$study_col]], as.integer(pheno[[opt$event_col]]), opt$min_events_per_study, opt$study_periods),
+    study <- tryCatch(study_groups_for(pheno[[opt$study_col]], as.integer(pheno[[opt$event_col]]), opt$min_events_per_study, opt$study_periods,
+                                       opt$study_merge_overlap),
                       error = function(e) fail_study(paste0("study term (--study_term ", study_form, ", ", opt$study_col, "): ", conditionMessage(e))))
     study_k <- nrow(study$groups)
     cat("  Study term (--study_term ", study_form, " on ", opt$study_col, "): ", length(study$study_events), " study group(s) among the ",
@@ -807,7 +814,8 @@ if (study_active) {
         x <- study$log[r, ]
         cat(sprintf("  Study merge %d (%s / %s): %s (%d events, %s) into %s (%d events, %s): %s -> %s, %d events, %s [%s]\n",
                     x$step, opt$stratum %||% "unnamed", opt$trait, x$merged, x$merged_events, x$merged_period, x$into, x$into_events, x$into_period,
-                    if (is.na(x$overlap_years)) paste("no overlap, gap", x$gap_years, "years") else paste("overlap", x$overlap_years, "years"),
+                    if (is.na(x$overlap_years)) paste("no overlap, gap", x$gap_years, "years")
+                    else paste0("overlap ", x$overlap_years, " years, ", x$overlap_share, " of the combined span"),
                     x$new_group, x$new_events, x$new_period, x$rule))
     }
     study_main <- study_term_design(study$level, study_form, opt$study_col,

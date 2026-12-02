@@ -2061,42 +2061,46 @@ fi
 
 section "Study term of the survival models (1 Dec 2026): strata(study group) the main model, the covariate form for the lead SNPs, small study groups merged by enrolment period"
 # The settings, the task command lines and the launch (no R needed)
-out="$(SETTINGS_FILE=none bash -c 'source "$1/bin/run_record.sh"; printf "%s|%s|[%s]" "$(rr_default COX_STUDY_TERM)" "$(rr_default MIN_EVENTS_PER_STUDY)" "$(rr_default STUDY_PERIODS)"' _ "$C")"
-o2="$(bash -c 'source "$1/bin/run_record.sh"; printf "%s|%s|[%s]" "$(rr_default COX_STUDY_TERM)" "$(rr_default MIN_EVENTS_PER_STUDY)" "$(rr_default STUDY_PERIODS)"' _ "$C")"
-[[ "$out" == "none|10|[]" && "$o2" == "strata|10|[]" ]] && grep -qx $'study_group\tenrol_start\tenrol_end' "${C}/config/study_periods.template.tsv" \
+out="$(SETTINGS_FILE=none bash -c 'source "$1/bin/run_record.sh"; printf "%s|%s|%s|[%s]" "$(rr_default COX_STUDY_TERM)" "$(rr_default MIN_EVENTS_PER_STUDY)" "$(rr_default STUDY_MERGE_OVERLAP)" "$(rr_default STUDY_PERIODS)"' _ "$C")"
+o2="$(bash -c 'source "$1/bin/run_record.sh"; printf "%s|%s|%s|[%s]" "$(rr_default COX_STUDY_TERM)" "$(rr_default MIN_EVENTS_PER_STUDY)" "$(rr_default STUDY_MERGE_OVERLAP)" "$(rr_default STUDY_PERIODS)"' _ "$C")"
+[[ "$out" == "none|10|share|[]" && "$o2" == "strata|10|share|[config/study_periods.tsv]" ]] && grep -qx $'study_group\tenrol_start\tenrol_end' "${C}/config/study_periods.template.tsv" \
     && [[ "$(grep -v '^#' "${C}/config/study_periods.template.tsv" | wc -l)" -eq 1 ]] \
-    && ok "COX_STUDY_TERM: built-in none, this study strata; MIN_EVENTS_PER_STUDY 10; STUDY_PERIODS unset; the template has the three columns and no row" || bad "study defaults: $out / $o2"
+    && [[ "$(grep -v '^#' "${C}/config/study_periods.tsv" | cut -f1 | tr '\n' ' ')" == "study_group COG_P9900 COG_AALL0232_0331 SJ_TXV REDIAL " ]] \
+    && ok "COX_STUDY_TERM: built-in none, this study strata; MIN_EVENTS_PER_STUDY 10; STUDY_MERGE_OVERLAP share; STUDY_PERIODS built-in unset, this study config/study_periods.tsv (its four study groups); the template has the three columns and no row" || bad "study defaults: $out / $o2"
 out="$(cd /tmp && DRY_RUN=1 bash "$G" EUR efs survival 2>&1)"; cmd="$(grep '^\[DRY-RUN\] Rscript' <<< "$out")"
-has "$cmd" "--time_origin eoi --eoi_col eoi_day --study_term strata --study_col study_group --min_events_per_study 10 --study_sensitivity_p 1e-5 " && ! has "$cmd" "--study_periods" \
-    && ok "survival task: --study_term strata --study_col study_group --min_events_per_study 10, the lead SNPs at LEAD_SNP_P (1e-5); no --study_periods while STUDY_PERIODS is unset" || bad "study flags: $cmd"
+o2="$(cd /tmp && DRY_RUN=1 STUDY_PERIODS= STUDY_MERGE_OVERLAP=years bash "$G" EUR efs survival 2>&1)"; c2="$(grep '^\[DRY-RUN\] Rscript' <<< "$o2")"
+has "$cmd" "--time_origin eoi --eoi_col eoi_day --study_term strata --study_col study_group --min_events_per_study 10 --study_merge_overlap share --study_sensitivity_p 1e-5 " \
+    && has "$cmd" "--study_periods ${C}/config/study_periods.tsv " && has "$c2" "--study_merge_overlap years " && ! has "$c2" "--study_periods" \
+    && ok "survival task: --study_term strata --study_col study_group --min_events_per_study 10 --study_merge_overlap share, the lead SNPs at LEAD_SNP_P (1e-5), this study's --study_periods (from the repo root); STUDY_MERGE_OVERLAP=years reaches it; STUDY_PERIODS empty: no --study_periods" || bad "study flags: $cmd // $c2"
 out="$(cd /tmp && DRY_RUN=1 STUDY_PERIODS=config/sp.tsv bash "$G" EUR efs survival 2>&1)"; o2="$(cd /tmp && DRY_RUN=1 COX_STUDY_TERM=none bash "$G" EUR efs survival 2>&1)"
 has "$out" "--study_periods ${C}/config/sp.tsv " && ! has "$o2" "--study_" \
     && ok "STUDY_PERIODS (relative: from the repo root) reaches the task; COX_STUDY_TERM=none: no study flag at all" || bad "periods flag: $(grep -o -- '--study.*' <<< "$out$o2")"
 same=1
 for t in "mrd binary" "mrd_level quantitative"; do
-    a="$(cd /tmp && DRY_RUN=1 COX_STUDY_TERM=strata bash "$G" EUR $t 2>&1)"; b="$(cd /tmp && DRY_RUN=1 COX_STUDY_TERM=none MIN_EVENTS_PER_STUDY=3 STUDY_PERIODS=x.tsv bash "$G" EUR $t 2>&1)"
+    a="$(cd /tmp && DRY_RUN=1 COX_STUDY_TERM=strata bash "$G" EUR $t 2>&1)"; b="$(cd /tmp && DRY_RUN=1 COX_STUDY_TERM=none MIN_EVENTS_PER_STUDY=3 STUDY_MERGE_OVERLAP=years STUDY_PERIODS=x.tsv bash "$G" EUR $t 2>&1)"
     [[ "$a" == "$b" ]] && ! has "$a" "--study_" || same=0
 done
-[[ $same == 1 ]] && ok "binary and quantitative tasks unchanged: no study flag, identical whatever COX_STUDY_TERM, MIN_EVENTS_PER_STUDY or STUDY_PERIODS say" || bad "binary / quantitative tasks changed by the study term"
+[[ $same == 1 ]] && ok "binary and quantitative tasks unchanged: no study flag, identical whatever COX_STUDY_TERM, MIN_EVENTS_PER_STUDY, STUDY_MERGE_OVERLAP or STUDY_PERIODS say" || bad "binary / quantitative tasks changed by the study term"
 out="$(cd /tmp && env "${SITE[@]}" "$L" --dry-run 2>&1)"; rc=$?
 [[ $rc -eq 0 ]] && ! has "$out" "WARNING" && grep -qP '^  COX_STUDY_TERM\tstrata\tsettings$' <<< "$out" && grep -qP '^  MIN_EVENTS_PER_STUDY\t10\tsettings$' <<< "$out" \
-    && grep -qP '^  SURVIVAL_STUDY_TERM\tstrata: the main model is Cox stratified on study_group .*STUDY_PERIODS=not set: an analysis that needs a merge stops, naming what is missing\)\tderived$' <<< "$out" \
+    && grep -qP '^  STUDY_MERGE_OVERLAP\tshare\tsettings$' <<< "$out" && grep -qP '^  STUDY_PERIODS\tconfig/study_periods.tsv\tsettings$' <<< "$out" \
+    && grep -qP '^  SURVIVAL_STUDY_TERM\tstrata: the main model is Cox stratified on study_group .*merged with the study period closest to its own \(STUDY_MERGE_OVERLAP=share; STUDY_PERIODS=config/study_periods.tsv\)\tderived$' <<< "$out" \
     && has "$out" "Study term: COX_STUDY_TERM=strata: strata: the main model is Cox stratified on study_group" \
-    && ok "default dry run: params.tsv has COX_STUDY_TERM strata, MIN_EVENTS_PER_STUDY 10 (settings) and SURVIVAL_STUDY_TERM, the study term in words; the launch log says it; no warning" || bad "launch: rc=$rc $(grep -i 'study\|WARNING' <<< "$out" | head -5)"
+    && ok "default dry run: params.tsv has COX_STUDY_TERM strata, MIN_EVENTS_PER_STUDY 10, STUDY_MERGE_OVERLAP share, STUDY_PERIODS config/study_periods.tsv (settings) and SURVIVAL_STUDY_TERM, the study term in words; the launch log says it; no warning (the table has a row for every study group)" || bad "launch: rc=$rc $(grep -i 'study\|WARNING' <<< "$out" | head -5)"
 out="$(cd /tmp && env "${SITE[@]}" COX_STUDY_TERM=covariate "$L" --dry-run 2>&1)"; rc=$?
 o2="$(cd /tmp && env "${SITE[@]}" COX_STUDY_TERM=covariate RUN_LABEL=study_covariate "$L" --dry-run 2>&1)"; rc2=$?
 o3="$(cd /tmp && env "${SITE[@]}" COX_STUDY_TERM=none TRAITS_LIST=mrd,mrd_level "$L" --dry-run 2>&1)"; rc3=$?
 [[ $rc -eq 2 && $rc2 -eq 0 && $rc3 -eq 0 ]] && has "$out" "REFUSED: COX_STUDY_TERM=covariate, but this study's main survival model has the study term strata (${C}/config/gwas_settings.txt): run it with a RUN_LABEL" \
     && has "$o2" "Study term: COX_STUDY_TERM=covariate: covariate: the main model has study_group as a factor covariate" && ! has "$o3" "Study term:" \
     && ok "COX_STUDY_TERM other than the settings file's: refused without a RUN_LABEL (it would overwrite the main results), accepted with one; no survival trait: nothing to refuse" || bad "study label: $rc/$rc2/$rc3 $(grep REFUSED <<< "$out$o2$o3")"
-out="$(cd /tmp && env "${SITE[@]}" COX_STUDY_TERM=bogus MIN_EVENTS_PER_STUDY=0 "$L" --dry-run 2>&1)"; rc=$?
+out="$(cd /tmp && env "${SITE[@]}" COX_STUDY_TERM=bogus MIN_EVENTS_PER_STUDY=0 STUDY_MERGE_OVERLAP=jaccard "$L" --dry-run 2>&1)"; rc=$?
 o2="$(cd /tmp && env "${SITE[@]}" COX_STRATA=study_group COX_EXTRA_COVARIATES= "$L" --dry-run 2>&1)"; rc2=$?
 o3="$(cd /tmp && env "${SITE[@]}" COX_EXTRA_COVARIATES=mrd_level,study_group "$L" --dry-run 2>&1)"; rc3=$?
 o4="$(cd /tmp && env "${SITE[@]}" COVARIATES=sex,age_at_diagnosis,study_group "$L" --dry-run 2>&1)"; rc4=$?
-[[ $rc -eq 2 && $rc2 -eq 2 && $rc3 -eq 2 && $rc4 -eq 2 ]] && has "$out" "REFUSED: COX_STUDY_TERM=bogus; use strata, covariate or none" && has "$out" "REFUSED: MIN_EVENTS_PER_STUDY=0; use a whole number >= 1" \
+[[ $rc -eq 2 && $rc2 -eq 2 && $rc3 -eq 2 && $rc4 -eq 2 ]] && has "$out" "REFUSED: COX_STUDY_TERM=bogus; use strata, covariate or none" && has "$out" "REFUSED: MIN_EVENTS_PER_STUDY=0; use a whole number >= 1" && has "$out" "REFUSED: STUDY_MERGE_OVERLAP=jaccard; use share or years" \
     && has "$o2" "REFUSED: COX_STRATA=study_group is the study column, which COX_STUDY_TERM=strata already puts in the survival model" \
     && has "$o3" "REFUSED: COX_EXTRA_COVARIATES names study_group, the study column" && has "$o4" "REFUSED: COVARIATES names study_group, the study column" \
-    && ok "refused before anything is queued: COX_STUDY_TERM / MIN_EVENTS_PER_STUDY outside their domains; the study column also COX_STRATA, COX_EXTRA_COVARIATES or COVARIATES" || bad "study refusals: $rc/$rc2/$rc3/$rc4 $(grep REFUSED <<< "$out$o2$o3$o4")"
+    && ok "refused before anything is queued: COX_STUDY_TERM / MIN_EVENTS_PER_STUDY / STUDY_MERGE_OVERLAP outside their domains; the study column also COX_STRATA, COX_EXTRA_COVARIATES or COVARIATES" || bad "study refusals: $rc/$rc2/$rc3/$rc4 $(grep REFUSED <<< "$out$o2$o3$o4")"
 # STUDY_PERIODS checked at launch (the adapter checks it again)
 printf 'study_group\tenrol_start\tenrol_end\nCOG_P9900\t1996\t2000\nSJ_TXV\t2000-13\t2007\n' > "${C}/config/sp_bad.tsv"
 printf 'study_group\tenrol_start\tenrol_end\nCOG_P9900\t1996\t2000\nSJ_TXV\t2000\t2007\n' > "${C}/config/sp_part.tsv"
@@ -2168,7 +2172,7 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
         && has "$out" "QC PASS adapter_study_term (n=160) os / TOY / chr22: --study_term strata on study_group: COG (n=80, events=54); REDIAL (n=80, events=55)" \
         && grep -qx $'study_term\tstrata' "${TD}/s/chr22.run_counts.tsv" && grep -qx $'n_study_groups\t2' "${TD}/s/chr22.run_counts.tsv" \
         && grep -qP '^study_groups\tTOY\tos\t22\t160\t160\t0\tstudy_group \(--study_term strata\): COG \(n=80, events=54\)' "${TD}"/qc/accounting.d/*.tsv \
-        && [[ "$(cat "${TD}/s/chr22.study_merges.tsv")" == $'STRATUM\tTRAIT\tstep\tmerged\tmerged_events\tmerged_period\tinto\tinto_events\tinto_period\toverlap_years\tgap_years\trule\tnew_group\tnew_events\tnew_period' ]] \
+        && [[ "$(cat "${TD}/s/chr22.study_merges.tsv")" == $'STRATUM\tTRAIT\tstep\tmerged\tmerged_events\tmerged_period\tinto\tinto_events\tinto_period\toverlap_years\toverlap_share\tgap_years\trule\tnew_group\tnew_events\tnew_period' ]] \
         && ok "--study_term strata: the null stratified on the study group ('## method'), '## study_term=' (and the sensitivity form) and '## study_groups=' with events, adapter_study_term PASS, accounting row, run counts; no merge: a header-only study_merges.tsv" \
         || bad "strata: rc=$rc $(tail -3 <<< "$out") | $H"
     o1="$(ad --cox_strata study_group --output_prefix cs/chr22)"; o2="$(ad --study_term covariate --study_sensitivity_p 0.05 --output_prefix c/chr22)"; o3="$(ad --factor_covariates study_group:@largest --output_prefix f/chr22)"
@@ -2207,13 +2211,13 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
         && ok "a merge needed (REDIAL: 2 events) without the periods table, or without a row for REDIAL: the task stops before any fit, naming what is missing; adapter_study_term FAIL, status refused_study_merge" || bad "merge refusals: $r1/$r2 $(grep -h 'QC FAIL\|Error' <<< "$o1$o2" | head -3)"
     out="$(ad --phenotype m4.phenotypes.tsv --study_term strata --study_periods periods.tsv --study_sensitivity_p 0.05 --output_prefix m3/chr22)"; rc=$?
     H="$(zcat "${TD}/m3/chr22.tractor_genesis.genomic_order.tsv.gz" 2>/dev/null | grep '^##')"
-    [[ $rc -eq 0 ]] && has "$out" "Study merge 1 (TOY / os): REDIAL (2 events, 2009 to 2014) into COG_AALL0232_0331 (30 events, 2003 to 2011): overlap 3 years -> COG_AALL0232_0331+REDIAL, 32 events, 2003 to 2014" \
-        && grep -qx '## study_groups=COG_P9900 (n=60, events=37); SJ_TXV (n=40, events=31); COG_AALL0232_0331+REDIAL (n=60, events=32); 1 merge at MIN_EVENTS_PER_STUDY=10 (enrolment periods from periods.tsv; each merge in study_merges.tsv)' <<< "$H" \
+    [[ $rc -eq 0 ]] && has "$out" "Study merge 1 (TOY / os): REDIAL (2 events, 2009 to 2014) into COG_AALL0232_0331 (30 events, 2003 to 2011): overlap 3 years, 0.25 of the combined span -> COG_AALL0232_0331+REDIAL, 32 events, 2003 to 2014" \
+        && grep -qx '## study_groups=COG_P9900 (n=60, events=37); SJ_TXV (n=40, events=31); COG_AALL0232_0331+REDIAL (n=60, events=32); 1 merge at MIN_EVENTS_PER_STUDY=10 (STUDY_MERGE_OVERLAP=share; enrolment periods from periods.tsv; each merge in study_merges.tsv)' <<< "$H" \
         && grep -q '^## method=.*baseline stratified on the study group (study_group, 3 groups)$' <<< "$H" \
-        && [[ "$(awk -F'\t' 'NR == 2 {print $1, $2, $4, $5, $7, $8, $10, $11, $14}' "${TD}/m3/chr22.study_merges.tsv")" == "TOY os REDIAL 2 COG_AALL0232_0331 30 3 NA 32" ]] \
+        && [[ "$(awk -F'\t' 'NR == 2 {print $1, $2, $4, $5, $7, $8, $10, $11, $12, $15}' "${TD}/m3/chr22.study_merges.tsv")" == "TOY os REDIAL 2 COG_AALL0232_0331 30 3 0.25 NA 32" ]] \
         && [[ "$(awk -F'\t' '$4 == "REDIAL" {print $9, $10, $11}' "${TD}/m3/chr22.study_groups.tsv")" == "COG_AALL0232_0331+REDIAL 60 32" ]] \
         && grep -q '^## study_groups=COG_P9900 (n=60, events=37); SJ_TXV' "${TD}/m3/chr22.study_term_sensitivity.tsv" \
-        && ok "with the periods: REDIAL (2 events, 2009-2014) merged into COG_AALL0232_0331 (2003-2011: 3 years of overlap; SJ_TXV ends 2007), logged (analysis, merged, into, overlap, events before and after) and in chr22.study_merges.tsv; the same 3 groups in both forms" \
+        && ok "with the periods: REDIAL (2 events, 2009-2014) merged into COG_AALL0232_0331 (2003-2011: 3 years of overlap, 0.25 of the combined span 2003-2014; SJ_TXV ends 2007), logged (analysis, merged, into, overlap, events before and after) and in chr22.study_merges.tsv; the same 3 groups in both forms" \
         || bad "merge: rc=$rc $(grep -i 'study merge\|error' <<< "$out" | head -3) | $(grep study_groups <<< "$H")"
     out="$(ad --study_term strata --sample_subset study_group=REDIAL --output_prefix one/chr22)"; rc=$?
     [[ $rc -eq 0 ]] && has "$out" "Study term: one study group among the analysed samples (REDIAL): the study term is a no-op here" \

@@ -542,7 +542,7 @@ if [[ ${#SURV_TRAITS_RUN[@]} -gt 0 ]]; then
         *)         SURVIVAL_STUDY_TERM="none: no study term" ;;
     esac
     _sp_desc="${STUDY_PERIODS}"; [[ -n "${_sp_desc}" ]] || _sp_desc="not set: an analysis that needs a merge stops, naming what is missing"
-    [[ "${COX_STUDY_TERM}" == none ]] || SURVIVAL_STUDY_TERM+="; in each analysis a study group with fewer than ${MIN_EVENTS_PER_STUDY} events is merged with a neighbouring study period (STUDY_PERIODS=${_sp_desc})"
+    [[ "${COX_STUDY_TERM}" == none ]] || SURVIVAL_STUDY_TERM+="; in each analysis a study group with fewer than ${MIN_EVENTS_PER_STUDY} events is merged with the study period closest to its own (STUDY_MERGE_OVERLAP=${STUDY_MERGE_OVERLAP:-$(rr_default STUDY_MERGE_OVERLAP)}; STUDY_PERIODS=${_sp_desc})"
     RR_EXTRA_PARAMS+="$(printf '\nSURVIVAL_STUDY_TERM\t%s\tderived' "${SURVIVAL_STUDY_TERM}")"
 fi
 

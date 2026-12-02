@@ -445,9 +445,13 @@ check("overlap: A (3 events, 2000-2004) goes into B, which it overlaps by 2 year
 mg <- merge_study_groups(c(A = 3L, B = 20L, C = 25L), NULL, PER(c("A", "2000", "2002"), c("B", "2005", "2008"), c("C", "2010", "2015")), 10)
 check("no overlap: A (2000-2002) goes to the nearest period in time, B (gap 2 years; C is 7 away); the log has the gap, no overlap",
       mg$log$into == "B" && mg$log$gap_years == 2 && is.na(mg$log$overlap_years) && grepl("no overlap: the nearest in time \\(gap 2 years\\)", mg$log$rule))
-mg <- merge_study_groups(c(A = 4L, B = 4L, C = 30L), NULL, PER(c("A", "2000", "2005"), c("B", "2001", "2002"), c("C", "2000", "2010")), 10)
-check("a tie on the fewest events (A and B, 4 each): the shorter period (B, 2 years) goes first, into A (the closer midpoint of A and C, both overlapping it by 2 years)",
+mg <- merge_study_groups(c(A = 4L, B = 4L, C = 30L), NULL, PER(c("A", "2000", "2005"), c("B", "2001", "2002"), c("C", "2000", "2010")), 10, "years")
+check("years: a tie on the fewest events (A and B, 4 each): the shorter period (B, 2 years) goes first, into A (the closer midpoint of A and C, both overlapping it by 2 years)",
       mg$log$merged[1] == "B" && mg$log$into[1] == "A" && grepl("tied with A: then the shorter period", mg$log$rule[1]) && grepl("tied with C: then the closer midpoint", mg$log$rule[1]))
+mg <- merge_study_groups(c(A = 4L, B = 4L, C = 30L), NULL, PER(c("A", "2000", "2005"), c("B", "2001", "2002"), c("C", "2000", "2010")), 10)
+check("share (the default): the same 2 years of overlap are a third of A's span with B (2000-2005) and 2/11 of C's (2000-2010): into A outright, no tie",
+      mg$log$into[1] == "A" && mg$log$overlap_share[1] == 0.333 && mg$log$overlap_years[1] == 2 && !grepl("tied with C", mg$log$rule[1]) &&
+      grepl("overlaps it the most as a share of their combined span \\(0.33\\)", mg$log$rule[1]) && identical(mg$overlap, "share"))
 mg <- merge_study_groups(c(A = 4L, B = 30L, C = 20L), NULL, PER(c("A", "2005", "2005"), c("B", "2003", "2005"), c("C", "2005", "2007")), 10)
 mg2 <- merge_study_groups(c(A = 4L, C = 20L, B = 20L), NULL, PER(c("A", "2005", "2005"), c("B", "2003", "2005"), c("C", "2005", "2007")), 10)
 check("the same overlap and midpoint distance: the group with fewer events (C, 20 against 30); the same events too: the name (B)",
@@ -458,7 +462,7 @@ check("a chain: A (1 event) into B; A+B (6 events) is still below 10 and goes on
       nrow(mg$log) == 2 && mg$log$merged[2] == "A+B" && mg$log$merged_events[2] == 6 && mg$log$into[2] == "C" && mg$log$overlap_years[2] == 1 &&
       mg$log$new_group[2] == "A+B+C" && mg$log$new_events[2] == 36 && identical(unname(mg$map), c("A+B+C", "A+B+C", "A+B+C", "D")))
 mg <- merge_study_groups(c(A = 0L, B = 15L, C = 12L), NULL, PER(c("A", "2005", "2006"), c("B", "2000", "2005"), c("C", "2006", "2010")), 10)
-check("a study group with 0 events goes first (into C: the same 1-year overlap as B, the closer midpoint)",
+check("a study group with 0 events goes first (into C: the same 1-year overlap as B, a larger share of the combined span, 1/6 against 1/7)",
       mg$log$merged == "A" && mg$log$merged_events == 0 && mg$log$into == "C" && nrow(mg$groups) == 2)
 mg <- merge_study_groups(c(A = 2L, B = 3L, C = 1L), NULL, PER(c("A", "2000", "2004"), c("B", "2003", "2010"), c("C", "2008", "2012")), 10)
 check("fewer events than the minimum in all: merged until one group is left (A+B+C, 6 events), and the merging stops there",
@@ -467,6 +471,21 @@ mg <- merge_study_groups(c(A = 12L, B = 20L), NULL, NULL, 10)
 mg1 <- merge_study_groups(c(REDIAL = 3L), NULL, NULL, 10)
 check("no group below the minimum, or one group only (below it): no merge, no enrolment period needed, an empty log",
       !mg$needed && nrow(mg$log) == 0 && identical(unname(mg$map), c("A", "B")) && !mg1$needed && nrow(mg1$log) == 0 && mg1$groups$group == "REDIAL")
+# this study's periods (config/study_periods.tsv, 2 Dec 2026): REDIAL's 2000-2024 covers every trial's whole enrolment
+SP <- read_study_periods(file.path(here, "..", "config", "study_periods.tsv"))
+ev_txv <- c(COG_P9900 = 40L, COG_AALL0232_0331 = 60L, SJ_TXV = 4L, REDIAL = 30L)
+m_sh <- merge_study_groups(ev_txv, NULL, SP, 10); m_yr <- merge_study_groups(ev_txv, NULL, SP, 10, "years")
+check("this study's periods: SJ_TXV with 4 events joins COG_P9900 by share (4.92 of 7.67 years = 0.641), REDIAL by years (7.42 years, a share of 0.297)",
+      m_sh$log$into == "COG_P9900" && m_sh$log$overlap_share == 0.641 && m_sh$log$overlap_years == 4.92 &&
+      m_yr$log$into == "REDIAL" && m_yr$log$overlap_years == 7.42 && m_yr$log$overlap_share == 0.297)
+m_afr <- merge_study_groups(c(COG_P9900 = 7L, COG_AALL0232_0331 = 30L, SJ_TXV = 5L, REDIAL = 40L), NULL, SP, 10)
+m_afr_yr <- merge_study_groups(c(COG_P9900 = 7L, COG_AALL0232_0331 = 30L, SJ_TXV = 5L, REDIAL = 40L), NULL, SP, 10, "years")
+check("... SJ_TXV (5) and COG_P9900 (7) both short: by share one merge, the two early-2000s trials together (12 events); by years both go into REDIAL",
+      nrow(m_afr$log) == 1 && m_afr$log$new_group == "COG_P9900+SJ_TXV" && m_afr$log$new_events == 12 &&
+      identical(m_afr_yr$log$into, c("REDIAL", "REDIAL+SJ_TXV")))
+check("an overlap measure other than share or years is refused",
+      grepl("overlap must be share or years", err(merge_study_groups(ev_txv, NULL, SP, 10, "jaccard"))) &&
+      grepl("overlap must be share or years", err(study_groups_for(rep(c("A", "B"), 10), rep(0, 20), 10, NULL, "both"))))
 check("the rule is deterministic: the same groups in another order give the same merges",
       identical(merge_study_groups(c(C = 30L, A = 3L, B = 20L), NULL, PER(c("B", "2003", "2010"), c("C", "2008", "2012"), c("A", "2000", "2004")), 10)$log$new_group, "A+B"))
 # one analysis: events per study group among its samples; the periods read only when a merge is needed; refusals

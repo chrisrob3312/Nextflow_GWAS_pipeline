@@ -158,15 +158,21 @@ COX_STUDY_TERM = strata
 # MIN_EVENTS_PER_STUDY: in each analysis (ancestry stratum x trait, on the samples it analyses: after the unrelated
 #   set, the subsets and the landmark), a study group with fewer events than this is merged with a neighbouring
 #   study period, repeatedly, until every group has at least this many: the group with the fewest events first
-#   (tie: the shorter enrolment period), into the group whose enrolment period overlaps it the most (none: the
-#   nearest in time; remaining ties: the closer period midpoint, then fewer events). The same groups serve the
-#   main and the sensitivity model; every merge is logged and written to results/gwas/<trait>/study_merges.tsv.  [whole number >= 1]
+#   (tie: the shorter enrolment period), into the group whose enrolment period overlaps it the most
+#   (STUDY_MERGE_OVERLAP; none: the nearest in time; remaining ties: the closer period midpoint, then fewer events).
+#   The same groups serve the main and the sensitivity model; every merge is logged and written to
+#   results/gwas/<trait>/study_merges.tsv.  [whole number >= 1]
 MIN_EVENTS_PER_STUDY = 10
+# STUDY_MERGE_OVERLAP: how "overlaps it the most" is measured (decided 2 Dec 2026). share = the overlap as a share of
+#   the two periods' combined span (first start to last end): the closest era. years = the overlap in years, which
+#   here sends every small trial into REDIAL, whose 2000-2024 span covers each trial's whole enrolment (SJ_TXV with
+#   few events: into REDIAL by years, 7.4 of 25 years; into COG_P9900 by share, 4.9 of 7.7 years = 0.64).  [share | years]
+STUDY_MERGE_OVERLAP = share
 # STUDY_PERIODS: the enrolment periods, a tab-separated table study_group / enrol_start / enrol_end (years or ISO
 #   dates), from the repo root; start from config/study_periods.template.tsv. Read only when a merge is needed.
 #   Not set (or no row for a study group) and a merge needed: that analysis stops, naming what is missing; the
 #   groups are never merged by another rule.  [a path, or empty]
-STUDY_PERIODS =
+STUDY_PERIODS = config/study_periods.tsv
 
 ## Subset arms (overall, MRD-positive, MRD-negative) ----------------------------
 # The whole-cohort run (no ARM) adjusts EFS and OS for mrd_level. Each MRD arm runs EFS and OS

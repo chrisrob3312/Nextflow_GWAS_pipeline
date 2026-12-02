@@ -230,6 +230,7 @@ if [[ "${MODEL}" == "survival" ]]; then
     if [[ "${COX_STUDY_TERM}" != none ]]; then
         STUDY_COL="${STUDY_GROUP_COL:-$(rr_default STUDY_GROUP_COL)}"
         CMD+=(--study_term "${COX_STUDY_TERM}" --study_col "${STUDY_COL}" --min_events_per_study "${MIN_EVENTS_PER_STUDY:-$(rr_default MIN_EVENTS_PER_STUDY)}"
+              --study_merge_overlap "${STUDY_MERGE_OVERLAP:-$(rr_default STUDY_MERGE_OVERLAP)}"
               --study_sensitivity_p "${LEAD_SNP_P:-$(rr_default LEAD_SNP_P)}")
         STUDY_PERIODS="${STUDY_PERIODS-$(rr_default STUDY_PERIODS)}"
         [[ -z "${STUDY_PERIODS}" || "${STUDY_PERIODS}" == /* ]] || STUDY_PERIODS="${SCRIPT_DIR}/${STUDY_PERIODS}"   # relative: from the repo root

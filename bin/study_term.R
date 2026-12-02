@@ -18,10 +18,17 @@
 # study group with fewer events is merged with a neighbouring study period, repeatedly, until every group has
 # at least that many events (or one group is left):
 #   1. the group with the fewest events goes first; tie: the shorter enrolment period; then the name (byte order)
-#   2. it is merged into the group whose enrolment period overlaps its own the most (years of overlap); if it
-#      overlaps none, into the nearest in time (the smallest gap between the periods)
+#   2. it is merged into the group whose enrolment period overlaps its own the most, measured by
+#      STUDY_MERGE_OVERLAP: share (the default, 2 Dec 2026) = the overlap as a share of the two periods' combined
+#      span (first start to last end); years = the overlap in years. If it overlaps none, into the nearest in
+#      time (the smallest gap between the periods), either way
 #   3. remaining ties: the closer period midpoint, then the group with fewer events, then the name
 #   4. the merged group's period is the span of both; its events and samples are the sums
+# Why a share by default: a long-running cohort overlaps a shorter study for the shorter study's whole period, so
+# in years of overlap it takes every small study, whatever its era. With this study's periods
+# (config/study_periods.tsv), SJ_TXV (2000-06 to 2007-10) overlaps REDIAL (2000 to 2024) by 7.4 years and
+# COG_P9900 (2000-03 to 2005-04) by 4.9, so in years it would join REDIAL; as a share of the combined span
+# COG_P9900 is the closest (0.64; REDIAL 0.30), the trial of the same era.
 # The periods come from STUDY_PERIODS (tab-separated: study_group, enrol_start, enrol_end; a year, a year and
 # month or an ISO date; both ends included, so 2000-2004 is five years; config/study_periods.template.tsv).
 # They are read only when a merge is needed. A merge without the table, or without a row for a study group of
@@ -32,9 +39,9 @@
 #   parse_period(x, end)              "2004" / "2004-06" / "2004-06-30" -> decimal years: the start of the first
 #                                     day it covers, or (end = TRUE) the end of the last one
 #   read_study_periods(path)          the STUDY_PERIODS table -> data.frame(study_group, start, end, start_txt, end_txt, line)
-#   merge_study_groups(events, n, periods, min_events)   the rule above -> list(map, groups, log, needed)
-#   study_groups_for(study, event, min_events, periods_path)   one analysis: events per study group among its
-#                                     samples, the periods read when a merge is needed, the merge; + level (per sample)
+#   merge_study_groups(events, n, periods, min_events, overlap)   the rule above -> list(map, groups, log, needed)
+#   study_groups_for(study, event, min_events, periods_path, overlap)   one analysis: events per study group among
+#                                     its samples, the periods read when a merge is needed, the merge; + level (per sample)
 #   study_term_design(level, form, col, cox_strata)   one form's Cox strata and / or 0/1 indicator columns
 #   study_groups_line(st), study_term_line(...)       the '## study_groups=' / '## study_term=' values
 #   write_study_tables(prefix, st, stratum, trait, form)   <prefix>.study_groups.tsv and <prefix>.study_merges.tsv
@@ -42,6 +49,7 @@
 # ============================================================================
 
 STUDY_TERM_FORMS <- c("strata", "covariate")
+STUDY_MERGE_OVERLAPS <- c("share", "years")  # how step 2 measures the overlap (STUDY_MERGE_OVERLAP); the first is the default
 STUDY_FORM_SUFFIX <- c(strata = "_STUDY_STRATA", covariate = "_STUDY_COVARIATE")   # column suffixes of the side-by-side table
 .study_tol <- 1e-9                         # years: closer than this counts as a tie
 `%||%` <- function(a, b) if (is.null(a)) b else a
@@ -114,17 +122,20 @@ read_study_periods <- function(path) {
 .yrs <- function(x) if (is.na(x)) NA_real_ else round(x, 2)
 .yrs_txt <- function(x) { v <- .yrs(x); paste0(format(v), if (isTRUE(v == 1)) " year" else " years") }
 
-# merge_study_groups(events, n, periods, min_events): the merge rule (header above). events, n: per study group
-# present in the analysis (named; n may be NULL); periods: read_study_periods()'s table, needed only when a merge
-# is (it must then have a row for every study group). Value:
+# merge_study_groups(events, n, periods, min_events, overlap): the merge rule (header above). events, n: per study
+# group present in the analysis (named; n may be NULL); periods: read_study_periods()'s table, needed only when a
+# merge is (it must then have a row for every study group); overlap: share or years (STUDY_MERGE_OVERLAP). Value:
 #   map     study group -> its group's label (a merged group's label joins its members with '+', in order of
 #           enrolment start, then name)
 #   groups  data.frame(group, n, events, start, end, start_txt, end_txt), the final groups
 #   log     one row per merge: step, merged, merged_events, merged_period, into, into_events, into_period,
-#           overlap_years (NA when the two periods do not overlap), gap_years (NA when they do), rule (why that
-#           group went first and why into that one), new_group, new_events, new_period
-#   needed  whether any merge was needed
-merge_study_groups <- function(events, n = NULL, periods = NULL, min_events = 10) {
+#           overlap_years and overlap_share (the overlap in years and as a share of the two periods' combined
+#           span; NA when the two periods do not overlap), gap_years (NA when they do), rule (why that group went
+#           first and why into that one), new_group, new_events, new_period
+#   needed  whether any merge was needed; overlap: the measure used
+merge_study_groups <- function(events, n = NULL, periods = NULL, min_events = 10, overlap = STUDY_MERGE_OVERLAPS[1]) {
+    if (!is.character(overlap) || length(overlap) != 1 || !overlap %in% STUDY_MERGE_OVERLAPS)
+        stop("merge_study_groups: overlap must be ", paste(STUDY_MERGE_OVERLAPS, collapse = " or "), " (STUDY_MERGE_OVERLAP)", call. = FALSE)
     st <- names(events)
     if (is.null(st) || anyNA(st) || anyDuplicated(st)) stop("merge_study_groups: events must be named, one per study group", call. = FALSE)
     events <- setNames(as.integer(events), st)
@@ -162,9 +173,16 @@ merge_study_groups <- function(events, n = NULL, periods = NULL, min_events = 10
         a <- g[[i]]; j <- setdiff(seq_along(g), i)
         s <- vapply(g[j], function(x) x$start, 0); e <- vapply(g[j], function(x) x$end, 0)
         ov <- pmax(0, pmin(a$end, e) - pmax(a$start, s))
+        span <- pmax(a$end, e) - pmin(a$start, s)                 # first start to last end of the two periods
+        sh <- ifelse(span > 0, ov / span, 0)
         gap <- pmax(0, s - a$end, a$start - e)
-        # 2. the most overlap; none: the smallest gap
-        if (max(ov) > .study_tol) { cand <- j[ov >= max(ov) - .study_tol]; into_why <- sprintf("overlaps it the most (%s)", .yrs_txt(max(ov))) }
+        # 2. the most overlap (as a share of the combined span, or in years); none: the smallest gap
+        if (max(ov) > .study_tol) {
+            sc <- if (overlap == "share") sh else ov
+            cand <- j[sc >= max(sc) - .study_tol]
+            into_why <- if (overlap == "share") sprintf("overlaps it the most as a share of their combined span (%s)", format(round(max(sh), 2), nsmall = 2))
+                        else sprintf("overlaps it the most (%s)", .yrs_txt(max(ov)))
+        }
         else { cand <- j[gap <= min(gap) + .study_tol]; into_why <- sprintf("no overlap: the nearest in time (gap %s)", .yrs_txt(min(gap))) }
         # 3. ties: the closer midpoint, then fewer events, then the name; the rule names the tie-breaks that decided
         if (length(cand) > 1) {
@@ -192,6 +210,7 @@ merge_study_groups <- function(events, n = NULL, periods = NULL, min_events = 10
         log[[step]] <- data.frame(step = step, merged = lab(a), merged_events = a$events, merged_period = .period_txt(a$start_txt, a$end_txt),
                                   into = lab(b), into_events = b$events, into_period = .period_txt(b$start_txt, b$end_txt),
                                   overlap_years = if (ov[k] > .study_tol) .yrs(ov[k]) else NA_real_,
+                                  overlap_share = if (ov[k] > .study_tol) round(sh[k], 3) else NA_real_,
                                   gap_years = if (ov[k] > .study_tol) NA_real_ else .yrs(gap[k]),
                                   rule = paste0("merged first: ", first_why, "; into ", lab(b), ": ", into_why),
                                   new_group = lab(new), new_events = new$events, new_period = .period_txt(new$start_txt, new$end_txt),
@@ -207,18 +226,20 @@ merge_study_groups <- function(events, n = NULL, periods = NULL, min_events = 10
     groups <- groups[order(groups$start, groups$group, method = "radix"), , drop = FALSE]; rownames(groups) <- NULL
     log <- if (length(log)) do.call(rbind, log) else
         data.frame(step = integer(), merged = character(), merged_events = integer(), merged_period = character(), into = character(),
-                   into_events = integer(), into_period = character(), overlap_years = numeric(), gap_years = numeric(), rule = character(),
-                   new_group = character(), new_events = integer(), new_period = character(), stringsAsFactors = FALSE)
-    list(map = map, groups = groups, log = log, needed = needed, min_events = min_events)
+                   into_events = integer(), into_period = character(), overlap_years = numeric(), overlap_share = numeric(), gap_years = numeric(),
+                   rule = character(), new_group = character(), new_events = integer(), new_period = character(), stringsAsFactors = FALSE)
+    list(map = map, groups = groups, log = log, needed = needed, min_events = min_events, overlap = overlap)
 }
 
-# study_groups_for(study, event, min_events, periods_path): one analysis's study groups. study: the study column of
+# study_groups_for(study, event, min_events, periods_path, overlap): one analysis's study groups. study: the study column of
 # the analysed samples (no NA: the complete-case filter dropped those); event: their 0/1 event indicator. Counts
 # the samples and events per study group, reads the periods only when a merge is needed, and merges. Stops, with
 # the reason (no table, an unreadable table, a study group without a row), when a merge is needed and cannot be
 # made by the rule. Value: merge_study_groups()'s, plus level (each sample's group), study_n, study_events (per
 # study group as given), periods (the table read, or NULL) and periods_path.
-study_groups_for <- function(study, event, min_events = 10, periods_path = NULL) {
+study_groups_for <- function(study, event, min_events = 10, periods_path = NULL, overlap = STUDY_MERGE_OVERLAPS[1]) {
+    if (!is.character(overlap) || length(overlap) != 1 || !overlap %in% STUDY_MERGE_OVERLAPS)
+        stop("study_groups_for: overlap must be ", paste(STUDY_MERGE_OVERLAPS, collapse = " or "), " (STUDY_MERGE_OVERLAP)", call. = FALSE)
     study <- as.character(study)
     if (anyNA(study) || any(!nzchar(study))) stop("study_groups_for: a missing study group among the analysed samples (a bug: the complete-case filter drops them)", call. = FALSE)
     lev <- sort(unique(study), method = "radix")
@@ -240,7 +261,7 @@ study_groups_for <- function(study, event, min_events = 10, periods_path = NULL)
         if (length(miss)) stop(why, ", but ", periods_path, " (STUDY_PERIODS) has no row for ", paste(miss, collapse = ", "),
                                ": every study group of the analysis needs its enrolment period", tail_msg, call. = FALSE)
     }
-    m <- merge_study_groups(ev, nn, periods, min_events)
+    m <- merge_study_groups(ev, nn, periods, min_events, overlap)
     m$level <- unname(m$map[study])
     m$study_n <- nn; m$study_events <- ev; m$periods <- periods; m$periods_path <- if (needed) periods_path else NULL
     m
@@ -278,7 +299,8 @@ study_groups_line <- function(st, factor_ref = NULL) {
     nm <- nrow(st$log)
     paste0(paste0(g$group, " (n=", g$n, ", events=", g$events, ")", collapse = "; "),
            "; ", if (nm == 0) "no merge" else if (nm == 1) "1 merge" else paste(nm, "merges"), " at MIN_EVENTS_PER_STUDY=", st$min_events,
-           if (nm) paste0(" (enrolment periods from ", basename(st$periods_path %||% "?"), "; each merge in study_merges.tsv)") else "",
+           if (nm) paste0(" (STUDY_MERGE_OVERLAP=", st$overlap %||% "?", "; enrolment periods from ", basename(st$periods_path %||% "?"),
+                          "; each merge in study_merges.tsv)") else "",
            if (!is.null(factor_ref)) paste0("; the factor's reference: ", factor_ref, " (the largest group)") else "")
 }
 

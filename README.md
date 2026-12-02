@@ -220,8 +220,10 @@ pipeline"); the run record is described in [docs/WORKFLOW.md](docs/WORKFLOW.md),
    hazard. Study as a factor covariate (`covariate`, which assumes the gap between two studies is the same at every
    follow-up time) is fitted beside it for the lead SNPs, as the sensitivity analysis
    (`results/gwas/<trait>/study_term_sensitivity.tsv`). In each analysis a study group with fewer than
-   `MIN_EVENTS_PER_STUDY` (10) events is merged with the study period its enrolment overlaps most (else the nearest),
-   from the enrolment-period table `STUDY_PERIODS` you provide (template `config/study_periods.template.tsv`); without
+   `MIN_EVENTS_PER_STUDY` (10) events is merged with the study period closest to its own: the largest overlap as a share
+   of the two periods' combined span (`STUDY_MERGE_OVERLAP=share`; `years` for the overlap in years), else the nearest,
+   from the enrolment-period table `STUDY_PERIODS` (this study: `config/study_periods.tsv`; template
+   `config/study_periods.template.tsv`); without
    it a merge is refused, never made by another rule; every merge is in `results/gwas/<trait>/study_merges.tsv`. With one
    study (e.g. `SAMPLE_SUBSET=study_group=REDIAL`) the term is a no-op. Binary and quantitative traits are unchanged
    ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 3, "The study term").
