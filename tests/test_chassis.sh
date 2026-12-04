@@ -2363,6 +2363,21 @@ o3="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$QB" PHENO_IN="${W}/pheno_mf.tsv"
     && ! has "$o3" "WARNING" && has "$o3" "Sex check: 4 sample(s) to review" \
     && ok "SEX_CODES: a phenotype file coded M/F against the default 1/2: the dry run warns, a launch refuses before anything is queued (a review on the wrong coding lists the wrong people); SEX_CODES=male:M,female:F reads it" \
     || bad "sex codes: $r1/$r2/$r3 $(grep -hE 'SEX_|WARNING|REFUSED' <<< "$o1$o2$o3" | head -4)"
+# The coding the owner confirmed on 4 Dec 2026 (REDIAL: 1 = male, 2 = female, the default): a file coded so, with one stray
+# value or two (0, PLINK's "unknown", is not read as unknown unless SEX_CODES says so), is refused at launch, naming the
+# first value and its sample; NA and empty are unknown and pass (column 3 is sample_id, column 10 sex)
+awk -F'\t' -v OFS='\t' 'NR > 1 && $3 == "S003" {$10 = "0"} NR > 1 && $3 == "S006" {$10 = "3"} {print}' "${QB}/phenotypes/phenotypes.tsv" > "${W}/pheno_stray.tsv"
+awk -F'\t' -v OFS='\t' 'NR > 1 && $3 == "S003" {$10 = "NA"} NR > 1 && $3 == "S004" {$10 = ""} {print}' "${QB}/phenotypes/phenotypes.tsv" > "${W}/pheno_na.tsv"
+o1="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$QB" PHENO_IN="${W}/pheno_stray.tsv" "$L" --dry-run 2>&1)"; r1=$?
+rm -rf "${C:?}/results"; o2="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$QB" PHENO_IN="${W}/pheno_stray.tsv" "$L" 2>&1)"; r2=$?
+o3="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$QB" PHENO_IN="${W}/pheno_na.tsv" "$L" --dry-run 2>&1)"; r3=$?
+[[ $r1 -eq 0 && $r2 -eq 2 && $r3 -eq 0 ]] \
+    && has "$o1" "WARNING: SEX_COL=sex: 2 value(s) of ${W}/pheno_stray.tsv are not coded by SEX_CODES=male:1,female:2, e.g. '0' (sample S003): set SEX_CODES to the phenotype file's coding" \
+    && has "$o2" "REFUSED: SEX_COL=sex: 2 value(s) of ${W}/pheno_stray.tsv are not coded by SEX_CODES=male:1,female:2, e.g. '0' (sample S003)" && [[ ! -e "${C}/results/run_record" ]] \
+    && ! has "$o3" "SEX_COL=sex:" && ! has "$o3" "WARNING" \
+    && has "$o3" "Sex check: 4 sample(s) to review in results/qc/sex_review.tsv: 2 flagged by the harmonization sex check (PROBLEM), 3 whose genotype sex is not the phenotype file's sex (1 of them ambiguous), 1 both; qc/sex_check.tsv: 8 samples, OK 4, PROBLEM 2, NO_REPORTED_SEX 1, TOO_FEW_X_SNPS 1 (no genotype sex: not compared); sex compared for 5 (2 agree), unknown for 2" \
+    && ok "SEX_CODES default (this study's 1 = male, 2 = female, confirmed 4 Dec 2026): a 1/2 file with two stray values (0, 3) is refused at launch before anything is queued, naming the first value and its sample (the dry run warns); NA and empty are unknown and pass (not compared, counted)" \
+    || bad "sex codes, stray values: $r1/$r2/$r3 $(grep -hE 'SEX_|WARNING|REFUSED|Sex check' <<< "$o1$o2$o3" | head -4)"
 o1="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$QB" SEX_CODES=male:2,female:1 "$L" --dry-run 2>&1)"
 o2="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$QB" SEX_CODES=man:1,female:2 "$L" --dry-run 2>&1)"
 o3="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$QB" SEX_COL=gender "$L" --dry-run 2>&1)"

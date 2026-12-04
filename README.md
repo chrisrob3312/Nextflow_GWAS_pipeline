@@ -320,6 +320,14 @@ sample1	25.3	170.2	45	1	0.01	-0.02	0.005	0.001	-0.003
 sample2	28.1	165.8	38	2	-0.01	0.03	-0.002	0.004	0.001
 ```
 
+**Sex:** enter sex as 1 = male, 2 = female; any other value stops the launch, which names the value and its sample so
+it can be corrected. An empty cell or `NA` means unknown: the launch accepts it and does not compare that sample's sex
+with its genotypes, but a model with sex as a covariate (this study's) leaves the sample out as an incomplete case,
+counted. (This is the REDIAL phenotype file's coding, confirmed by the owner on 4 Dec 2026, and the built-in
+`SEX_CODES`; a file coded otherwise needs `SEX_CODES` in `config/gwas_settings.txt`. The launch checks this column
+while comparing it with the handoff bundle's sex check, `qc/sex_check.tsv`, so a bundle without that file is not
+checked; [docs/WORKFLOW.md](docs/WORKFLOW.md) section 10, "Step 0".)
+
 ### Pre-computed Ancestry Calls (Optional but Recommended)
 
 If you have pre-computed ancestry calls, provide a TSV file:

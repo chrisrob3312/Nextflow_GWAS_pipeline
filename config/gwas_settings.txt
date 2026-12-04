@@ -172,8 +172,10 @@ HET_OUTLIERS = exclude
 # SEX_COL = sex
 # SEX_CODES: how SEX_COL codes sex, male:<value>,female:<value>[,unknown:<value>] (several values: a/b); NA and empty
 #   are unknown. A value the codes do not name stops the launch: a review on the wrong coding would list the wrong
-#   people. TO CONFIRM for this study: the phenotype export's coding; the built-in default is PLINK's, 1 = male,
-#   2 = female (uncomment and change the line if the export codes it otherwise).  [column:value/value/...]
+#   people. This study, confirmed by the owner on 4 Dec 2026: the REDIAL phenotype file codes sex 1 = male,
+#   2 = female, which is the built-in default (PLINK's coding), so the line stays commented; any other value (0
+#   included) stops the launch with a message naming the value and its sample. The check runs with the sex review,
+#   so only on a bundle that carries qc/sex_check.tsv (docs/WORKFLOW.md section 10, "Step 0").  [column:value/value/...]
 # SEX_CODES = male:1,female:2
 # EXCLUDE_SAMPLES: the samples the owner leaves out of every analysis once she has looked at the review: a file of sample
 #   IDs, one per line, each with its reason after it (tab or space); '#' lines are comments; a relative path is read

@@ -131,7 +131,7 @@ RR_SWITCHES=(
     "QC_GATE_OVERRIDE||assertion ids a QC gate lets through although failed or missing (bin/qc_gate.sh); each use is recorded in qc/qc_assertions.tsv|names0"
     "EXCLUDE_SAMPLES||the owner's sample exclusions (2 Dec 2026): a file of sample IDs, one per line, each with its reason after it (bin/make_exclusion_list.sh writes it from step 0's results/qc/sex_review.tsv; a relative path is from the repo root); every listed sample leaves the GWAS, step 1a's unrelated sets, GxG and PRS validation (the MR-MEGA inputs, made from the GWAS, check they were made with it), counted; the launch refuses an ID that is not in the cohort and keeps a copy with each reason in the run record (excluded_samples.tsv); a launch whose list is not the settings file's needs a RUN_LABEL; empty = nobody|any"
     "SEX_COL|sex|the phenotype column with each sample's sex, which step 0 compares with the bundle's genotype sex (qc/sex_check.tsv, the harmonization sex check) in results/qc/sex_review.tsv|names"
-    "SEX_CODES|male:1,female:2|how SEX_COL codes sex: male:<value>,female:<value>[,unknown:<value>], several values as a/b; NA and empty are unknown; step 0 refuses a value the codes do not name (the default is PLINK's 1 = male, 2 = female)|levels"
+    "SEX_CODES|male:1,female:2|how SEX_COL codes sex: male:<value>,female:<value>[,unknown:<value>], several values as a/b; NA and empty are unknown; step 0 refuses a value the codes do not name (the default is PLINK's 1 = male, 2 = female, this study's coding, confirmed 4 Dec 2026)|levels"
     "N_PCS|10|PC-AiR PCs written by the comparator (STRUCTURE_SOURCE=compute)|int1"
     "N_PCS_PCRELATE|5|PCs used inside PC-Relate|int1"
     "KIN_THRESH|0.0442|kinship threshold for the PC-AiR unrelated set|num"
