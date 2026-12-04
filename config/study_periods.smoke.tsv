@@ -1,0 +1,7 @@
+# SMOKE TEST TABLE -- FAKE ENROLMENT PERIODS FOR THE TOY DATA ONLY. Never use it for a real run.
+# The toy data (tests/toy/make_toy_tractor.R) have two study groups, REDIAL and COG. Smoke runs on them set
+# STUDY_PERIODS=config/study_periods.smoke.tsv on the command line; the real run keeps the settings file's
+# STUDY_PERIODS = config/study_periods.tsv (the real periods, with their sources).
+study_group	enrol_start	enrol_end	note
+COG	2000	2010	fake: the toy data's COG group
+REDIAL	2005	2025	fake: the toy data's REDIAL group

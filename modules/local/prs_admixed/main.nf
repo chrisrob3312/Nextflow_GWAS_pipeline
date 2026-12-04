@@ -96,11 +96,16 @@ process PRS_LA_PARTIAL {
     def tractor_prefix = "tractor/" + dos[0].name.replaceAll(/\.(ancdose|dosage)\..*$/, '')
     // Prefer PRS-CSx shrunk per-ancestry posterior weights; fall back to Tractor-GENESIS betas
     def weights_arg = prscsx_weights ? "prscsx" : "${tractor_sumstats}"
+    // Numbered Tractor files: the declared ancestry order (RFMix coding order) as an explicit map
     """
+    printf 'anc_index\\tlabel\\n' > ancestry_index_map.tsv
+    i=0; for a in ${anc_list.join(' ')}; do printf '%s\\t%s\\n' "\$i" "\$a" >> ancestry_index_map.tsv; i=\$((i + 1)); done
+
     calculate_prs_admixed.R \\
         --method la_partial \\
         --weights ${weights_arg} \\
         --tractor_prefix ${tractor_prefix} \\
+        --ancestry_index_map ancestry_index_map.tsv \\
         --ancestries ${anc_list.join(',')} \\
         --phenotype ${phenotype} \\
         --trait ${meta.trait} \\
@@ -129,6 +134,7 @@ process PRS_VALIDATE_STRATIFIED {
     input:
     tuple val(meta), path(score_files, stageAs: 'scores/*'), path(phenotype)
     val ancestry_col
+    path relatedness, stageAs: 'relatedness/*'   // survival traits: the POOLED decision table, kept list, kinship; or []
 
     output:
     tuple val(meta), path("${prefix}.validation.tsv"), emit: validation
@@ -141,6 +147,15 @@ process PRS_VALIDATE_STRATIFIED {
     prefix = task.ext.prefix ?: "${meta.trait}"
     def model = meta.survival ? 'survival' : (meta.binary ? 'binary' : 'quantitative')
     def surv = meta.survival ? "--time_col ${meta.time_col} --event_col ${meta.event_col}" : ''
+    // The survival GWAS's children (RL-3, RL-4): the POOLED analysis's decision from UNRELATED_SET (relatedness/)
+    def rel = relatedness instanceof List ? relatedness : (relatedness ? [relatedness] : [])
+    def rel_counts = rel.find { it.name.endsWith('.counts.tsv') }
+    def surv_rel = params.survival_relatedness ?: 'auto'
+    def bin_rel = params.binary_relatedness ?: 'auto'
+    def rel_arg = meta.binary ? (bin_rel == 'grm' ? '--binary_relatedness grm' :
+        (rel_counts ? "--binary_relatedness ${bin_rel} --relatedness_decision relatedness/${rel_counts.name} --relatedness_analysis POOLED" : '')) :
+        !meta.survival ? '' : (surv_rel in ['frailty', 'spagrm'] ? "--survival_relatedness ${surv_rel}" :
+        (rel_counts ? "--survival_relatedness ${surv_rel} --relatedness_decision relatedness/${rel_counts.name} --relatedness_analysis POOLED" : ''))
     """
     # the script looks for *.sscore in the working directory
     for f in scores/*.sscore scores/*.scores.tsv; do [ -e "\$f" ] && ln -sf "\$f" ./; done
@@ -151,6 +166,7 @@ process PRS_VALIDATE_STRATIFIED {
         --trait ${meta.trait} \\
         --trait_type ${model} \\
         ${surv} \\
+        ${rel_arg} \\
         --ancestry_col ${ancestry_col} \\
         --validate --stratify_validation \\
         --output_prefix ${prefix} \\

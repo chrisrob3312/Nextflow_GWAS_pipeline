@@ -3,11 +3,15 @@
 # Loci come from a GWAS_FILTER "significant" file when given, else from the sumstats
 # themselves. Optional gene track from a GTF/GFF (gene features) or a BED (chr start end name).
 # Tractor-GENESIS: --per-ancestry adds one row per ancestry-specific P_<anc>.
+# The P column is chosen as in the Manhattan / QQ plots (sumstats_utils.R: --p-col; P_JOINT first; P_TOTAL,
+# and P_JOINT refused, on a pooled file whose '## P_JOINT=' line says Fisher's combination); the loci file
+# is read with the same column.
 
 suppressPackageStartupMessages({ library(data.table); library(argparse) })
 
 .this_dir <- tryCatch(dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1]))), error = function(e) ".")
-.helper <- Sys.which("sumstats_utils.R"); if (!nzchar(.helper)) .helper <- file.path(.this_dir, "sumstats_utils.R")
+.helper <- file.path(.this_dir, "sumstats_utils.R"); if (!file.exists(.helper)) .helper <- Sys.which("sumstats_utils.R")
+if (!nzchar(.helper) || !file.exists(.helper)) stop("sumstats_utils.R not found next to this script or on PATH")
 source(.helper)
 
 parser <- ArgumentParser(description = "Regional association plots")
@@ -21,17 +25,23 @@ parser$add_argument("--p-threshold", type = "double", default = 5e-8)
 parser$add_argument("--suggestive", type = "double", default = 1e-5)
 parser$add_argument("--max-loci", type = "integer", default = 20)
 parser$add_argument("--per-ancestry", action = "store_true", default = FALSE)
+parser$add_argument("--p-col", "--p-column", dest = "p_col", default = NULL,
+                    help = "P column to plot (as create_manhattan_plot.R: exact name, else ignoring case; that column only) [default: P_JOINT, ...; P_TOTAL on a Fisher-headed pooled file]")
 args <- parser$parse_args()
 dir.create(args$output_dir, showWarnings = FALSE, recursive = TRUE)
 
-ss <- read_sumstats_std(args$sumstats)
-fmt <- attr(ss, "source_format")
+ss <- read_sumstats_std(args$sumstats, p_col = args$p_col)
+fmt <- attr(ss, "source_format"); p_col <- attr(ss, "p_col")
 cat("Detected format:", fmt, "|", nrow(ss), "variants\n")
+cat("P column: ", p_col, if (isTRUE(attr(ss, "fisher_p_joint"))) " (P_JOINT in this file is Fisher's combination, descriptive: not used)",
+    if (isTRUE(attr(ss, "p_joint_not_tested"))) " (P_JOINT in this file was not tested: SURVIVAL_RELATEDNESS=spagrm)", "\n", sep = "")
 
 # ---- loci ------------------------------------------------------------------
 loci <- NULL
 if (!is.null(args$loci) && file.exists(args$loci) && file.size(args$loci) > 0) {
-    sig <- tryCatch(read_sumstats_std(args$loci), error = function(e) NULL)
+    # the GWAS_FILTER file has the sumstats' columns but not its "##" lines: read it with the same P column
+    sig <- tryCatch(read_sumstats_std(args$loci, p_col = p_col), error = function(e) {
+        cat("Loci file", args$loci, "not used (", conditionMessage(e), "): loci derived from the sumstats\n"); NULL })
     if (!is.null(sig) && nrow(sig) > 0) loci <- loci_from_sumstats(sig, args$p_threshold, args$window_kb, args$suggestive, args$max_loci)
 }
 if (is.null(loci) || nrow(loci) == 0) loci <- loci_from_sumstats(ss, args$p_threshold, args$window_kb, args$suggestive, args$max_loci)
@@ -57,7 +67,9 @@ if (!is.null(args$genes) && file.exists(args$genes)) {
 
 # ---- plotting --------------------------------------------------------------
 pcols <- "P"
-if (args$per_ancestry && fmt %in% c("tractor_genesis", "pooled_ivw")) {
+if (args$per_ancestry && !is.null(args$p_col)) {
+    cat("--per-ancestry: not with --p-col; plotting", p_col, "only\n")
+} else if (args$per_ancestry && fmt %in% c("tractor_genesis", "pooled_ivw")) {
     pcols <- c("P", intersect(paste0("P_", ancestries_in_sumstats(ss)), names(ss)))
 }
 
@@ -95,11 +107,11 @@ for (i in seq_len(nrow(loci))) {
     for (pcol in pcols) {
         tag <- if (pcol == "P") "" else paste0(".", sub("^P_", "", pcol))
         base <- file.path(args$output_dir, sprintf("%s.chr%s_%d%s", args$ancestry, reg$CHR, reg$POS, tag))
-        suffix <- if (pcol == "P") "" else sprintf("  [%s background]", sub("^P_", "", pcol))
+        suffix <- if (pcol == "P") sprintf("  [%s]", p_col) else sprintf("  [%s background]", sub("^P_", "", pcol))
         png(paste0(base, ".regional.png"), width = 1100, height = 750, res = 110); ok <- plot_locus(reg, pcol, suffix); dev.off()
         pdf(paste0(base, ".regional.pdf"), width = 10, height = 7); plot_locus(reg, pcol, suffix); dev.off()
         if (isTRUE(ok)) n_written <- n_written + 1
     }
 }
-fwrite(loci, file.path(args$output_dir, paste0(args$ancestry, ".loci.tsv")), sep = "\t")
+fwrite(loci[, P_COL := p_col], file.path(args$output_dir, paste0(args$ancestry, ".loci.tsv")), sep = "\t")   # P is from P_COL
 cat("Regional plots written:", n_written, "\n")

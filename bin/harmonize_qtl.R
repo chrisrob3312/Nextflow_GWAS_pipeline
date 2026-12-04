@@ -30,6 +30,9 @@ suppressPackageStartupMessages({
     library(data.table)
     library(optparse)
 })
+# %||% is in base R only from 4.4 (30 Nov 2026: this script used it without defining it, so it stopped
+# with "could not find function" on R 4.3)
+if (!exists("%||%", mode = "function")) `%||%` <- function(a, b) if (is.null(a)) b else a
 
 # Check for liftover capability
 has_rtracklayer <- requireNamespace("rtracklayer", quietly = TRUE)

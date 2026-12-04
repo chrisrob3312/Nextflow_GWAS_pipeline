@@ -44,7 +44,8 @@ option_list <- list(
     make_option("--p_threshold", type = "numeric", default = 1e-5,
                 help = "P-value threshold for selecting hits [default: 1e-5 (suggestive)]"),
     make_option("--p_col", type = "character", default = NULL,
-                help = "P-value column (auto: P_JOINT, P, PVAL, LOG10P)"),
+                help = paste("P-value column (auto: P_JOINT, P, PVAL, LOG10P; on a file whose '## P_JOINT=' line says Fisher's",
+                             "combination, the pooled file: P_TOTAL, and P_JOINT is refused)")),
     make_option("--max_hits", type = "integer", default = 200,
                 help = "Maximum number of hit SNPs to carry into pairwise testing [default: 200]"),
     make_option("--known_loci", type = "character", default = NULL,
@@ -83,18 +84,46 @@ option_list <- list(
                 help = "binary, quantitative, survival [default: binary]"),
     make_option("--time_col", type = "character", default = "time"),
     make_option("--event_col", type = "character", default = "event"),
+    make_option("--time_origin", type = "character", default = "diagnosis",
+                help = "Survival time origin: diagnosis (the times as shipped) or eoi (time - --eoi_col; a sample with its event or censoring at or before it, or without it, is left out and counted), as in the GWAS"),
+    make_option("--eoi_col", type = "character", default = "eoi_day",
+                help = "The landmark column for --time_origin eoi [default: eoi_day]"),
+    make_option("--sample_subset", type = "character", default = NULL,
+                help = "column=value[,value...]: analyse only these samples, as the GWAS did (SAMPLE_SUBSET)"),
     make_option("--covariates", type = "character", default = NULL,
-                help = "Comma-separated covariates (age,sex,PC1..PC5)"),
+                help = "Comma-separated covariates (e.g. sex,age_at_diagnosis,wbc_dx_log10,cyto_risk,PC1..PC5)"),
+    make_option("--factor_covariates", type = "character", default = NULL,
+                help = "column:reference[,...]: categorical covariates, as 0/1 indicators for the other levels (FACTOR_COVARIATES)"),
     make_option("--unrelated_ids", type = "character", default = NULL,
-                help = "Optional file of unrelated sample IDs (GLM/Cox assume independence)"),
+                help = "Optional file of unrelated sample IDs (GLM/Cox assume independence); for a survival trait use --relatedness_decision"),
+    # The survival GWAS's children (RL-3, decided 1 Dec 2026): the primary survival model's samples
+    make_option("--survival_relatedness", type = "character", default = NULL,
+                help = paste("Survival traits: the GWAS's SURVIVAL_RELATEDNESS. auto / unrelated: --relatedness_decision names this",
+                             "analysis's primary model (step 1a): unrelated = its unrelated set only; frailty = everyone (GxG has no kinship",
+                             "model: Cox without the kinship matrix, said so). frailty, spagrm: everyone, said so")),
+    make_option("--binary_relatedness", type = "character", default = NULL,
+                help = paste("Binary traits (2 Dec 2026): the GWAS's BINARY_RELATEDNESS. auto / unrelated: --relatedness_decision's binary",
+                             "decision of this analysis: unrelated = its unrelated set only; grm = everyone (GxG's logistic fits have no",
+                             "kinship model, said so). grm: everyone, said so")),
+    make_option("--relatedness_decision", type = "character", default = NULL,
+                help = "Step 1a's decision table (<results>/relatedness/unrelated.counts.tsv), with --survival_relatedness auto / unrelated"),
+    make_option("--relatedness_analysis", type = "character", default = NULL,
+                help = "The analysis's row in --relatedness_decision [default: --stratum, else POOLED]"),
+    # Heterozygosity outliers (QC-3, decided 1 Dec 2026), as the GWAS
+    make_option("--het_flags", type = "character", default = NULL, help = "The bundle's qc/heterozygosity_flags.tsv"),
+    make_option("--het_exclude", type = "character", default = "none",
+                help = "outliers: the |z| > 4 outliers are left out (HET_OUTLIERS=exclude); none: everyone [default: none]"),
+    # The owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026), as the GWAS
+    make_option("--sample_exclusions", type = "character", default = NULL,
+                help = "A list of samples to leave out, one ID per line, a reason after it (EXCLUDE_SAMPLES): every listed sample is left out, counted"),
 
     # Ancestry stratification
     make_option("--ancestry_col", type = "character", default = "GRAF_ANC",
                 help = "Ancestry column in phenotype file [default: GRAF_ANC]"),
     make_option("--stratum", type = "character", default = NULL,
                 help = "Run only this stratum (POOLED, EUR, AAC, LAT1, LAT2, EAS, SAS, OTHER)"),
-    make_option("--min_stratum_n", type = "integer", default = 30,
-                help = "Minimum N per stratum; smaller groups pool to OTHER [default: 30]"),
+    make_option("--min_stratum_n", type = "integer", default = 50,
+                help = "Minimum N per stratum; smaller groups pool to OTHER [default: 50]"),
     make_option("--ancestry_config", type = "character", default = NULL,
                 help = "Path to ancestry_config.R (cohort stratum rules)"),
 
@@ -140,6 +169,7 @@ GRAF_ANC_CODES <- c("107" = "AAC", "100" = "AFR", "300" = "EUR", "500" = "EAS",
 if (!is.null(opt$ancestry_config) && file.exists(opt$ancestry_config)) {
     source(opt$ancestry_config)
 }
+MIN_STRATUM_N <- opt$min_stratum_n   # again: ancestry_config.R sets its own MIN_STRATUM_N, the option wins
 
 cat("\n")
 cat("╔══════════════════════════════════════════════════════════════════╗\n")
@@ -223,7 +253,19 @@ select_hits <- function() {
             id_col  <- find_col(ss, c("ID", "SNP", "variant_id", "rsid", "MarkerName"))
             chr_col <- find_col(ss, c("CHR", "CHROM", "chr", "chromosome"))
             pos_col <- find_col(ss, c("POS", "GENPOS", "BP", "pos", "position"))
-            p_col   <- opt$p_col %||% find_col(ss, c("P_JOINT", "P", "PVAL", "pvalue", "p.value", "P_META"))
+            # The pooled file's P_JOINT is Fisher's combination of the strata's (descriptive; its "## P_JOINT="
+            # line): hits are taken on P_TOTAL there, and an explicit --p_col P_JOINT is refused (30 Nov 2026)
+            # A stratum's table of SURVIVAL_RELATEDNESS=spagrm (2 Dec 2026): its "## P_JOINT=not tested" line (the Tractor
+            # terms are NA): hits are taken on P_TOTAL, as on the pooled file
+            hdr <- local({ con <- gzfile(f, "r"); on.exit(close(con)); h <- readLines(con, n = 100); h[cumprod(startsWith(h, "##")) == 1] })
+            fisher <- any(grepl("^## *P_JOINT=Fisher", hdr)); untested <- any(grepl("^## *P_JOINT=not tested", hdr))
+            if (fisher && identical(toupper(opt$p_col %||% ""), "P_JOINT"))
+                stop("--p_col P_JOINT: in ", f, " P_JOINT is Fisher's combination of the strata's P_JOINT (descriptive), not a test; use P_TOTAL")
+            if (untested && identical(toupper(opt$p_col %||% ""), "P_JOINT"))
+                stop("--p_col P_JOINT: in ", f, " P_JOINT was not tested (SURVIVAL_RELATEDNESS=spagrm: the Tractor terms are NA); use P_TOTAL")
+            p_col   <- opt$p_col %||% find_col(ss, c(if (fisher || untested) "P_TOTAL" else "P_JOINT", "P", "PVAL", "pvalue", "p.value", "P_META"))
+            if (fisher) cat("  ", basename(f), ": P_JOINT is Fisher's combination (descriptive): hits on", p_col, "\n")
+            if (untested) cat("  ", basename(f), ": P_JOINT was not tested (SURVIVAL_RELATEDNESS=spagrm): hits on", p_col, "\n")
             log10p  <- find_col(ss, c("LOG10P"))
 
             if (is.na(id_col)) { cat("  WARNING: no ID column in", f, "\n"); next }
@@ -348,15 +390,118 @@ pheno <- fread(opt$phenotype)
 id_col <- find_col(pheno, c("sample_id", "IID", "ID", "sample"))
 if (is.na(id_col)) stop("No sample ID column in phenotype file")
 pheno[[id_col]] <- as.character(pheno[[id_col]])
+# Shared with the GWAS adapter: the landmark and the subset (bin/landmark.R), categorical covariates, the
+# heterozygosity outliers and sample accounting (bin/qc_assert.R), the unrelated sets (bin/unrelated_set.R), so
+# GxG analyses the samples and the clock the GWAS did
+.gxg_dir <- local({
+    f <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1])
+    if (is.na(f)) "bin" else dirname(normalizePath(f))
+})
+source(file.path(.gxg_dir, "landmark.R"))
+source(file.path(.gxg_dir, "qc_assert.R"))
+source(file.path(.gxg_dir, "unrelated_set.R"))
+gxg_where <- sprintf("GxG %s / %s", opt$trait, opt$stratum %||% "all")
+analysis_info <- list(trait = opt$trait, model = opt$model)
 if (!is.null(opt$unrelated_ids)) {
-    keep <- readLines(opt$unrelated_ids)
+    keep <- read_kept(opt$unrelated_ids)
+    n0 <- nrow(pheno)
     pheno <- pheno[get(id_col) %in% keep]
+    qc_account("gxg_unrelated_ids", n0, nrow(pheno), paste0(gxg_where, ": --unrelated_ids ", basename(opt$unrelated_ids)))
     cat("Restricted to", nrow(pheno), "unrelated samples\n")
+}
+# The owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026): left out as in the GWAS, counted
+if (!is.null(opt$sample_exclusions)) {
+    sx <- sample_exclusion(pheno[[id_col]], read_sample_exclusions(opt$sample_exclusions), opt$sample_exclusions)
+    n0 <- nrow(pheno)
+    pheno <- pheno[!get(id_col) %in% sx$drop]
+    qc_account("gxg_sample_exclusion", n0, nrow(pheno), paste0(gxg_where, ": ", sx$note))
+    cat("Sample exclusions:", sx$note, "\n")
+    analysis_info$sample_exclusion <- sx$note
+}
+# Heterozygosity outliers (QC-3): left out as in the GWAS (--het_exclude outliers), counted
+if (!opt$het_exclude %in% c("outliers", "none")) stop("--het_exclude must be outliers or none")
+if (opt$het_exclude == "outliers" && is.null(opt$het_flags)) stop("--het_exclude outliers needs --het_flags")
+if (!is.null(opt$het_flags)) {
+    hx <- het_exclusion(pheno[[id_col]], read_het_flags(opt$het_flags), opt$het_exclude, opt$het_flags)
+    n0 <- nrow(pheno)
+    pheno <- pheno[!get(id_col) %in% hx$drop]
+    qc_account("gxg_het_outliers", n0, nrow(pheno), paste0(gxg_where, ": ", hx$note))
+    cat("Heterozygosity:", hx$note, "\n")
+    analysis_info$heterozygosity <- hx$note
+}
+# The survival GWAS's children (RL-3, decided 1 Dec 2026): with SURVIVAL_RELATEDNESS auto or unrelated, step 1a's
+# decision for this analysis (POOLED, or the stratum) says which model the survival GWAS fitted: its unrelated set
+# (GxG keeps the same children), or the frailty model on everyone (GxG keeps everyone: it has no kinship model, so its
+# Cox fits treat the relatives as independent, and says so). Binary and quantitative traits are unchanged.
+if (opt$model == "survival" && !is.null(opt$survival_relatedness)) {
+    if (!opt$survival_relatedness %in% c("auto", "unrelated", "frailty", "spagrm")) stop("--survival_relatedness must be auto, unrelated, frailty or spagrm")
+    no_kin <- "everyone, relatives kept: GxG has no kinship (frailty) model, so its Cox fits treat them as independent"
+    if (opt$survival_relatedness %in% c("frailty", "spagrm")) {
+        # spagrm (2 Dec 2026): the GWAS kept everyone (SPAGRM corrects its P_TOTAL); GxG keeps them too, without a correction
+        analysis_info$relatedness <- paste0(opt$survival_relatedness, " (SURVIVAL_RELATEDNESS=", opt$survival_relatedness, "): ", no_kin,
+                                            if (opt$survival_relatedness == "spagrm") " (SPAGRM corrects the GWAS's P_TOTAL only)" else "")
+    } else {
+        if (is.null(opt$relatedness_decision)) stop("--survival_relatedness ", opt$survival_relatedness, " needs --relatedness_decision (step 1a's unrelated.counts.tsv)")
+        ra <- opt$relatedness_analysis %||% opt$stratum %||% "POOLED"
+        dec <- read_relatedness_decision(opt$relatedness_decision, ra)
+        mism <- decision_matches(dec, opt$sample_subset, opt$het_exclude)
+        if (!is.null(mism)) stop(basename(opt$relatedness_decision), " was chosen for another analysis than this GxG task's (", mism, ")")
+        why <- sub(": the primary model is .*$", "", dec$reason)
+        if (dec$primary == "unrelated") {
+            keep <- read_kept(dec$kept_file, allow_empty = dec$n_candidates == 0)
+            n0 <- nrow(pheno)
+            pheno <- pheno[get(id_col) %in% keep]
+            qc_account("gxg_unrelated_set", n0, nrow(pheno), paste0(gxg_where, ": the survival GWAS's unrelated set of ", ra, " (", basename(dec$kept_file), ")"))
+            analysis_info$relatedness <- sprintf("unrelated (%s): the unrelated set of %s, %s, as the survival GWAS", why, ra, basename(dec$kept_file))
+        } else {
+            analysis_info$relatedness <- sprintf("frailty (%s): %s", why, no_kin)
+        }
+    }
+    cat("Relatives:", analysis_info$relatedness, "\n")
+}
+# A binary trait (BINARY_RELATEDNESS, decided 2 Dec 2026: the survival rule): the binary GWAS's children, the same way
+# (the decision table's binary_primary): its unrelated set, or everyone where it is the GRM mixed model (said so)
+if (opt$model == "binary" && !is.null(opt$binary_relatedness)) {
+    if (!opt$binary_relatedness %in% c("auto", "unrelated", "grm")) stop("--binary_relatedness must be auto, unrelated or grm")
+    no_kin_b <- "everyone, relatives kept: GxG has no kinship model, so its logistic fits treat them as independent"
+    if (opt$binary_relatedness == "grm") {
+        analysis_info$relatedness <- paste0("grm (BINARY_RELATEDNESS=grm): ", no_kin_b)
+    } else {
+        if (is.null(opt$relatedness_decision)) stop("--binary_relatedness ", opt$binary_relatedness, " needs --relatedness_decision (step 1a's unrelated.counts.tsv)")
+        ra <- opt$relatedness_analysis %||% opt$stratum %||% "POOLED"
+        dec <- read_relatedness_decision(opt$relatedness_decision, ra)
+        if (is.na(dec$binary_primary) || dec$binary_primary == "none") stop(basename(opt$relatedness_decision), " carries no binary decision (rerun step 1a with BINARY_RELATEDNESS)")
+        mism <- decision_matches(dec, opt$sample_subset, opt$het_exclude)
+        if (!is.null(mism)) stop(basename(opt$relatedness_decision), " was chosen for another analysis than this GxG task's (", mism, ")")
+        why <- sub(": the primary model is .*$", "", dec$binary_reason)
+        if (dec$binary_primary == "unrelated") {
+            keep <- read_kept(dec$kept_file, allow_empty = dec$n_candidates == 0)
+            n0 <- nrow(pheno)
+            pheno <- pheno[get(id_col) %in% keep]
+            qc_account("gxg_unrelated_set", n0, nrow(pheno), paste0(gxg_where, ": the binary GWAS's unrelated set of ", ra, " (", basename(dec$kept_file), ")"))
+            analysis_info$relatedness <- sprintf("unrelated (%s): the unrelated set of %s, %s, as the binary GWAS", why, ra, basename(dec$kept_file))
+        } else {
+            analysis_info$relatedness <- sprintf("grm (%s): %s", why, no_kin_b)
+        }
+    }
+    cat("Relatives:", analysis_info$relatedness, "\n")
+}
+if (!is.null(opt$sample_subset)) {
+    ss <- parse_sample_subset(opt$sample_subset)
+    if (!ss$column %in% names(pheno)) stop("--sample_subset: column '", ss$column, "' is not in ", opt$phenotype)
+    n0 <- nrow(pheno)
+    pheno <- pheno[as.character(get(ss$column)) %in% ss$values]
+    qc_account("gxg_sample_subset", n0, nrow(pheno), paste0(gxg_where, ": ", ss$column, " in {", paste(ss$values, collapse = ","), "}"))
+    cat("Sample subset ", opt$sample_subset, ": ", n0, " -> ", nrow(pheno), " samples\n", sep = "")
+    analysis_info$sample_subset <- opt$sample_subset
 }
 
 covs <- if (!is.null(opt$covariates)) strsplit(opt$covariates, ",")[[1]] else character(0)
+factor_spec <- parse_factor_covariates(opt$factor_covariates)
+covs <- union(covs, names(factor_spec))
 missing_covs <- setdiff(covs, names(pheno))
 if (length(missing_covs) > 0) stop("Covariates not in phenotype: ", paste(missing_covs, collapse = ","))
+check_covariates(pheno, covs, opt$phenotype, factors = names(factor_spec))
 
 # Ancestry → stratum
 if (opt$ancestry_col %in% names(pheno)) {
@@ -390,11 +535,38 @@ cat("Samples with genotype + phenotype:", length(common), "\n\n")
 if (opt$model == "survival") {
     if (!all(c(opt$time_col, opt$event_col) %in% names(pheno))) stop("Survival columns missing")
     keep <- !is.na(pheno[[opt$time_col]]) & !is.na(pheno[[opt$event_col]])
+    # The clock of the GWAS (--time_origin eoi): time - the landmark; a sample whose event or
+    # censoring is at or before it, or without it, is left out and counted (bin/landmark.R)
+    analysis_info$time_origin <- "diagnosis"
+    if (opt$time_origin == "eoi") {
+        if (!opt$eoi_col %in% names(pheno)) stop("--time_origin eoi: column '", opt$eoi_col, "' is not in ", opt$phenotype)
+        lm <- landmark_eoi(pheno[[opt$time_col]], pheno[[opt$event_col]], pheno[[opt$eoi_col]])
+        n_before <- sum(lm$excluded & keep & !is.na(pheno[[opt$eoi_col]]))
+        n_no_eoi <- sum(lm$excluded & keep & is.na(pheno[[opt$eoi_col]]))
+        note <- sprintf("%d with %s at or before %s, %d without %s", n_before, opt$time_col, opt$eoi_col, n_no_eoi, opt$eoi_col)
+        qc_account("gxg_landmark_eoi", sum(keep), sum(keep & !lm$excluded),
+                   paste0(gxg_where, ": time origin = end of induction (", opt$time_col, " - ", opt$eoi_col, "); left out: ", note))
+        cat("Time origin: end of induction (", opt$time_col, " - ", opt$eoi_col, "); left out ", note, "\n", sep = "")
+        pheno[[opt$time_col]] <- lm$time
+        keep <- keep & !lm$excluded
+        analysis_info$time_origin <- paste0("end_of_induction (", opt$time_col, " - ", opt$eoi_col, "; left out: ", note, ")")
+    } else if (opt$time_origin != "diagnosis") stop("--time_origin must be diagnosis or eoi")
 } else {
     if (!opt$trait %in% names(pheno)) stop("Trait '", opt$trait, "' not in phenotype")
     keep <- !is.na(pheno[[opt$trait]])
 }
 pheno <- pheno[keep]; G <- G[keep, , drop = FALSE]
+# Categorical covariates: 0/1 indicators for the levels other than the reference, among these samples
+if (length(factor_spec) > 0) {
+    for (cv in names(factor_spec)) if (is.character(pheno[[cv]])) set(pheno, i = which(!nzchar(trimws(pheno[[cv]]))), j = cv, value = NA_character_)
+    fx <- expand_factor_covariates(pheno, factor_spec, opt$phenotype)
+    pheno <- fx$data
+    covs <- unlist(lapply(covs, function(cv) if (cv %in% names(factor_spec)) fx$indicators[[cv]] else cv), use.names = FALSE)
+    cat("Factor covariates:", fx$note, "\n")
+    analysis_info$factor_covariates <- fx$header
+}
+analysis_info$covariates <- paste(covs, collapse = ",")
+analysis_info$n <- nrow(pheno)
 
 # ============================================================================
 # 3b. Independent-signal selection among hits: CONDITIONAL testing, not LD-drop
@@ -722,6 +894,10 @@ for (nm in names(all_results)) {
     f <- paste0(opt$output_prefix, ".gxg.", nm, suffix, ".tsv")
     fwrite(all_results[[nm]], f, sep = "\t"); out_files <- c(out_files, f)
 }
+# What these samples and this clock were (the GWAS writes the same as '##' lines above its tables)
+f <- paste0(opt$output_prefix, ".gxg.analysis", suffix, ".tsv")
+fwrite(data.frame(key = names(analysis_info), value = vapply(analysis_info, function(x) as.character(x)[1], "")), f, sep = "\t")   # data.frame: key is an argument of data.table()
+out_files <- c(out_files, f)
 combined <- rbindlist(all_results, fill = TRUE)
 if (nrow(combined) > 0) {
     f <- paste0(opt$output_prefix, ".gxg.all", suffix, ".tsv")

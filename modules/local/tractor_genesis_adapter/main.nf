@@ -3,32 +3,40 @@
 // ONE conditional score-test engine so results are comparable across traits:
 //   binary        (MRD)          : GENESIS logistic mixed-model null
 //   quantitative                 : GENESIS linear mixed-model null
-//   survival      (OS, relapse)  : Cox null (coxme frailty on kinship) +
-//                                  martingale-residual score test
+//   survival      (OS, relapse)  : Cox null + martingale-residual score test; per analysis (the
+//                                  Tractor group), as the SLURM path (RL-4, 1 Dec 2026): Cox on the
+//                                  group's unrelated set (UNRELATED_SET), or coxme frailty on the GRM
+//                                  when survival_relatedness = auto finds more than 5 % related; spagrm
+//                                  (2 Dec 2026): everyone, P_TOTAL by SPAGRM, the group's PLINK hard calls
+//                                  (relatedness/) giving the relatives' pairwise IBD
 // Thin wrapper - all logic lives in bin/tractor_genesis_adapter.R
 
 process TRACTOR_GENESIS {
     tag "$meta.id - $meta.ancestry - $meta.trait ($model)"
     label 'process_high'
 
-    conda "bioconda::bioconductor-genesis=2.32.0 bioconda::bioconductor-seqarray bioconda::bioconductor-seqvartools conda-forge::r-survival conda-forge::r-coxme conda-forge::r-matrix conda-forge::r-data.table conda-forge::r-optparse"
+    conda "bioconda::bioconductor-genesis=2.32.0 bioconda::bioconductor-seqarray bioconda::bioconductor-seqvartools conda-forge::r-survival conda-forge::r-coxme conda-forge::r-grab conda-forge::r-matrix conda-forge::r-data.table conda-forge::r-optparse"
     container "${ workflow.containerEngine == 'singularity' && !task.ext.singularity_pull_docker_container ?
         'docker://your-registry/tractor-genesis:latest' :
         'your-registry/tractor-genesis:latest' }"
 
     input:
-    tuple val(meta), path(ancestry_dosages), path(haplotype_counts), path(phenotype)
+    tuple val(meta), path(ancestry_dosages), path(haplotype_counts), path(phenotype), path(relatedness, stageAs: 'relatedness/*')
     path kinship_matrix
     val covariate_cols
 
+    // A stratum below --min_stratum_n analysable samples is skipped by the adapter (exit 0, no
+    // results; status skipped_below_min_stratum_n in <prefix>.run_counts.tsv), as on the SLURM path:
+    // every results output is therefore optional, and the counts file is the one that always exists.
     output:
-    tuple val(meta), path("${prefix}.tractor_genesis.tsv.gz"),               emit: sumstats
-    tuple val(meta), path("${prefix}.tractor_genesis.genomic_order.tsv.gz"), emit: genomic_order
-    tuple val(meta), path("${prefix}.tractor_genesis.top_hits.tsv"),         emit: top_hits
+    tuple val(meta), path("${prefix}.run_counts.tsv"),                       emit: run_counts
+    tuple val(meta), path("${prefix}.tractor_genesis.tsv.gz"),               emit: sumstats, optional: true
+    tuple val(meta), path("${prefix}.tractor_genesis.genomic_order.tsv.gz"), emit: genomic_order, optional: true
+    tuple val(meta), path("${prefix}.tractor_genesis.top_hits.tsv"),         emit: top_hits, optional: true
     tuple val(meta), path("${prefix}.tractor_genesis.significant.tsv"),      emit: significant, optional: true
     tuple val(meta), path("${prefix}.tractor_genesis.heterogeneous.tsv"),    emit: heterogeneous, optional: true
     tuple val(meta), path("${prefix}.tractor_genesis.*_specific.tsv"),       emit: ancestry_specific, optional: true
-    tuple val(meta), path("${prefix}.null_model.rds"),                       emit: null_model
+    tuple val(meta), path("${prefix}.null_model.rds"),                       emit: null_model, optional: true
     path "versions.yml", emit: versions
 
     when:
@@ -40,11 +48,41 @@ process TRACTOR_GENESIS {
     model = meta.model ?: (meta.survival ? 'survival' : (meta.binary ? 'binary' : 'quantitative'))
     def surv_args    = model == 'survival' ? "--time_col ${meta.time_col} --event_col ${meta.event_col}" : ''
     def covar_arg    = covariate_cols ? "--covariates ${covariate_cols}" : ''
-    def kinship_arg  = kinship_matrix ? "--kinship ${kinship_matrix}" : ''
+    // Relatives in a survival trait (RL-4): UNRELATED_SET's decision table, the group's kept list and the kinship it
+    // was chosen on (relatedness/), as the SLURM path passes them; auto gets the GRM too (both inputs), unrelated none
+    def rel          = relatedness instanceof List ? relatedness : (relatedness ? [relatedness] : [])
+    def rel_counts   = rel.find { it.name.endsWith('.counts.tsv') }
+    def rel_kept     = rel.find { it.name.endsWith('.kept.txt') }
+    def rel_kin      = rel.find { it.name.endsWith('.rds') }
+    def rel_bed      = rel.find { it.name.endsWith('.bed') }
+    def surv_rel     = params.survival_relatedness ?: 'auto'
+    def bin_rel      = params.binary_relatedness ?: 'auto'
+    def rel_args     = ''
+    if (model == 'binary' && bin_rel == 'grm') {
+        rel_args = '--binary_relatedness grm'
+    } else if (model == 'binary' && rel_counts) {
+        // the binary rule (2 Dec 2026): the group's decision table (its binary_primary), kept list and kinship
+        rel_args = "--binary_relatedness ${bin_rel} --relatedness_decision relatedness/${rel_counts.name} --relatedness_analysis ${meta.tractor_group} " +
+                   "--unrelated_keep relatedness/${rel_kept.name} --unrelated_kinship relatedness/${rel_kin.name} --unrelated_kin_thresh ${params.survival_kin_thresh}"
+    } else if (model == 'survival' && surv_rel == 'frailty') {
+        rel_args = '--survival_relatedness frailty'
+    } else if (model == 'survival' && surv_rel == 'spagrm' && rel_bed) {
+        // SPAGRM (2 Dec 2026): the GRM below, and the group's PLINK hard calls for the relatives' pairwise IBD
+        rel_args = "--survival_relatedness spagrm --spagrm_plink relatedness/${rel_bed.baseName}"
+    } else if (model == 'survival' && rel_counts) {
+        rel_args = "--survival_relatedness ${surv_rel} --relatedness_decision relatedness/${rel_counts.name} --relatedness_analysis ${meta.tractor_group} " +
+                   "--unrelated_keep relatedness/${rel_kept.name} --unrelated_kinship relatedness/${rel_kin.name} --unrelated_kin_thresh ${params.survival_kin_thresh}"
+    }
+    def kinship_arg  = (kinship_matrix && !(model == 'survival' && surv_rel == 'unrelated' && rel_counts) && !(model == 'binary' && bin_rel == 'unrelated' && rel_counts)) ? "--kinship ${kinship_matrix}" : ''
     def ref_arg      = meta.ref_ancestry ? "--ref_ancestry ${meta.ref_ancestry}" : ''
-    // TRACTOR_EXTRACT_TRACTS writes <id>.ancdose.<anc>.tsv.gz / <id>.hapcount.<anc>.tsv.gz
+    // TRACTOR_EXTRACT_TRACTS writes <id>.ancdose.<k>.tsv.gz / <id>.hapcount.<k>.tsv.gz, numbered in
+    // the order of meta.tractor_pops (declared as the RFMix coding order). The adapter no longer
+    // assumes that order: it is written out below as an explicit index map.
     def tractor_prefix = ancestry_dosages[0].name.replaceAll(/\.ancdose\..*$/, '')
     """
+    printf 'anc_index\\tlabel\\n' > ancestry_index_map.tsv
+    i=0; for a in \$(echo "${meta.tractor_pops}" | tr ',' ' '); do printf '%s\\t%s\\n' "\$i" "\$a" >> ancestry_index_map.tsv; i=\$((i + 1)); done
+
     tractor_genesis_adapter.R \\
         --tractor_prefix ${tractor_prefix} \\
         --phenotype ${phenotype} \\
@@ -52,10 +90,13 @@ process TRACTOR_GENESIS {
         --model ${model} \\
         ${surv_args} \\
         --ancestries ${meta.tractor_pops} \\
+        --ancestry_index_map ancestry_index_map.tsv \\
         ${ref_arg} \\
         ${covar_arg} \\
         ${kinship_arg} \\
+        ${rel_args} \\
         --mac_min ${params.tractor_mac_min ?: 10} \\
+        --min_stratum_n ${params.min_stratum_n ?: 50} \\
         --output_prefix ${prefix} \\
         --threads ${task.cpus} \\
         --verbose \\
@@ -67,6 +108,7 @@ process TRACTOR_GENESIS {
         genesis: \$(Rscript -e "cat(as.character(packageVersion('GENESIS')))")
         survival: \$(Rscript -e "cat(as.character(packageVersion('survival')))")
         coxme: \$(Rscript -e "cat(tryCatch(as.character(packageVersion('coxme')), error=function(e) 'not installed'))")
+        GRAB: \$(Rscript -e "cat(tryCatch(as.character(packageVersion('GRAB')), error=function(e) 'not installed'))")
         R: \$(Rscript -e "cat(R.version.string)")
     END_VERSIONS
     """

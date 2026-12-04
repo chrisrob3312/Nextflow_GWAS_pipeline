@@ -36,6 +36,19 @@ R/Bioconductor package optimized for:
 - Related individuals (with kinship matrix)
 - Heterogeneous ancestry
 
+Relatives on the SLURM path (decided 30 Nov and 1 Dec 2026): binary and quantitative traits keep the GRM in the
+GENESIS null. For the survival traits an unrelated set is chosen within each analysis (each ancestry stratum of a
+launch, and POOLED; one of each pair above kinship 0.0884, 2nd degree or closer, removed before any fit, ties broken
+by the call rate and then a seeded random pick), and per analysis the primary model is a standard Cox model on that
+set when at most 5 % of its people leave it, because a Cox model assumes independent people and, with few relatives,
+that costs little power and keeps the saddlepoint correction and the joint-test refit valid; above 5 % it is the Cox
+frailty model on everyone (coxme, the GRM). The other model is the sensitivity analysis (`ARM=survival_frailty`,
+`ARM=survival_unrelated`); SPAGRM, a saddlepoint test for related samples, keeps everyone (`SURVIVAL_RELATEDNESS=spagrm`,
+`ARM=survival_spagrm`, 2 Dec 2026). The binary traits follow the same rule since 2 Dec 2026 (`BINARY_RELATEDNESS`:
+logistic regression on the set, else the GENESIS logistic mixed model with the GRM; `ARM=binary_grm`,
+`ARM=binary_unrelated`). The bundle's heterozygosity outliers (|z| > 4) are left out of every analysis
+(`HET_OUTLIERS`; `ARM=het_keep_all` keeps them). See "Running on SLURM without Nextflow", step 3.
+
 ### SAIGE
 Optimized for:
 - Case-control imbalance
@@ -111,7 +124,7 @@ nextflow run main.nf \
   --input samplesheet.csv \
   --phenotype_file phenotypes.txt \
   --phenotype_cols "WBC,Lymphocytes,Monocytes" \
-  --covariate_cols "age,sex,PC1,PC2,PC3,PC4,PC5" \
+  --covariate_cols "sex,age_at_diagnosis,wbc_dx_log10,PC1,PC2,PC3,PC4,PC5" \
   --run_ancestry_inference false \
   --ancestry_calls_file ancestry_calls.tsv \
   --gwas_tool genesis \
@@ -143,6 +156,146 @@ nextflow run main.nf \
   -profile singularity
 ```
 
+## Running on SLURM without Nextflow
+
+The same `bin/` scripts also run as plain SLURM jobs from `slurm/`. The site settings to fill in
+are in [docs/HPC_SITE.md](docs/HPC_SITE.md); the setup and check steps are in the combined runbook
+(the harmonization repo's `genotyping_pipeline/benchmarking/SMOKE_RUNBOOK.md`, part "GWAS
+pipeline"); the run record is described in [docs/WORKFLOW.md](docs/WORKFLOW.md), section 9. In short:
+
+1. **Environments.** Build the four conda envs in `envs/` (`gwas-r`, `gwas-py`, `lai`, `mrmega`)
+   into `$GWAS_ENVS_DIR`, run `bin/envs_tsv.sh` to record the sha256 of each yml in `envs.tsv`, and
+   check them with `sbatch ... bin/check_envs.sh`. Every job starts with
+   `source bin/activate_env.sh <env>`, which also puts `TMPDIR` on disk (`$SLURM_TMPDIR`, else
+   `$GWAS_SCRATCH/tmp`), never on a tmpfs `/tmp`.
+2. **Site settings.** `SLURM_PARTITION` and `SLURM_ACCOUNT` are required; the launcher refuses to
+   start without them. No site path is written in any script.
+   ```bash
+   export SLURM_PARTITION=<partition> SLURM_ACCOUNT=<account> GWAS_ENVS_DIR=<dir> GWAS_SCRATCH=<dir>
+   ```
+3. **Launch**, from any directory; the dry run prints every sbatch line and submits nothing:
+   ```bash
+   slurm/submit_full_pipeline.sh --dry-run
+   slurm/submit_full_pipeline.sh
+   ```
+   Step 0 ingests the population structure the handoff bundle ships (`HANDOFF_DIR`: cohort and
+   within-stratum PCs, the GRM; `STRUCTURE_SOURCE=compute` recomputes it with PC-AiR / PC-Relate,
+   as a comparator, only when asked). Step 0, the Tractor-GENESIS GWAS (traits × strata × 22
+   chromosomes) and the combine + meta-analysis step always run. PRS, colocalization, PRS validation and GxG run only
+   with `RUN_PRS=true`, `RUN_COLOC=true`, `RUN_VALIDATION=true` (needs `RUN_PRS`) and
+   `RUN_GXG=true`; every launch prints the ones it deferred, e.g.
+   `deferred: PRS COLOC VALIDATION GXG (RUN_*=false)`.
+   **What is analysed comes from the settings file**, `config/gwas_settings.txt` (this study's
+   values; next section for another study). This study: `mrd` (binary), `mrd_level`
+   (quantitative, the four end-of-induction MRD levels as a linear trend), `efs` and `os`
+   (time-to-event), each survival trait reading its own `<trait>_time` and `<trait>_event`; the
+   launcher checks every column before queuing. EFS and OS are counted from the end of induction
+   (`TIME_ORIGIN=eoi`: time − `eoi_day`, children at or before it left out and counted, in the GWAS,
+   PRS validation and GxG) and adjusted for `mrd_level` as one trend term
+   (`COX_EXTRA_COVARIATES=mrd_level`); the covariates are sex, age at diagnosis, log10 WBC at
+   diagnosis and cytogenetic risk (a categorical covariate: favorable, unfavorable or neutral, reference `favorable`), then the
+   first `N_PCS_MODEL` PCs. `ARM=mrd_pos` / `ARM=mrd_neg` run EFS and OS within each MRD group
+   without an MRD covariate, `ARM=all` runs the whole cohort and both
+   (decided 17 Nov 2026; `docs/WORKFLOW.md` sections 3, 5 and 11).
+   The number-changing switches (all recorded in the run record) include `MIN_STRATUM_N`, the
+   smallest stratum analysed (default 50, decided 10 Nov 2026), and `MAC_MIN`, the minor allele
+   count an ancestry's dose term needs (default 10; the handoff contract says 20, still open).
+   `ASSOC_MODEL` picks the association model (`tractor`, the default, or `standard`: total dose and
+   covariates only); `SPA_METHOD`, `JOINT_REFIT_P`, `FIRTH_EVENTS_MIN` and `VALID_*` set the small-sample
+   corrections and the validity flags ([docs/methods/SPA_CORRECTION.md](docs/methods/SPA_CORRECTION.md)). Since
+   1 Dec 2026 a survival or binary variant counts as a hit or a lead SNP only through a test whose validity flag is 1
+   (each list says how many it left out), and the pooled file and MR-MEGA weight each stratum by `SE_P_*`, the SE that
+   agrees with its corrected p.
+   **Relatives in EFS and OS** (decided 30 Nov and 1 Dec 2026): `SURVIVAL_RELATEDNESS=auto` (this study's setting)
+   adds step 1a, which chooses an unrelated set within each analysis (each stratum, within its `SAMPLE_SUBSET`, and
+   POOLED) from the PC-Relate kinship before any survival fit (one of each pair above `SURVIVAL_KIN_THRESH`, 0.0884 =
+   2nd degree or closer, removed: the person with the most relatives first, ties to the lower call rate, then a seeded
+   random pick, `SURVIVAL_TIE_SEED`; no outcome is read). Per analysis, when at most `SURVIVAL_REMOVED_WARN_SHARE`
+   (5 %) of its candidates leave the set, its survival GWAS is a Cox model on the set, without the GRM; above it, the
+   Cox frailty model on everyone with the GRM (no joint-test refit; its saddlepoint ignores relatedness; it needs
+   coxme). Every table and the run record say which, and the share. `ARM=survival_frailty` and
+   `ARM=survival_unrelated` run the other model as the sensitivity analysis. `SURVIVAL_RELATEDNESS=spagrm` (2 Dec 2026,
+   `ARM=survival_spagrm`) keeps everyone in an ordinary Cox model and takes `P_TOTAL` from SPAGRM (R package GRAB),
+   the ancestry-specific tests left empty ([docs/methods/SPA_CORRECTION.md](docs/methods/SPA_CORRECTION.md) section 10).
+   **Relatives in MRD** (2 Dec 2026): `BINARY_RELATEDNESS=auto` applies the same rule and the same sets to the binary
+   traits (logistic regression on the set, else the GENESIS logistic mixed model with the GRM, whose uncorrected joint
+   test every table then states); `ARM=binary_grm`, `ARM=binary_unrelated`. Quantitative traits keep the GRM
+   ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 3). **Heterozygosity outliers** (1 Dec 2026):
+   `HET_OUTLIERS=exclude` leaves the bundle's |z| > 4 outliers out of every analysis, counted; `ARM=het_keep_all`
+   keeps them. **Sex review and sample exclusions** (2 Dec 2026): every launch compares the bundle's sex check
+   (`qc/sex_check.tsv`) with the phenotype file's sex and lists the samples to look at in `results/qc/sex_review.tsv`,
+   removing nobody; it also counts what the harmonization run flagged but kept (`qc/flags_*.tsv`). Once reviewed,
+   `bin/make_exclusion_list.sh --ids <ID>,<ID> --out data/excluded_samples.tsv` writes a list, and
+   `EXCLUDE_SAMPLES` leaves its samples out of every analysis, each counted and its reason recorded
+   ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 10, "Step 0").
+   **Study in EFS and OS** (decided 1 Dec 2026): `COX_STUDY_TERM=strata` makes the main survival model a Cox model
+   stratified on the study group (`study_group`): one SNP hazard ratio from all children, each study its own baseline
+   hazard. Study as a factor covariate (`covariate`, which assumes the gap between two studies is the same at every
+   follow-up time) is fitted beside it for the lead SNPs, as the sensitivity analysis
+   (`results/gwas/<trait>/study_term_sensitivity.tsv`). In each analysis a study group with fewer than
+   `MIN_EVENTS_PER_STUDY` (10) events is merged with the study period closest to its own: the largest overlap as a share
+   of the two periods' combined span (`STUDY_MERGE_OVERLAP=share`; `years` for the overlap in years), else the nearest,
+   from the enrolment-period table `STUDY_PERIODS` (this study: `config/study_periods.tsv`; template
+   `config/study_periods.template.tsv`); without
+   it a merge is refused, never made by another rule; every merge is in `results/gwas/<trait>/study_merges.tsv`. With one
+   study (e.g. `SAMPLE_SUBSET=study_group=REDIAL`) the term is a no-op. Binary and quantitative traits are unchanged
+   ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 3, "The study term").
+4. **Ancestries per stratum.** Each stratum needs `data/tractor/<stratum>/ancestries.txt`, the
+   ancestry labels its Tractor files carry; GxG's pooled task and PRS read the cohort-wide
+   `data/tractor/ancestries.txt` ([docs/HANDOFF_CONTRACT.md](docs/HANDOFF_CONTRACT.md)). Tractor
+   files are read by ancestry label, or through `data/tractor/flare_index_map.tsv` when numbered;
+   never by their position in the list. The strata are the bundle's (`ancestry/strata.tsv`; set
+   `STRATA_LIST` to run fewer). The adapter checks every sample against its stratum in that
+   file (`STRATA_FILE`, default `HANDOFF_DIR/ancestry/strata.tsv`); a stratum under
+   `MIN_STRATUM_N` analysable samples is skipped, and the run record says so.
+5. **Run record.** Each launch writes `results/run_record/<run_id>/`: `params.tsv` (every
+   number-changing switch) at launch, a row per task as it runs, and `trace.tsv` (with MaxRSS and
+   Elapsed from `sacct`, and the adapter's sample and variant counts) and `summary.md` once the final
+   job, which waits on all the others, has run.
+6. **Switches.** Every number-changing switch has one built-in default and a domain (`RR_SWITCHES`,
+   `bin/run_record.sh`); the settings file sets this study's values, and an environment variable of
+   the same name beats both for one launch. A value outside its domain is refused before anything
+   is queued (naming the settings-file line it came from), and `params.tsv` records every value and
+   where it came from (`default` / `settings` / `arm:<label>` / `environment`). `RUN_LABEL=<name>`
+   writes a sensitivity arm under `results/<name>/`; `PC_SCALE` and `MIX_RETAIN` are two such arms
+   ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 9).
+7. **QC gates.** Steps file QC verdicts and per-join sample counts into the run record's `qc/`;
+   each GWAS task requires the structure step's `pcair_pc_merge` (a survival task with `SURVIVAL_RELATEDNESS`
+   auto or unrelated, or a binary task with `BINARY_RELATEDNESS` auto or unrelated, also step 1a's `unrelated_set`), the combine job the adapter's join checks (and `adapter_study_term`, the study term). A failed **or missing** verdict stops the job (exit 3);
+   `QC_GATE_OVERRIDE=<id>` proceeds on purpose and is recorded
+   ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 10).
+
+Logs go to `<repo>/logs/` (absolute paths; `LOG_DIR` to change). The wrappers under `shell/` are
+debug-only, not the execution path. `tests/test_chassis.sh` checks all of this locally with fake
+`sbatch`, `sacct` and `conda`.
+
+## Using the pipeline for another study
+
+Nothing specific to this study is built into the code: the traits and their models, the time
+origin, the covariates (and which are categorical, with which reference level), the subset arms,
+the protocol days the bundle checker enforces and the lead-SNP threshold are all settings. Another
+study edits one text file and ships its own phenotype columns:
+
+1. Copy the generic example, which has one binary and one quantitative trait, no survival trait and
+   no landmark: `cp config/gwas_settings.example_generic.txt config/my_study.txt`.
+2. Edit it: one `name = value` per line, `#` comments. Declare each trait as
+   `trait.<column> = binary | quantitative | survival[:<time column>:<event column>]`; categorical
+   covariates as `FACTOR_COVARIATES = column:reference_level,...`; subset arms as
+   `arm.<label> = SWITCH=value ...` (run with `ARM=<label>`). Every switch, with what it does and
+   what it accepts, is in `config/gwas_settings.txt`; the full list is `RR_SWITCHES` in
+   `bin/run_record.sh`. An unknown name, a name given twice or an out-of-range value stops the
+   launch and names the line.
+3. Ship a handoff bundle whose `phenotypes/phenotypes.tsv` has the columns the settings name
+   ([docs/HANDOFF_CONTRACT.md](docs/HANDOFF_CONTRACT.md), "Columns that follow from the settings")
+   and whose `phenotypes/covariates.txt` lists the study's covariates.
+4. Check and dry-run with that file:
+   ```bash
+   bin/check_handoff_bundle.sh data/handoff --settings config/my_study.txt
+   SETTINGS_FILE=config/my_study.txt slurm/submit_full_pipeline.sh --dry-run
+   ```
+   An environment variable still overrides one setting for one launch, e.g.
+   `SETTINGS_FILE=config/my_study.txt MAC_MIN=20 slurm/submit_full_pipeline.sh`.
+
 ## Input Requirements
 
 ### Samplesheet
@@ -166,6 +319,14 @@ IID	trait1	trait2	age	sex	PC1	PC2	PC3	PC4	PC5
 sample1	25.3	170.2	45	1	0.01	-0.02	0.005	0.001	-0.003
 sample2	28.1	165.8	38	2	-0.01	0.03	-0.002	0.004	0.001
 ```
+
+**Sex:** enter sex as 1 = male, 2 = female; any other value stops the launch, which names the value and its sample so
+it can be corrected. An empty cell or `NA` means unknown: the launch accepts it and does not compare that sample's sex
+with its genotypes, but a model with sex as a covariate (this study's) leaves the sample out as an incomplete case,
+counted. (This is the REDIAL phenotype file's coding, confirmed by the owner on 4 Dec 2026, and the built-in
+`SEX_CODES`; a file coded otherwise needs `SEX_CODES` in `config/gwas_settings.txt`. The launch checks this column
+while comparing it with the handoff bundle's sex check, `qc/sex_check.tsv`, so a bundle without that file is not
+checked; [docs/WORKFLOW.md](docs/WORKFLOW.md) section 10, "Step 0".)
 
 ### Pre-computed Ancestry Calls (Optional but Recommended)
 
@@ -328,6 +489,9 @@ Saddlepoint approximation for Cox proportional hazards GWAS:
 - Efficient for large-scale survival analysis
 - Handles time-to-event outcomes (e.g., disease onset, death)
 - Accounts for censoring
+- Assumes unrelated people: on the SLURM path each survival analysis is run on its own unrelated set unless more
+  than 5 % of its people are related, when the frailty model on everyone is primary (above, GENESIS); SPAGRM, its
+  extension to related samples, is `SURVIVAL_RELATEDNESS=spagrm` (2 Dec 2026)
 
 ### MR-MEGA Meta-Analysis
 Meta-regression of genetic association data:
@@ -375,6 +539,8 @@ Key methods:
 - Nextflow >= 23.04.0
 - Container runtime: Docker, Singularity, or Apptainer
 - OR Conda/Mamba for local execution
+- For the SLURM path without Nextflow: Slurm and conda (or mamba), with the envs in `envs/`
+  (see "Running on SLURM without Nextflow" above)
 
 ## License
 

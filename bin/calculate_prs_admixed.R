@@ -60,11 +60,15 @@ option_list <- list(
     make_option(c("--local_ancestry"), type = "character", default = NULL,
                 help = "Local ancestry files prefix (RFMix MSP format)"),
     make_option(c("--tractor_prefix"), type = "character", default = NULL,
-                help = "Tractor prefix (.ancdose.<k>.tsv.gz / .dosage.<anc>.txt.gz) for local-ancestry PARTIAL scores"),
+                help = "Tractor prefix (files named by ancestry: .dosage.<anc>.txt.gz, .ancdose.<anc>.tsv.gz) for local-ancestry PARTIAL scores"),
+    make_option(c("--ancestry_index_map"), type = "character", default = NULL,
+                help = paste("anc_index<TAB>label table (the handoff's local_ancestry/flare_index_map.tsv), needed only",
+                             "when the Tractor files are numbered (anc0, 0, ...) instead of named by ancestry")),
     make_option(c("--weights"), type = "character", default = NULL,
                 help = "Ancestry-specific weights: Tractor-GENESIS sumstats (BETA_<anc>, ALT) or a table with ID, A1, BETA_<anc>"),
     make_option(c("--la_p_threshold"), type = "numeric", default = 1e-5,
-                help = "When --weights is a Tractor-GENESIS file: keep variants with P_JOINT below this [default: 1e-5]"),
+                help = paste("When --weights is a Tractor-GENESIS file: keep variants with P_JOINT below this; P_TOTAL on the pooled",
+                             "file, whose P_JOINT is Fisher's combination (its '## P_JOINT=' line) [default: 1e-5]")),
 
     # Ancestry specification
     make_option(c("--ancestries"), type = "character", default = "EUR,AFR",
@@ -103,8 +107,33 @@ option_list <- list(
                 help = "Time column for survival analysis"),
     make_option(c("--event_col"), type = "character", default = NULL,
                 help = "Event column for survival analysis"),
+    make_option(c("--time_origin"), type = "character", default = "diagnosis",
+                help = paste("Survival time origin in validation: diagnosis (the times as shipped) or eoi (time - --eoi_col;",
+                             "a sample with its event or censoring at or before it, or without it, is left out and counted), as in the GWAS")),
+    make_option(c("--eoi_col"), type = "character", default = "eoi_day",
+                help = "The landmark column for --time_origin eoi [default: eoi_day]"),
+    make_option(c("--sample_subset"), type = "character", default = NULL,
+                help = "column=value[,value...]: validate in these samples only, as the GWAS did (SAMPLE_SUBSET)"),
     make_option(c("--validate"), action = "store_true", default = FALSE,
                 help = "Run validation analysis"),
+    # The survival GWAS's children (RL-3, decided 1 Dec 2026) and the heterozygosity outliers (QC-3), as the GWAS
+    make_option(c("--survival_relatedness"), type = "character", default = NULL,
+                help = paste("Survival validation: the GWAS's SURVIVAL_RELATEDNESS. auto / unrelated: --relatedness_decision names the",
+                             "analysis's primary model (step 1a): unrelated = its unrelated set only; frailty = everyone (the validation's",
+                             "Cox model has no kinship model, said so). frailty, spagrm: everyone, said so")),
+    make_option(c("--binary_relatedness"), type = "character", default = NULL,
+                help = paste("Binary validation (2 Dec 2026): the GWAS's BINARY_RELATEDNESS. auto / unrelated: --relatedness_decision's",
+                             "binary decision of the analysis: unrelated = its unrelated set only; grm = everyone (the validation's",
+                             "model has no kinship model, said so). grm: everyone, said so")),
+    make_option(c("--relatedness_decision"), type = "character", default = NULL,
+                help = "Step 1a's decision table (<results>/relatedness/unrelated.counts.tsv)"),
+    make_option(c("--relatedness_analysis"), type = "character", default = "POOLED",
+                help = "The analysis's row in --relatedness_decision: the validation is a whole-cohort analysis [default: POOLED]"),
+    make_option(c("--het_flags"), type = "character", default = NULL, help = "The bundle's qc/heterozygosity_flags.tsv"),
+    make_option(c("--het_exclude"), type = "character", default = "none",
+                help = "outliers: the |z| > 4 outliers are left out of the validation (HET_OUTLIERS=exclude); none: everyone [default: none]"),
+    make_option(c("--sample_exclusions"), type = "character", default = NULL,
+                help = "The owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026; one ID per line, a reason after it): left out of the validation, as of the GWAS"),
 
     # Ancestry stratification for validation
     make_option(c("--ancestry_col"), type = "character", default = NULL,
@@ -132,6 +161,26 @@ option_list <- list(
     make_option(c("--array_total"), type = "integer", default = NULL,
                 help = "Total SLURM array tasks")
 )
+
+# Shared Tractor file resolution (bin/tractor_io.R, next to this script)
+.prs_dir <- local({
+    f <- sub("^--file=", "", grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE))
+    if (length(f) > 0) dirname(normalizePath(f[1])) else "."
+})
+source(file.path(.prs_dir, "tractor_io.R"))
+source(file.path(.prs_dir, "landmark.R"))      # landmark_eoi (--time_origin eoi), parse_sample_subset, as in the GWAS
+source(file.path(.prs_dir, "qc_assert.R"))     # qc_account (sample accounting)
+source(file.path(.prs_dir, "sumstats_io.R"))   # sumstats_meta, sumstats_p_joint_is_fisher (the --weights table's '##' lines)
+source(file.path(.prs_dir, "unrelated_set.R")) # read_relatedness_decision, read_kept (the survival GWAS's children)
+
+# run_checked(cmd, what, ...): run a shell command and stop when it exits non-zero (30 Nov 2026: the
+# exit status of system() was not checked, so a failed external tool let the script go on, reading
+# whatever files were or were not there)
+run_checked <- function(cmd, what, ...) {
+    rc <- system(cmd, ...)
+    if (!identical(as.integer(rc), 0L)) stop(what, " failed (exit ", rc, "): ", cmd, call. = FALSE)
+    invisible(0L)
+}
 
 opt <- parse_args(OptionParser(
     option_list = option_list,
@@ -176,10 +225,10 @@ if (!is.na(slurm_cpus) && slurm_cpus > 0) {
 # Ancestry Configuration for Latino Cohort
 # ============================================================================
 # Primary strata (run separately): EUR, AAC, LAT1, LAT2
-# Small groups (N < 30): Pool to OTHER, meta-analyze into pooled results
+# Small groups (N < MIN_STRATUM_N): Pool to OTHER, meta-analyze into pooled results
 # LAT1/LAT2: Run separately as >60% of cohort is Latino
 
-MIN_STRATUM_N <- 30
+MIN_STRATUM_N <- 50      # smallest stratum (decided 10 Nov 2026)
 PRIMARY_ANCESTRIES <- c("EUR", "AAC", "LAT1", "LAT2")
 
 # Parse ancestries
@@ -269,7 +318,7 @@ run_prs_csx <- function(sumstats_dir, ld_ref, geno, ancestries, output_prefix, o
 
         # Run PRS-CSx for this chromosome
         if (opt$verbose) cat("    ", cmd, "\n")
-        system(cmd, ignore.stdout = !opt$verbose)
+        run_checked(cmd, "PRS-CSx", ignore.stdout = !opt$verbose)
     }
 
     # Combine across chromosomes and ancestries
@@ -351,7 +400,7 @@ run_gaudi <- function(sumstats, local_ancestry, geno, ancestries, output_prefix,
             "--out", output_prefix
         )
 
-        system(cmd, ignore.stdout = !opt$verbose)
+        run_checked(cmd, "GAUDI", ignore.stdout = !opt$verbose)
     }
 
     return(list(method = "gaudi"))
@@ -444,7 +493,7 @@ run_sdpr_admix <- function(sumstats, ld_ref, geno, ancestries, output_prefix, op
         )
 
         if (opt$verbose) cat("    ", cmd, "\n")
-        system(cmd, ignore.stdout = !opt$verbose)
+        run_checked(cmd, "SDPR_admix", ignore.stdout = !opt$verbose)
     }
 
     return(list(method = "sdpr_admix"))
@@ -530,7 +579,8 @@ run_la_partial <- function(weights_file, tractor_prefix, ancestries, output_pref
     #       files (<...>.<anc>.weights.tsv.gz; columns CHR SNP BP A1 A2 BETA)
     #       -> PREFERRED: shrunk posterior effects, one per ancestry
     #   (b) a Tractor-GENESIS sumstats file (BETA_<anc>, ALT, P_JOINT)
-    #       -> raw betas, thresholded on P_JOINT (no shrinkage)
+    #       -> raw betas, thresholded on P_JOINT (no shrinkage); on the pooled file (POOLED.ivw_descriptive,
+    #          the SLURM fallback) P_JOINT is Fisher's combination, descriptive: thresholded on P_TOTAL (30 Nov 2026)
     #   (c) any table with ID, A1, BETA_<anc>
     load_weights <- function(spec, ancestries) {
         files <- if (dir.exists(spec)) list.files(spec, pattern = "weights\\.tsv(\\.gz)?$", full.names = TRUE, recursive = TRUE)
@@ -554,7 +604,7 @@ run_la_partial <- function(weights_file, tractor_prefix, ancestries, output_pref
             w <- Reduce(function(x, y) merge(x, y, by = c("ID", "A1"), all = TRUE), tabs)
             return(list(w = w, source = "prscsx"))
         }
-        if (length(files) == 1 && file.exists(files)) return(list(w = fread(files), source = "table"))
+        if (length(files) == 1 && file.exists(files)) return(list(w = fread(files), source = "table", meta = sumstats_meta(files)))
         stop("Cannot interpret --weights: ", spec)
     }
     lw <- load_weights(weights_file, ancestries)
@@ -566,8 +616,20 @@ run_la_partial <- function(weights_file, tractor_prefix, ancestries, output_pref
     is_tractor <- "P_JOINT" %in% names(w)
     if (lw$source == "prscsx") cat("  Using shrunk per-ancestry posterior weights (", nrow(w), " variants)\n", sep = "")
     if (is_tractor) {
-        n0 <- nrow(w); w <- w[!is.na(P_JOINT) & P_JOINT < opt$la_p_threshold]
-        cat("  Tractor-GENESIS weights: kept", nrow(w), "of", n0, "variants at P_JOINT <", opt$la_p_threshold, "\n")
+        sel_col <- "P_JOINT"
+        # a survival table of SURVIVAL_RELATEDNESS=spagrm (2 Dec 2026): its Tractor terms (the per-ancestry betas these
+        # weights are) were not tested, NA; refused rather than weighted with nothing
+        if (sumstats_p_joint_not_tested(lw$meta %||% character()))
+            stop("--weights ", weights_file, ": its P_JOINT and per-ancestry terms were not tested (its '## P_JOINT=' line: ",
+                 "SURVIVAL_RELATEDNESS=spagrm), so it has no per-ancestry betas to weight by; use a primary-model table")
+        if (sumstats_p_joint_is_fisher(lw$meta %||% character())) {
+            if (!"P_TOTAL" %in% names(w)) stop("--weights ", weights_file, ": its P_JOINT is Fisher's combination of the strata's ",
+                                                "(descriptive, its '## P_JOINT=' line) and it has no P_TOTAL to select variants on")
+            sel_col <- "P_TOTAL"
+            cat("  The weights file's P_JOINT is Fisher's combination of the strata's (descriptive): variants selected on P_TOTAL\n")
+        }
+        n0 <- nrow(w); w <- w[!is.na(get(sel_col)) & get(sel_col) < opt$la_p_threshold]
+        cat("  Tractor-GENESIS weights: kept", nrow(w), "of", n0, "variants at", sel_col, "<", opt$la_p_threshold, "\n")
         cat("  NOTE: raw betas without shrinkage; prefer per-ancestry PRS-CSx posterior weights when available\n")
     }
     if (nrow(w) == 0) stop("No variants left in weights")
@@ -579,12 +641,13 @@ run_la_partial <- function(weights_file, tractor_prefix, ancestries, output_pref
     if (any(is.na(wcols))) stop("No BETA_<anc> or BETA column for: ", paste(ancestries[is.na(wcols)], collapse = ","))
     if (any(wcols == "BETA")) cat("  WARNING: shared BETA used for", paste(ancestries[wcols == "BETA"], collapse = ","), "(no ancestry-specific effect)\n")
 
-    read_dose <- function(a, k) {
-        cands <- c(paste0(tractor_prefix, ".ancdose.", a, ".tsv.gz"), paste0(tractor_prefix, ".ancdose.", k, ".tsv.gz"),
-                   paste0(tractor_prefix, ".dosage.", a, ".txt.gz"), paste0(tractor_prefix, ".dosage.", k, ".txt.gz"))
-        f <- cands[file.exists(cands)][1]
-        if (is.na(f)) stop("No Tractor dosage file for ", a, " (tried ", paste(basename(cands), collapse = ", "), ")")
-        d <- fread(f)
+    # Which file holds which ancestry: by label, or numbered and mapped through --ancestry_index_map;
+    # never by position in --ancestries (bin/tractor_io.R)
+    index_map <- if (!is.null(opt$ancestry_index_map)) read_index_map(opt$ancestry_index_map) else NULL
+    read_dose <- function(a) {
+        r <- resolve_tractor_file(tractor_prefix, a, "dosage", index_map)
+        cat("  ", a, ": ", basename(r$path), " (", r$how, ")\n", sep = "")
+        d <- fread(r$path)
         info <- intersect(names(d), c("CHR", "CHROM", "#CHROM", "POS", "BP", "ID", "SNP", "REF", "ALT"))
         idn <- intersect(c("ID", "SNP"), names(d))[1]
         ids <- if (!is.na(idn)) as.character(d[[idn]]) else paste0(d[[1]], ":", d[[2]])
@@ -596,7 +659,7 @@ run_la_partial <- function(weights_file, tractor_prefix, ancestries, output_pref
     scores <- NULL; used <- list()
     for (k in seq_along(ancestries)) {
         a <- ancestries[k]
-        dd <- read_dose(a, k - 1)
+        dd <- read_dose(a)
         common <- intersect(w$ID, dd$ids)
         if (length(common) == 0) { cat("  ", a, ": no overlapping variants\n"); next }
         wa <- w[match(common, ID)]
@@ -669,7 +732,7 @@ calculate_scores <- function(weights_list, geno_prefix, output_prefix) {
             "--out", paste0(output_prefix, ".", anc, ".scores")
         )
 
-        system(cmd, ignore.stdout = TRUE)
+        run_checked(cmd, paste("plink2 --score", anc), ignore.stdout = TRUE)
 
         # Read scores
         score_out <- paste0(output_prefix, ".", anc, ".scores.sscore")
@@ -789,6 +852,17 @@ if (opt$validate && !is.null(opt$phenotype) && !is.null(opt$trait)) {
 
     # Load phenotype
     pheno <- fread(opt$phenotype)
+    validation_info <- list(trait = opt$trait)
+    # The GWAS's sub-cohort (SAMPLE_SUBSET), counted
+    if (!is.null(opt$sample_subset)) {
+        ss <- parse_sample_subset(opt$sample_subset)
+        if (!ss$column %in% names(pheno)) stop("--sample_subset: column '", ss$column, "' is not in ", opt$phenotype)
+        n0 <- nrow(pheno)
+        pheno <- pheno[as.character(get(ss$column)) %in% ss$values]
+        qc_account("prs_validation_sample_subset", n0, nrow(pheno), paste0("PRS validation ", opt$trait, ": ", ss$column, " in {", paste(ss$values, collapse = ","), "}"))
+        cat("Sample subset ", opt$sample_subset, ": ", n0, " -> ", nrow(pheno), " samples\n", sep = "")
+        validation_info$sample_subset <- opt$sample_subset
+    }
 
     # Find ID column
     id_cols <- c("IID", "sample_id", "FID", "ID")
@@ -797,9 +871,29 @@ if (opt$validate && !is.null(opt$phenotype) && !is.null(opt$trait)) {
     if (is.na(id_col)) {
         stop("No ID column found in phenotype file")
     }
+    # The owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026): left out as in the GWAS, counted
+    if (!is.null(opt$sample_exclusions)) {
+        sx <- sample_exclusion(as.character(pheno[[id_col]]), read_sample_exclusions(opt$sample_exclusions), opt$sample_exclusions)
+        n0 <- nrow(pheno)
+        pheno <- pheno[!as.character(get(id_col)) %in% sx$drop]
+        qc_account("prs_validation_sample_exclusion", n0, nrow(pheno), paste0("PRS validation ", opt$trait, ": ", sx$note))
+        cat("Sample exclusions:", sx$note, "\n")
+        validation_info$sample_exclusion <- sx$note
+    }
+    # Heterozygosity outliers (QC-3, 1 Dec 2026): left out as in the GWAS (--het_exclude outliers), counted
+    if (!opt$het_exclude %in% c("outliers", "none")) stop("--het_exclude must be outliers or none")
+    if (opt$het_exclude == "outliers" && is.null(opt$het_flags)) stop("--het_exclude outliers needs --het_flags")
+    if (!is.null(opt$het_flags)) {
+        hx <- het_exclusion(as.character(pheno[[id_col]]), read_het_flags(opt$het_flags), opt$het_exclude, opt$het_flags)
+        n0 <- nrow(pheno)
+        pheno <- pheno[!as.character(get(id_col)) %in% hx$drop]
+        qc_account("prs_validation_het_outliers", n0, nrow(pheno), paste0("PRS validation ", opt$trait, ": ", hx$note))
+        cat("Heterozygosity:", hx$note, "\n")
+        validation_info$heterozygosity <- hx$note
+    }
 
-    # Get trait column
-    if (!opt$trait %in% names(pheno)) {
+    # Get trait column (a survival trait is its time and event columns, e.g. efs_time / efs_event)
+    if (!opt$trait %in% names(pheno) && is.null(opt$time_col)) {
         stop("Trait '", opt$trait, "' not found in phenotype file")
     }
 
@@ -821,12 +915,100 @@ if (opt$validate && !is.null(opt$phenotype) && !is.null(opt$trait)) {
     prop_cols <- grep("^(EUR|AFR|AMR|EAS|SAS|NAT|HISP)(_prop|_frac)?$",
                       names(pheno), value = TRUE, ignore.case = TRUE)
 
-    # Check for survival data
-    time_cols <- c("time", "OS_time", "survival_time", "follow_up", "days", "months")
-    event_cols <- c("event", "status", "OS_status", "censored", "death")
-    time_col <- intersect(names(pheno), time_cols)
-    event_col <- intersect(names(pheno), event_cols)
+    # Survival data: the trait's own columns when given (--time_col / --event_col, as the SLURM
+    # path passes <trait>_time / <trait>_event); otherwise the old name search, kept for callers
+    # that pass neither.
+    if (!is.null(opt$time_col) || !is.null(opt$event_col)) {
+        if (is.null(opt$time_col) || is.null(opt$event_col)) stop("give both --time_col and --event_col")
+        missing_cols <- setdiff(c(opt$time_col, opt$event_col), names(pheno))
+        if (length(missing_cols) > 0) stop("survival column(s) not in the phenotype file: ", paste(missing_cols, collapse = ", "))
+        time_col <- opt$time_col; event_col <- opt$event_col
+    } else {
+        time_cols <- c("time", "OS_time", "survival_time", "follow_up", "days", "months")
+        event_cols <- c("event", "status", "OS_status", "censored", "death")
+        time_col <- intersect(names(pheno), time_cols)
+        event_col <- intersect(names(pheno), event_cols)
+    }
     is_survival <- length(time_col) > 0 && length(event_col) > 0
+    if (identical(opt$trait_type, "survival") && !is_survival) stop("--trait_type survival needs --time_col and --event_col")
+    # The GWAS's clock (--time_origin eoi): time - the landmark; a sample whose event or censoring is
+    # at or before it, or without it, is left out of the validation and counted (bin/landmark.R)
+    if (is_survival) {
+        validation_info$time_origin <- "diagnosis"
+        if (opt$time_origin == "eoi") {
+            tc <- time_col[1]; ec <- event_col[1]
+            if (!opt$eoi_col %in% names(pheno)) stop("--time_origin eoi: column '", opt$eoi_col, "' is not in ", opt$phenotype)
+            has_y <- !is.na(pheno[[tc]]) & !is.na(pheno[[ec]])
+            lm <- landmark_eoi(pheno[[tc]], pheno[[ec]], pheno[[opt$eoi_col]])
+            n_before <- sum(lm$excluded & has_y & !is.na(pheno[[opt$eoi_col]]))
+            n_no_eoi <- sum(lm$excluded & has_y & is.na(pheno[[opt$eoi_col]]))
+            note <- sprintf("%d with %s at or before %s, %d without %s", n_before, tc, opt$eoi_col, n_no_eoi, opt$eoi_col)
+            qc_account("prs_validation_landmark_eoi", sum(has_y), sum(has_y & !lm$excluded),
+                       paste0("PRS validation ", opt$trait, ": time origin = end of induction (", tc, " - ", opt$eoi_col, "); left out: ", note))
+            cat("Time origin: end of induction (", tc, " - ", opt$eoi_col, "); left out ", note, "\n", sep = "")
+            pheno[[tc]] <- lm$time
+            pheno <- pheno[!lm$excluded]
+            validation_info$time_origin <- paste0("end_of_induction (", tc, " - ", opt$eoi_col, "; left out: ", note, ")")
+        } else if (opt$time_origin != "diagnosis") stop("--time_origin must be diagnosis or eoi")
+    }
+    # The survival GWAS's children (RL-3, decided 1 Dec 2026): the validation of a survival trait keeps the children of
+    # the primary survival model of its analysis (POOLED: the validation is whole-cohort, its rows per ancestry group
+    # subsets of it): step 1a's unrelated set where that model is Cox on it, everyone where it is the frailty model (the
+    # validation's coxph has no kinship model: the relatives are treated as independent, said so). Binary and
+    # quantitative traits are unchanged.
+    if (is_survival && !is.null(opt$survival_relatedness)) {
+        if (!opt$survival_relatedness %in% c("auto", "unrelated", "frailty", "spagrm")) stop("--survival_relatedness must be auto, unrelated, frailty or spagrm")
+        no_kin <- "everyone, relatives kept: the validation's Cox model (C-index, hazard ratio) has no kinship model, so it treats them as independent"
+        if (opt$survival_relatedness %in% c("frailty", "spagrm")) {
+            # spagrm (2 Dec 2026): the GWAS kept everyone (SPAGRM corrects its P_TOTAL); the validation keeps them too
+            validation_info$relatedness <- paste0(opt$survival_relatedness, " (SURVIVAL_RELATEDNESS=", opt$survival_relatedness, "): ", no_kin)
+        } else {
+            if (is.null(opt$relatedness_decision)) stop("--survival_relatedness ", opt$survival_relatedness, " needs --relatedness_decision (step 1a's unrelated.counts.tsv)")
+            dec <- read_relatedness_decision(opt$relatedness_decision, opt$relatedness_analysis)
+            mism <- decision_matches(dec, opt$sample_subset, opt$het_exclude)
+            if (!is.null(mism)) stop(basename(opt$relatedness_decision), " was chosen for another analysis than this validation's (", mism, ")")
+            why <- sub(": the primary model is .*$", "", dec$reason)
+            if (dec$primary == "unrelated") {
+                keep <- read_kept(dec$kept_file, allow_empty = dec$n_candidates == 0)
+                n0 <- nrow(pheno)
+                pheno <- pheno[as.character(get(id_col)) %in% keep]
+                qc_account("prs_validation_unrelated_set", n0, nrow(pheno),
+                           paste0("PRS validation ", opt$trait, ": the survival GWAS's unrelated set of ", opt$relatedness_analysis, " (", basename(dec$kept_file), ")"))
+                validation_info$relatedness <- sprintf("unrelated (%s): the unrelated set of %s, %s, as the survival GWAS", why, opt$relatedness_analysis, basename(dec$kept_file))
+            } else {
+                validation_info$relatedness <- sprintf("frailty (%s): %s", why, no_kin)
+            }
+        }
+        cat("Relatives:", validation_info$relatedness, "\n")
+    }
+    # A binary trait (BINARY_RELATEDNESS, decided 2 Dec 2026: the survival rule): the binary GWAS's children of POOLED, the
+    # same way (the decision table's binary_primary): the unrelated set, or everyone with the GRM mixed model (said so)
+    if (!is_survival && !is.null(opt$binary_relatedness)) {
+        if (!opt$binary_relatedness %in% c("auto", "unrelated", "grm")) stop("--binary_relatedness must be auto, unrelated or grm")
+        no_kin_b <- "everyone, relatives kept: the validation's logistic model (AUC, odds ratio) has no kinship model, so it treats them as independent"
+        if (opt$binary_relatedness == "grm") {
+            validation_info$relatedness <- paste0("grm (BINARY_RELATEDNESS=grm): ", no_kin_b)
+        } else {
+            if (is.null(opt$relatedness_decision)) stop("--binary_relatedness ", opt$binary_relatedness, " needs --relatedness_decision (step 1a's unrelated.counts.tsv)")
+            dec <- read_relatedness_decision(opt$relatedness_decision, opt$relatedness_analysis)
+            if (is.na(dec$binary_primary) || dec$binary_primary == "none") stop(basename(opt$relatedness_decision), " carries no binary decision (rerun step 1a with BINARY_RELATEDNESS)")
+            mism <- decision_matches(dec, opt$sample_subset, opt$het_exclude)
+            if (!is.null(mism)) stop(basename(opt$relatedness_decision), " was chosen for another analysis than this validation's (", mism, ")")
+            why <- sub(": the primary model is .*$", "", dec$binary_reason)
+            if (dec$binary_primary == "unrelated") {
+                keep <- read_kept(dec$kept_file, allow_empty = dec$n_candidates == 0)
+                n0 <- nrow(pheno)
+                pheno <- pheno[as.character(get(id_col)) %in% keep]
+                qc_account("prs_validation_unrelated_set", n0, nrow(pheno),
+                           paste0("PRS validation ", opt$trait, ": the binary GWAS's unrelated set of ", opt$relatedness_analysis, " (", basename(dec$kept_file), ")"))
+                validation_info$relatedness <- sprintf("unrelated (%s): the unrelated set of %s, %s, as the binary GWAS", why, opt$relatedness_analysis, basename(dec$kept_file))
+            } else {
+                validation_info$relatedness <- sprintf("grm (%s): %s", why, no_kin_b)
+            }
+        }
+        cat("Relatives:", validation_info$relatedness, "\n")
+    }
+    validation_info$n_phenotype_rows <- nrow(pheno)
 
     # Determine trait type
     trait_values <- pheno[[opt$trait]]
@@ -860,7 +1042,9 @@ if (opt$validate && !is.null(opt$phenotype) && !is.null(opt$trait)) {
 
         # Merge with phenotype
         merged <- merge(pheno, scores, by.x = id_col, by.y = "#IID")
-        merged <- merged[!is.na(get(opt$trait))]
+        # a survival trait is its time and event columns (os_time / os_event): there is no column named after it, so
+        # the complete cases are those two (1 Dec 2026: get(opt$trait) stopped every survival validation here)
+        merged <- if (is_survival) merged[!is.na(merged[[time_col[1]]]) & !is.na(merged[[event_col[1]]])] else merged[!is.na(get(opt$trait))]
 
         if (nrow(merged) < 10) {
             cat("  Skipping - too few samples\n")
@@ -1076,6 +1260,9 @@ if (opt$validate && !is.null(opt$phenotype) && !is.null(opt$trait)) {
                sep = "\t")
 
         cat("\nValidation results saved to:", paste0(opt$output_prefix, ".validation.tsv"), "\n")
+        # the samples and the clock behind it (the GWAS writes the same as '##' lines above its tables)
+        fwrite(data.frame(key = names(validation_info), value = vapply(validation_info, function(x) as.character(x)[1], "")),
+               paste0(opt$output_prefix, ".validation_analysis.tsv"), sep = "\t")
 
         # ================================================================
         # BEST METHOD SELECTION (considering ancestry equity)

@@ -1,0 +1,233 @@
+# Summary statistics: what the GWAS writes
+
+This file describes the tables the Tractor-GENESIS step writes
+(`results/gwas/<trait>/<stratum>/chr<N>.tractor_genesis.*`, combined into
+`results/gwas/<trait>/<stratum>.sumstats.gz` and pooled into `POOLED.ivw_descriptive.sumstats.gz`).
+
+## Columns of a stratum's table
+
+Every effect is per **ALT** allele (`ALT` is the effect allele, `REF` the other). Order as written:
+
+| column | what |
+|---|---|
+| `STRATUM` | the stratum (`--stratum`); the first column |
+| `CHR`, `POS`, `ID`, `REF`, `ALT` | the variant, from the Tractor files (`ID` = `chr:pos:ref:alt`) |
+| `N` | samples in the test (complete cases; sporadic missing doses are mean-imputed; without the samples of the owner's exclusion list, `## sample_exclusion=`; without the bundle's heterozygosity outliers when they are left out, `## heterozygosity=`; for a survival or binary trait fitted on its analysis's unrelated set, members of that set only: `## relatedness=`) |
+| `MAC_STRATUM` | minor allele count in the stratum, `min(ALT, 2N - ALT)`; below `MAC_MIN` nothing is tested |
+| `EAF` | ALT allele frequency in the stratum, `ALT / 2N` |
+| `BETA_TOTAL`, `SE_TOTAL`, `P_TOTAL` | the **total-dose 1-df score test**: the summed ALT dose of all ancestries, no local-ancestry term, the same null model (CP-19). One effect per variant and stratum, the standard single-effect GWAS test; what MR-MEGA pools. With one ancestry it is the conditional test itself (`BETA_TOTAL` = `BETA_<anc>`) |
+| `STAT_JOINT`, `DF_JOINT`, `P_JOINT` | the joint test of all testable dose terms, given local ancestry (`DF_JOINT` = number of testable backgrounds; with one, `P_JOINT` = `P_<anc>`) |
+| `MAC_<anc>` | minor allele count on that background, `min(ALT_anc, haplotypes_anc - ALT_anc)`; its dose term is tested only at `MAC_MIN` or more |
+| `EAF_<anc>` | ALT frequency on that background, `ALT_anc / haplotypes_anc` (`NA` with no haplotypes) |
+| `BETA_<anc>`, `SE_<anc>`, `Z_<anc>`, `P_<anc>` | that background's dose effect, conditional on local ancestry and the other doses (one-step score estimate) |
+| `Q_HET`, `DF_HET`, `P_HET`, `I2` | covariance-aware heterogeneity of the background effects (`DF_HET` = testable backgrounds - 1) |
+| `P_JOINT_SCORE` | the k-df score test of the dose terms (chi-square). `P_JOINT` is this p unless it was replaced (30 Nov 2026) |
+| `P_JOINT_METHOD` | where `P_JOINT` came from, one method: `score`; `lrt` / `firth_lrt` (the likelihood-ratio refit, two or more dose terms, score p below `--joint_refit_p`; `firth_lrt (ML failed)` when coxph / glm failed); `spa_1df` / `1df` (one dose term: `P_JOINT` is that term's `P_<anc>`); `score (...)` when a refit was wanted but not possible (a GRM in the null, or the refit failed) |
+| `P_JOINT_ACAT` | Cauchy combination (ACAT) of the reported `P_<anc>` of the tested backgrounds: a cross-check column, used by no decision, filter or gate |
+| `P_TOTAL_NORMAL`, `P_<anc>_NORMAL` | the model-based normal p of the 1-df test, `2 Phi(-|BETA / SE|)`: a diagnostic beside the reported `P_TOTAL` / `P_<anc>` (which, for survival and binary traits, is the saddlepoint hybrid; `## spa=`) |
+| `EV_CARRIER_TOTAL`, `EV_CARRIER_<anc>` | events (survival) or cases (binary) among the carriers of the **minor** allele, overall / on that background (information; it also decides Firth for the joint refit); `NA` for a quantitative trait |
+| `TESTABLE_TOTAL`, `TESTABLE_<anc>` | the validity floor (`## validity_floor=`, from the null simulations in `tests/sim/`): 1 when the test's minor allele count (`MAC_STRATUM` / `MAC_<anc>`) reaches `VALID_MAC_MIN` (20) and the **expected** events / cases among the minor-allele carriers (carriers × events / N; not the observed `EV_CARRIER_*`, which depends on the association) reach `VALID_EVENTS_MIN` (1), else 0; `NA` when the test did not run. No p-value is changed or removed; the lists of hits read it (below) |
+| `TESTABLE_JOINT` | (1 Dec 2026, decision SP-3) the joint test's flag: 1 when every dose term it tests is testable (`TESTABLE_<anc>` 1 for each), else 0; `NA` when it did not run. Tractor tables only |
+| `SE_P_TOTAL`, `SE_P_<anc>` | (1 Dec 2026, decision SP-4) the SE that agrees with the reported p of that 1-df test, `\|BETA\| / Phi^-1(1 - P/2)`, so `2 Phi(-\|BETA / SE_P\|)` gives `P_TOTAL` / `P_<anc>` back. The saddlepoint changes p, not `BETA` / `SE`, so this is what the pooled file and the MR-MEGA inputs weight each stratum by; the model SE stays in `SE_TOTAL` / `SE_<anc>`. It is the model SE where none agrees with p: `BETA` = 0, `P` = 1 (an infinite SE would drop the stratum from a pooled estimate instead of counting it as a null effect), `P` = 0 (below double precision); the adapter counts those rows (`n_se_p_model` in `run_counts.tsv`). `NA` when the test did not run |
+
+With `--assoc_model standard` (`ASSOC_MODEL=standard`, the ancestry-stratified GWAS without local-ancestry
+terms) a table has only `STRATUM CHR POS ID REF ALT N MAC_STRATUM EAF BETA_TOTAL SE_TOTAL P_TOTAL
+P_TOTAL_NORMAL EV_CARRIER_TOTAL TESTABLE_TOTAL SE_P_TOTAL`, and is sorted on `P_TOTAL`. `P_TOTAL` is the same test as in a
+tractor table (identical values); `meta_analyze_strata.R` pools such tables (no `P_JOINT` to combine).
+
+**Each reported p-value comes from exactly one method** (docs/methods/SPA_CORRECTION.md): the 1-df `P_*` from
+the saddlepoint hybrid named in `## spa=`, `P_JOINT` as `P_JOINT_METHOD` says. Corrections are never layered or
+combined; `P_*_NORMAL`, `P_JOINT_SCORE` and `P_JOINT_ACAT` are there to be compared, `TESTABLE_*` to be read.
+
+**The validity floor in the lists of hits (decision SP-3, 1 Dec 2026).** Variants are tested from `MAC_MIN` and every
+table keeps them, with their flags. For a survival or binary trait (`## model=`) a variant enters a list of hits or lead
+SNPs only through a test whose flag is 1 (`P_TOTAL`: `TESTABLE_TOTAL`, `P_<anc>`: `TESTABLE_<anc>`, `P_JOINT`:
+`TESTABLE_JOINT`), and each list says how many it left out: the adapter's `significant.tsv`, `heterogeneous.tsv` and
+`<anc>_specific.tsv` (`## validity_floor_filter=`; `n_significant_untestable` in `run_counts.tsv`), the lead SNPs of
+`study_term_sensitivity.tsv` (`## n_excluded_untestable=`), `bin/filter_gwas_results.py` (its log and the locus table's
+`## validity_floor=` / `## n_excluded_untestable=`), `bin/lead_snp_comparison.sh` (a lead untestable in the primary
+model is left out; one untestable in the comparison model does not hold), `bin/mrmega_lead_snps.sh` (below) and STEP 2's
+`lead_snps_floor.tsv` (per stratum and P column: below `LEAD_SNP_P`, left out, listed; the run record's `lead_snps.tsv`
+and `summary.md`). `top_hits.tsv` stays the top 1000 by P, flags included. A quantitative trait, or a table without the
+flag column, is not filtered, and each says so.
+
+`BETA` columns are log odds ratios (binary `mrd`), log hazard ratios (`efs`, `os`) or trait units
+(quantitative), from a one-step score estimate: accurate near zero, conservative for large effects. The saddlepoint
+changes p-values, not `BETA` / `SE`: for a rare variant `Z_<anc>` (= `BETA / SE`) and `P_<anc>` no longer
+correspond through the normal distribution, and `P_<anc>_NORMAL` is the p that `Z_<anc>` implies.
+
+## The pooled file (`POOLED.ivw_descriptive.sumstats.gz`, `bin/meta_analyze_strata.R`)
+
+Per variant, over the strata that have it: `N` (summed), `N_STRATA`, `STRATA`; `BETA_TOTAL`,
+`SE_TOTAL`, `P_TOTAL` (the total-dose effect pooled; the file is sorted on `P_TOTAL`),
+`I2_STRATA_TOTAL`, `N_STRATA_TOTAL`, `METHOD` (`REML` with metafor, `IVW`, or `IVW (REML failed)`);
+`P_JOINT`, the strata's `P_JOINT` combined with Fisher's method (descriptive); per background
+`MAC_<anc>` (summed over the strata that contribute to that background's estimate only), `BETA_`,
+`SE_`, `Z_`, `P_<anc>`, `I2_STRATA_<anc>`, `N_STRATA_<anc>`; and `Q_HET_NAIVE`, `DF_HET_NAIVE`,
+`P_HET_NAIVE`, `I2_NAIVE`, a Cochran's Q across the pooled background estimates that ignores their
+covariance (named apart from the adapter's covariance-aware `Q_HET` / `P_HET` / `I2`). A variant
+(or a background) in fewer than two strata is not pooled: its estimates are `NA`. Each stratum is weighted by its
+`SE_P_TOTAL` / `SE_P_<anc>` (decision SP-4, 1 Dec 2026), so the pooled `SE_TOTAL` / `SE_<anc>` and `P_TOTAL` / `P_<anc>`
+follow from the strata's reported (corrected) p-values; when a stratum's table has no `SE_P_*` (written before
+1 Dec 2026) every stratum is weighted by its model SE, and the log and `## se_source=` say so. `TESTABLE_TOTAL` /
+`TESTABLE_<anc>` (decision SP-3): 1 when every stratum estimate pooled into it is testable, else 0; `NA` when not pooled.
+`##` lines: `strata`, `strata_skipped`, `backgrounds`, `method`, `sorted_on`, `P_JOINT`, `se_source`, `validity_floor`,
+`model`, `covariates`, `heterozygosity`, and for a survival trait `relatedness`, `study_term` and `study_groups` (one line
+each when the strata agree, `<key>_<stratum>` otherwise). A reader
+that picks a P column by default (the QQ / Manhattan / regional plots and the Nextflow lambda and Miami
+steps, all through `bin/sumstats_utils.R`; `bin/filter_gwas_results.py`, the local-ancestry PRS fallback,
+GxG hit selection, the Nextflow region and MAGMA steps) reads the `## P_JOINT=` line: on this file it takes
+`P_TOTAL` and refuses an explicit `P_JOINT` (30 Nov 2026).
+
+## The study term's tables (survival traits with `COX_STUDY_TERM`, 1 Dec 2026)
+
+The adapter writes, next to a stratum's results (`results/gwas/<trait>/<stratum>/chr<N>.*`), and STEP 2 gathers per trait
+(`results/gwas/<trait>/*.tsv`, every analysed stratum; the groups and merges from chromosome 1, which every chromosome
+repeats; the sensitivity rows from every chromosome):
+
+| file | rows | columns |
+|---|---|---|
+| `study_groups.tsv` | one per study group among the analysed children | `STRATUM TRAIT STUDY_TERM study_group n events enrol_start enrol_end group group_n group_events`: the study group's children and events, its enrolment period (`NA` when no merge was needed, so the periods were not read), the group it is in after the merges, and that group's children and events |
+| `study_merges.tsv` | one per merge (header only when none) | `STRATUM TRAIT step merged merged_events merged_period into into_events into_period overlap_years overlap_share gap_years rule new_group new_events new_period`: the group merged, the one it joined, the years of overlap of their periods (`NA` when they do not overlap) or the gap between them (`NA` when they do), why (`rule`: which group went first and which tie-break chose the target), and the merged group |
+| `study_term_sensitivity.tsv` | one per lead SNP (`P_TOTAL` or `P_JOINT` below `LEAD_SNP_P` in the main model; with `VARIANT_INCLUDE`, every listed variant) | `STRATUM CHR POS ID REF ALT N MAC_STRATUM EAF`, then `BETA_TOTAL SE_TOTAL P_TOTAL` (and `P_JOINT`, tractor model) under the main form, then under the other form, with the suffix `_STUDY_STRATA` (Cox stratified on the study group) or `_STUDY_COVARIATE` (the study group as a factor covariate), then `SAME_DIRECTION` (yes / no / NA: `BETA_TOTAL` of the same sign, neither 0) and `TESTABLE_TOTAL`. `##` lines: per chromosome the stratum, `n`, `n_events`, both models, the selection, the study groups, both covariate lists and the sensitivity null's warnings; per trait the forms, the strata gathered and the selection |
+
+## The MR-MEGA input (`bin/sumstats_to_mrmega.py`)
+
+One file per stratum, `results/mrmega/<trait>/<S>.mrmega_in.tsv`, MR-MEGA's column names:
+
+| column | from |
+|---|---|
+| `MARKERNAME` | `ID` |
+| `CHROMOSOME`, `POSITION` | `CHR` (without `chr`), `POS` |
+| `EA`, `NEA` | `ALT`, `REF` |
+| `EAF`, `N` | `EAF`, `N` |
+| `BETA`, `SE` | `BETA_TOTAL`, and `SE_P_TOTAL`, the SE that agrees with the corrected `P_TOTAL` (decision SP-4, 1 Dec 2026; a table written before then gives `SE_TOTAL`, and the header and the log say so); rows without them are left out; MR-MEGA runs with `--qt` |
+
+Its `##` lines name the sources (`beta_source=BETA_TOTAL`, `se_source=SE_P_TOTAL (...)`, `ea=ALT`,
+`nea=REF`, the input file, the stratum) and how many rows passed the orientation check: with the
+bundle's `.bim` (`--variants`), every row found there (by chromosome, position and allele pair)
+must have `NEA` = its ref and `EA` = its alt, or the conversion stops. MR-MEGA is given copies
+without the `##` lines. `slurm/submit_mrmega.sh` writes `<trait>.mrmega.result.tsv` (K >= 3 strata;
+`##` lines: method, pc_axes, K, strata, beta_source, se_source) or, for K = 2, `<trait>.fixed_effect.tsv`
+("pc_axes=0: fixed-effect meta-analysis, not MR-MEGA"; columns `MARKERNAME CHROMOSOME POSITION EA NEA N
+BETA SE P N_STRATA`; a variant in one stratum only, `N_STRATA` 1, is not pooled: `BETA`, `SE`, `P` are `NA`,
+as in the pooled file). `bin/mrmega_lead_snps.sh` reads either layout by column name.
+
+Beside each result, `<trait>.testable.tsv` (decision SP-3, 1 Dec 2026): one row per variant, `MARKERNAME N_STRATA
+N_UNTESTABLE UNTESTABLE_STRATA TESTABLE`, where `TESTABLE` is 1 only when every stratum estimate that entered the
+meta-analysis is testable (its `TESTABLE_TOTAL` 1) and `UNTESTABLE_STRATA` names the others (`none`); `##` lines: the
+strata's `model`, the rule, the trait (from the per-stratum `<S>.testable.tsv`). `bin/mrmega_lead_snps.sh` keeps a lead of
+a survival or binary trait only when its `TESTABLE` is 1, names and counts the others (log and the list's `#` line), and
+refuses a result without this file unless `--no_validity_floor`.
+
+## Genotype dose: hard calls in every stratum, including k = 1
+
+One rule for every stratum (decision M-06):
+
+- The allele dose an ancestry term carries is the **hard-call** count of ALT alleles on that
+  ancestry's haplotypes, from the phased genotypes (`GT`) that local ancestry was called on: the
+  Tractor `dosage` files, 0, 1 or 2 per sample, alongside the `hapcount` files (the number of
+  haplotypes of that ancestry, 0, 1 or 2).
+- This holds for a stratum with one ancestry (k = 1, e.g. EUR) too: its single dose term is the
+  hard-call genotype from the same phased calls. It does **not** switch to the imputed dosage
+  (`FORMAT/DS` of the dosage VCFs), so a k = 1 stratum's effect sizes are on the same scale as the
+  ancestry-specific effects of a k = 2 or 3 stratum, and the pooled meta-analysis combines like
+  with like.
+- The imputed dosages (`FORMAT/DS`, and the per-haplotype `FORMAT/HDS`) stay in the handoff bundle
+  for reporting and for any later dosage-based analysis; no step of this pipeline reads them into a
+  model.
+- Consequence to state in methods: imputation uncertainty is not carried into the effect
+  estimates (a hard call is used where the imputed dosage was, say, 1.4). Quality filtering
+  happened upstream with MagicalRsq-X (`docs/HANDOFF_CONTRACT.md`, rule 5).
+
+## One sample key
+
+The `.fam` IID is the only sample key (`docs/HANDOFF_CONTRACT.md`, rule 1): VCF header sample IDs,
+`.fam` IID and `phenotypes.tsv` IID / `sample_id` must agree. `bin/check_handoff_bundle.sh` refuses a
+bundle where they do not, with `sample ID mismatch: <file> vs fam: ...`, and names PLINK's FID_IID
+VCF export (sample names such as `F_S001_S001`) when that is the cause. With `--qc-dir` (or
+`GWAS_QC_DIR` set) it also files `handoff_sample_ids` (PASS or FAIL) and a sample-accounting row.
+
+## `## key=value` lines
+
+A table may start with lines `## key=value` (no tab in them) before its column header:
+
+| key | written by | value |
+|---|---|---|
+| `stratum`, `trait`, `model`, `n` | the adapter, every table | the stratum, the trait, the model (binary, quantitative, survival) and the samples in the null model |
+| `n_events` / `n_cases` | the adapter, every table of a survival / binary trait | the events (`<event column>` = 1) / cases among those samples (30 Nov 2026) |
+| `method` | the adapter, every table | the tests (conditional Tractor score test + total-dose 1-df test) and the null model actually fitted (GENESIS logistic / linear, with or without the GRM; Cox with coxme frailty on the GRM as given, Breslow ties, or Cox without it) |
+| `assoc_model` | the adapter, every table (30 Nov 2026) | `tractor (...)` or `standard (...)` (`--assoc_model`) |
+| `spa` | the adapter, every table | the 1-df correction: `retrospective SPA (SPAmix-local ...)` (survival default), `empirical SPA (SPACox ...)`, `fastSPA (Bernoulli ...)` (binary), `SPAGRM (Xu et al. 2025, PMID 39915470; R package GRAB <version>) for P_TOTAL ...` (`SURVIVAL_RELATEDNESS=spagrm`, 2 Dec 2026: there `P_TOTAL_NORMAL` is the normal p of the Cox information's z, which treats the relatives as independent), or `none: normal approximation` (quantitative, or switched off), with the cutoff |
+| `p_joint` | the adapter, tractor tables | how `P_JOINT` is made: the score test, the refit threshold and method (coxph / glm, Firth rule), or why there is no refit; `not tested (SURVIVAL_RELATEDNESS=spagrm ...)` under SPAGRM |
+| `tractor_terms` | the adapter, tractor tables of `SURVIVAL_RELATEDNESS=spagrm` (2 Dec 2026), after `p_joint` | why the Tractor terms are `NA`: SPAGRM tests one genotype per variant (the total dose, `P_TOTAL`); `BETA` / `SE` / `Z` / `P_<anc>` and their `_NORMAL`, `SE_P_`, `EV_CARRIER_` and `TESTABLE_` columns, `P_JOINT`, `P_HET` and `I2` have no published SPAGRM form, so they are not tested rather than tested with a correction that treats relatives as independent; `MAC_<anc>` and `EAF_<anc>` are kept |
+| `P_JOINT` | the adapter, tractor tables of `SURVIVAL_RELATEDNESS=spagrm` (2 Dec 2026), after `tractor_terms` | `not tested (SURVIVAL_RELATEDNESS=spagrm: the Tractor terms are NA, ## tractor_terms=); P_TOTAL is this table's test`: the machine-readable line (as the pooled file's `## P_JOINT=Fisher ...`) from which every reader that picks a P column (`bin/sumstats_io.R` / `sumstats_utils.R`: the plots; `filter_gwas_results.py`; GxG; the Nextflow fine-mapping, MAGMA and GxG modules) takes `P_TOTAL`, refuses an explicit `P_JOINT`, and STEP 2 plots no `P_JOINT` QQ; the LA-PRS refuses such a table (no per-ancestry betas) |
+| `validity_floor` | the adapter, every table; `meta_analyze_strata.R` (pooled file: the all-strata rule) | the `TESTABLE_*` rule (MAC and events / cases among carriers) |
+| `validity_floor_filter` | the adapter's `significant.tsv`, `heterogeneous.tsv`, `<anc>_specific.tsv` (1 Dec 2026, SP-3) | which flag each list's P column was read through, and how many variants were left out as untestable; for a quantitative trait, `not applied` |
+| `se_source` | `meta_analyze_strata.R` (pooled file), `sumstats_to_mrmega.py`, `submit_mrmega.sh` (1 Dec 2026, SP-4) | the SE each stratum was weighted by: `SE_P_TOTAL` / `SE_P_<anc>` (p-consistent), or the model SE when an input had none |
+| `null_warnings` | the adapter, only when the null fit warned | the fit's warnings, ` \| `-separated (e.g. coxph's "coefficient may be infinite", with the covariate named) |
+| `relatedness` | the adapter, every survival table (1 Dec 2026; decisions GW-11, RL-1, auto) and every binary table with `BINARY_RELATEDNESS` (2 Dec 2026), after `validity_floor`; `meta_analyze_strata.R` (pooled file) | which model handled relatives, and why: the model's word first (`unrelated`, `frailty`, `none`), then, in brackets, the reason from step 1a's decision table (the analysis's share removed and the rule), then the model in words. E.g. `unrelated (SURVIVAL_RELATEDNESS=auto: 2 of 812 candidates (0.25 %) leave the unrelated set at kinship > 0.0884, at most SURVIVAL_REMOVED_WARN_SHARE 0.05 (5.00 %)): Cox (coxph) on this analysis's unrelated set unrelated.EUR.kept.txt: of each pair with kinship > 0.0884 (2nd degree or closer) one sample was removed before any fit, among this analysis's candidates, without the phenotypes (ties: the lower call rate, then the seeded random pick, seed 20261201); no GRM in the null`, or `frailty (SURVIVAL_RELATEDNESS=auto: 60 of 800 candidates (7.50 %) would leave ..., more than ...): Cox mixed model (coxme) with a frailty on the GRM, every sample, relatives kept; no joint-test refit, and the saddlepoint's CGF ignores the relatedness (SPAGRM, PMID 39915470, ...)`; with an explicit `SURVIVAL_RELATEDNESS=unrelated` / `frailty` the bracket says so. `spagrm (SURVIVAL_RELATEDNESS=spagrm): Cox (coxph) on every sample, relatives kept, no frailty; P_TOTAL by SPAGRM (GRAB <version>) on the sparse GRM of <GRM file> above 0.05 (<pairs> related pair(s) among <n> samples in <k> families (size: ...)) and the pairwise IBD probabilities (<source>); no joint-test refit, the Tractor terms not tested` (2 Dec 2026). A **binary** table carries the line too since 2 Dec 2026 (`BINARY_RELATEDNESS`): `unrelated (BINARY_RELATEDNESS=auto: ... at most ...): logistic regression (the GENESIS null without the GRM) on this analysis's unrelated set ...; no GRM in the null, so the fastSPA saddlepoint and the joint-test refit apply`, or `grm (BINARY_RELATEDNESS=auto: ... more than ...): the GENESIS logistic mixed model with the GRM, every sample, relatives kept; P_JOINT is the score test, uncorrected: there is no likelihood-ratio refit with a GRM ...`. The share is the analysis's, so every chromosome of a stratum carries the same line, and the pooled file one line per stratum when they differ (`relatedness_<stratum>`). Without `--survival_relatedness` (a run by hand): `frailty on the GRM (coxme), every sample ...` or `none: ...`. Quantitative tables, and binary tables without `--binary_relatedness` (a run by hand), have no such line (the GRM in the GENESIS null, unchanged) |
+| `heterozygosity` | the adapter, every table (1 Dec 2026; QC-3), after `sample_subset`; `meta_analyze_strata.R` (pooled file) | the bundle's heterozygosity outliers among the analysis's samples: `outliers excluded (robust \|z\| > 4 within the GrafAnc group): 2 of 812 (1 outlier_high_F, 1 outlier_low_F); the review group (3 < \|z\| <= 4) kept: 5; heterozygosity_flags.tsv` (`HET_OUTLIERS=exclude`), `everyone kept (HET_OUTLIERS=keep, the sensitivity arm): ...` (`keep`), or `not applied: no --het_flags ...` |
+| `sample_exclusion` | the adapter, every table of a run with a list (2 Dec 2026; none without one, as `sample_subset`), after `sample_subset`, before `heterozygosity`; `meta_analyze_strata.R` (pooled file: `sample_exclusion_<stratum>`, as each stratum counts its own) | the owner's sample exclusions (`EXCLUDE_SAMPLES`, below): `EXCLUDE_SAMPLES excluded_samples.tsv: 3 sample(s) listed (ids md5 <32 hex>); 1 of them among the 812 samples here, left out`. The md5 is of the listed IDs, sorted and unique, one per line: STEP 2b (`slurm/submit_mrmega.sh`) refuses a stratum's table whose md5 is not this launch's list (a table without the line passes only when this launch has no list) |
+| `study_term` | the adapter, every survival table (1 Dec 2026), after `relatedness`; `meta_analyze_strata.R` (pooled file) | the study term of the main model, in words, and the sensitivity form fitted for the lead SNPs: `strata (the main model, decided 1 Dec 2026): Cox stratified on study_group, a baseline hazard per study group and one SNP effect from all of them; sensitivity, for the lead SNPs (study_term_sensitivity.tsv): study_group as a factor covariate (reference: the largest group)` (`COX_STUDY_TERM=strata`), `covariate (the main model): ...` (`=covariate`), `strata on study_group: a no-op here, one study group ...`, or `none: no study term ...` (`=none`, or `--study_term` not given: the Nextflow path). The same in every stratum (except a no-op), so the pooled file keeps it once |
+| `study_groups` | the adapter, every survival table (1 Dec 2026), the last line; `meta_analyze_strata.R` (`study_groups_<stratum>`) | the study groups the model used, after any merge, each with its children and events, the number of merges with `MIN_EVENTS_PER_STUDY` (and the periods file), and, for the covariate form, the factor's reference group; e.g. `COG_P9900 (n=60, events=37); SJ_TXV (n=40, events=31); COG_AALL0232_0331+REDIAL (n=60, events=32); 1 merge at MIN_EVENTS_PER_STUDY=10 (enrolment periods from study_periods.tsv; each merge in study_merges.tsv)`; `not used (no study term)` without one. The same on every chromosome of a stratum (the combine step checks it), per stratum in the pooled file |
+| `covariates` | the adapter, every table; kept once by the combine step; `meta_analyze_strata.R` | the covariate list the null model used, global-ancestry columns included (`none` when there are none); `covariates_<stratum>` per stratum in the pooled file when the strata differ |
+| `strata` | `meta_analyze_strata.R` (pooled file) | the strata pooled |
+| `model` | `meta_analyze_strata.R` (pooled file; 1 Dec 2026) | the strata's model line, carried so the readers of the pooled file know whether the validity floor applies |
+| `method`, `sorted_on`, `P_JOINT` | `meta_analyze_strata.R` (pooled file) | how it pooled (IVW fixed effect, or metafor REML random effects), the column it is sorted on, and what its `P_JOINT` is (Fisher's combination) |
+| `strata_skipped` | `meta_analyze_strata.R` (pooled file) | the strata left out because they were skipped below `MIN_STRATUM_N` (`none` when none) |
+| `backgrounds` | `meta_analyze_strata.R` (pooled file) | the ancestry backgrounds pooled (from the `BETA_<anc>` columns) |
+
+`data.table::fread` skips these lines by itself; `bin/sumstats_io.R` reads them
+(`sumstats_meta()`) and writes them (`fwrite_sumstats()`); `bin/sumstats_utils.R` (the plots' reader) and
+`bin/filter_gwas_results.py` skip them by count and read the `## P_JOINT=` line.
+
+## Step 0's sex review (`results/qc/sex_review.tsv`, 2 Dec 2026)
+
+Written by the launcher (`slurm/submit_full_pipeline.sh`, step 0's bundle intake) at every launch that is not a dry run,
+always (header only when nothing is to review, or the bundle has no sex check), so a review of another bundle is never
+left behind; a copy goes into the run record (`results/run_record/<run_id>/sex_review.tsv`). One file for every
+`RUN_LABEL`, as step 0's other outputs (`results/pcair/`, `results/strata/`). **Nobody is removed by it**: the owner
+reads it and chooses, with `EXCLUDE_SAMPLES` (below). `docs/WORKFLOW.md` section 10, "Step 0".
+
+It compares the harmonization run's sex check (the bundle's `qc/sex_check.tsv`: per sample, the sex from the genotypes of
+its own chip's chromosome X against the reported sex upstream; `docs/HANDOFF_CONTRACT.md`) with the phenotype file's sex
+(`SEX_COL`, default `sex`, coded per `SEX_CODES`, default `male:1,female:2`; `NA` or empty is unknown, and a value the codes
+do not name stops the launch). A sample is listed when
+
+- the harmonization check flagged it (`sex_check_status` `PROBLEM`: its genotype sex is not the reported sex, or is
+  ambiguous), or
+- its genotype sex (`male`, `female`, or `ambiguous`: chromosome X F between the female and the male cut-offs upstream)
+  is not the phenotype file's `male` / `female`.
+
+Not compared, so never listed for it: `TOO_FEW_X_SNPS` (too few informative X SNPs: no genotype sex) and a sample whose
+phenotype sex is unknown. `## key=value` lines come first: `table`, `rule`, `sex_check` (the file read, or why there is
+none), `phenotype` (the file, `SEX_COL`, `SEX_CODES`), `counts` (the line of the launch log and of `params.tsv`'s
+`SEX_REVIEW`), `run`, `next` (how to exclude). Then the columns:
+
+| column | what |
+|---|---|
+| `sample_id` | the sample (the `.fam` IID) |
+| `platform` | the genotyping chip whose chromosome X gave the genotype sex |
+| `genotype_sex` | `male`, `female` or `ambiguous`, from the chip's chromosome X (upstream `plink --check-sex`) |
+| `phenotype_sex` | `male`, `female` or `unknown` from `SEX_COL` and `SEX_CODES`; `not in the phenotype file` when it has no row |
+| `reported_sex`, `reported_sex_source` | what the harmonization check compared with (`male`, `female`, `unknown`; from `reported_sex_file`, `fam` or `none`) |
+| `F`, `x_snps`, `y_calls` | the chromosome X inbreeding coefficient, the informative X SNPs called for the sample, its called Y genotypes (`NA`: no Y SNP on the chip) |
+| `sex_check_status` | the harmonization status: `PROBLEM`, `OK`, `NO_REPORTED_SEX` |
+| `flagged_by` | `sex_check` (the harmonization check only: the phenotype file agrees with the genotypes, or has no sex for it), `phenotype` (the phenotype file only), `both` |
+| `reason` | in words, e.g. `flagged by the harmonization sex check: the genotypes say male (chromosome X F 0.99), but the reported sex is female (from the input .fam); the phenotype file says male (sex = 1), as the genotypes do`, or `the genotypes say male (chromosome X F 0.95), but the phenotype file says female (sex = 2); the harmonization sex check did not flag it (OK: the reported sex is male, from the input .fam)` |
+
+## The sample exclusion list (`EXCLUDE_SAMPLES`, 2 Dec 2026)
+
+A plain text file: one sample ID per line, the first word; the rest of the line, after a tab or a space, is its reason
+(optional); `#` lines and blank lines are ignored; a first line `sample_id reason` (or `IID ...`) is a header. An ID
+twice is refused. `bin/make_exclusion_list.sh` writes it from the sex review (`--all`, or `--ids A,B,...`; `--append`
+adds), header `sample_id<TAB>reason` and the review's reason for each unless `--reason` gives one. The launcher reads it
+as every step does (`bin/slurm_utils.sh` `exclusion_rows`, `bin/qc_assert.R` `read_sample_exclusions`), refuses an ID
+that is not a sample of the bundle (its `.fam`), and writes the list it applies into the run record,
+`excluded_samples.tsv`: `##` lines (`table`, `source` and who set it, `n`, `ids_md5`, `cohort`), then `sample_id reason`
+(`(no reason given)` where there was none). Every job of the launch reads that copy (`GWAS_EXCLUDE_FILE`). The listed
+samples leave the GWAS (accounting step `sample_exclusion`, `## sample_exclusion=` above every table, `n_excluded_samples`
+in `run_counts.tsv`), the unrelated sets of step 1a (not candidates), GxG (`gxg_sample_exclusion`, `sample_exclusion` in
+`<prefix>.gxg.analysis.tsv`) and PRS validation (`prs_validation_sample_exclusion`, `sample_exclusion` in
+`<prefix>.validation_analysis.tsv`).
