@@ -673,7 +673,8 @@ stratum a single `chr<N>.ancdose.<anc>.tsv.gz` (the summed hard-call dose) and n
 `<stratum>.sumstats.gz` exists, and uses `pc_axes = min(K-2, MRMEGA_PCS)` (default 3): K = 2 is a
 fixed-effect meta-analysis, not MR-MEGA, and says so in its output header; K < 2 excludes the
 trait, and the log says why. `DRY_RUN=1 bash slurm/submit_mrmega.sh <trait>` prints the decision.
-Its per-stratum input (one effect per variant: `BETA_TOTAL` / `SE_TOTAL`, the total-dose test) comes
+Its per-stratum input (one effect per variant: `BETA_TOTAL`, the total-dose test, with `SE_P_TOTAL`, the SE that
+agrees with its corrected p; `SE_TOTAL` for a table written before 1 Dec 2026) comes
 from `bin/sumstats_to_mrmega.py` (CP-19), which checks EA = ALT / NEA = REF against the bundle's
 `.bim`; results go to `results/mrmega/<trait>/` (`docs/SUMSTATS_SCHEMA.md`). The launcher needs `SLURM_PARTITION` and `SLURM_ACCOUNT` in
 the environment and puts them on every sbatch line, with absolute log paths under `LOG_DIR`
@@ -1063,16 +1064,20 @@ Recorded here so that what is missing is not mistaken for what is done. Each ite
   `SE_TOTAL` / `SE_<anc>`. The Nextflow `MR_MEGA` module hands MR-MEGA the sumstats files as they are (it does not use
   `bin/sumstats_to_mrmega.py`), so neither the p-consistent SE nor the lead list's floor reaches that route. (5) The Nextflow path does not pass `--assoc_model` or the correction switches: it runs the
   adapter's defaults (tractor, retrospective / fastSPA, refit at 1e-4), as the SLURM defaults.
-- **Ancestry-specific tests with relatives, all three trait types: designed, not built (4 Dec 2026;
-  `docs/DESIGN_ANCESTRY_SPECIFIC_TESTS_ACROSS_TRAITS.md`).** One plan: everyone in the analysis with the trait's
-  mixed-model null (GENESIS linear or logistic, coxme for survival), the same Tractor score test, one skew correction for
-  all three (the retrospective per-background saddlepoint, SPAmix-local's, conditional on each background's allele
-  count) with a variance adjustment for relatives computed from the related pairs (SPAGxE+'s, made per background);
-  `P_JOINT` the Cauchy combination; exact refits (GENESIS, coxme) at the hits, which give the effect sizes to publish;
-  the unrelated set as the one sensitivity analysis. Today, with relatives: the survival frailty route treats the
-  predicted frailties as known, so its one-step estimates are shrunk toward zero (its p-values are not affected); MRD
-  level has no saddlepoint and no unrelated-set arm; the joint test on a GRM null has no refit and no correction; and
-  "related" has four definitions. Phases, checks and the owner's decisions: the note's section 8 and its final list.
+- **Ancestry-specific and ancestry-stratified tests with relatives, all three trait types: designed, not built (4 Dec
+  2026; `docs/DESIGN_ANCESTRY_SPECIFIC_TESTS_ACROSS_TRAITS.md`).** Two analyses from one null model per analysis: A, the
+  per-background score test given local ancestry (Tractor-Mix's statistic; GENESIS's null for MRD and MRD level,
+  coxme's for EFS and OS), and B, the total-dose test per ancestry stratum, then MR-MEGA. The relatives rule stays as
+  decided (`auto` for MRD, EFS and OS; MRD level on the GENESIS mixed model), and so do the 1-df corrections (the normal
+  p for MRD level, fastSPA for MRD, the retrospective saddlepoint for survival). To build: `coxme_ops`, the frailty
+  model's variance in the scan (today the frailty route treats the predicted frailties as known, so its one-step
+  estimates are shrunk toward zero; its p-values are not affected); a relatives variance ratio for the survival
+  saddlepoint (per background in A, on the total dose in B); the Cauchy combination as `P_JOINT`, if the owner agrees
+  (today the joint test on a GRM null has no refit and no correction); `P_HET` with the p-consistent covariance;
+  GENESIS and coxme refits at the hits, which give the effect sizes to publish; and an unrelated-set arm for MRD level.
+  Null simulations come first and must meet numeric targets (observed / expected false positives within stated bands
+  at 1e-4 per MAC bin and background, at 1e-5 and at 1e-6) before anything is switched on. Phases, checks and the
+  owner's three questions: the note's sections 3 and 11 and its final list.
 - **Untested here**: the quantitative (`mrd_level`) null needs GENESIS and the stratified Cox null
   with a GRM needs coxme; neither is installed in the test environment, so those two paths are covered
   by the unit tests of `cox_ops` and by the dry runs, not by an end-to-end adapter run. The same holds for the
