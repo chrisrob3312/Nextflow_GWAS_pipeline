@@ -108,8 +108,8 @@ VALID_EVENTS_MIN = 1
 # A standard Cox model assumes the people are independent. With few relatives, leaving one of each related pair
 #   out costs little power and makes the saddlepoint correction and the joint-test refit valid (both assume
 #   unrelated people); with many, the Cox frailty model on everyone (the GRM) is the better primary model
-#   (docs/methods/SPA_CORRECTION.md, section 8 item 6; docs/WORKFLOW.md, section 3). Binary and quantitative traits
-#   keep the GRM in their GENESIS null either way.
+#   (docs/methods/SPA_CORRECTION.md, section 8 item 6; docs/WORKFLOW.md, section 3). Binary traits follow the same
+#   rule since 2 Dec 2026 (BINARY_RELATEDNESS, below); quantitative traits keep the GRM in their GENESIS null either way.
 # Step 1a (bin/unrelated_set.R) chooses an unrelated set WITHIN EACH ANALYSIS, before any survival fit: each ancestry
 #   stratum of the launch (within its SAMPLE_SUBSET, without the heterozygosity outliers it leaves out) and POOLED
 #   (everyone), so nobody is dropped for a relative who is not in that analysis. Repeatedly the person with the most

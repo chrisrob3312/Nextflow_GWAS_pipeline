@@ -1063,6 +1063,16 @@ Recorded here so that what is missing is not mistaken for what is done. Each ite
   `SE_TOTAL` / `SE_<anc>`. The Nextflow `MR_MEGA` module hands MR-MEGA the sumstats files as they are (it does not use
   `bin/sumstats_to_mrmega.py`), so neither the p-consistent SE nor the lead list's floor reaches that route. (5) The Nextflow path does not pass `--assoc_model` or the correction switches: it runs the
   adapter's defaults (tractor, retrospective / fastSPA, refit at 1e-4), as the SLURM defaults.
+- **Ancestry-specific tests with relatives, all three trait types: designed, not built (4 Dec 2026;
+  `docs/DESIGN_ANCESTRY_SPECIFIC_TESTS_ACROSS_TRAITS.md`).** One plan: everyone in the analysis with the trait's
+  mixed-model null (GENESIS linear or logistic, coxme for survival), the same Tractor score test, one skew correction for
+  all three (the retrospective per-background saddlepoint, SPAmix-local's, conditional on each background's allele
+  count) with a variance adjustment for relatives computed from the related pairs (SPAGxE+'s, made per background);
+  `P_JOINT` the Cauchy combination; exact refits (GENESIS, coxme) at the hits, which give the effect sizes to publish;
+  the unrelated set as the one sensitivity analysis. Today, with relatives: the survival frailty route treats the
+  predicted frailties as known, so its one-step estimates are shrunk toward zero (its p-values are not affected); MRD
+  level has no saddlepoint and no unrelated-set arm; the joint test on a GRM null has no refit and no correction; and
+  "related" has four definitions. Phases, checks and the owner's decisions: the note's section 8 and its final list.
 - **Untested here**: the quantitative (`mrd_level`) null needs GENESIS and the stratified Cox null
   with a GRM needs coxme; neither is installed in the test environment, so those two paths are covered
   by the unit tests of `cox_ops` and by the dry runs, not by an end-to-end adapter run. The same holds for the
