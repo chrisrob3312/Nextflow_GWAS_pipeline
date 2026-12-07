@@ -83,6 +83,33 @@ else
 fi
 
 # ============================================================================
+# STEP 0b: Tractor inputs (local ancestry -> per-ancestry dosages) per stratum
+# ============================================================================
+# RFMix v2 .msp.tsv by default; LAI_FORMAT=flare converts FLARE .anc.vcf.gz first.
+# Skip with SKIP_TRACTOR_INPUTS=true when data/tractor/<stratum>/ is already built.
+echo ""
+echo "STEP 0b: Submitting Tractor input preparation (LAI format: ${LAI_FORMAT:-rfmix})..."
+TRACTOR_DEP=""
+if [[ "${SKIP_TRACTOR_INPUTS:-false}" != "true" ]]; then
+    for stratum in "${STRATA[@]}"; do
+        cmd="LAI_FORMAT=${LAI_FORMAT:-rfmix} sbatch --parsable ${SCRIPT_DIR}/prepare_tractor_inputs.sh ${stratum}"
+        if [[ "$DRY_RUN" != "--dry-run" ]]; then
+            j=$(eval "$cmd"); TRACTOR_DEP="${TRACTOR_DEP}:${j}"
+            echo "  ${stratum}: Job ID ${j} (22 chromosomes)"
+        else
+            echo "  [DRY-RUN] $cmd"
+        fi
+    done
+else
+    echo "  Skipped (SKIP_TRACTOR_INPUTS=true)"
+fi
+# GWAS waits for PC-AiR and for the Tractor inputs
+DEPEND_PRE="${DEPEND_PCAIR}"
+if [[ -n "${TRACTOR_DEP}" ]]; then
+    DEPEND_PRE="${DEPEND_PRE:---dependency=afterok}${TRACTOR_DEP}"
+fi
+
+# ============================================================================
 # STEP 1: Tractor-GENESIS GWAS for every trait x stratum (array over chromosomes)
 # ============================================================================
 # ALL traits use the same adapter so they are comparable:
@@ -95,7 +122,7 @@ for trait in "${TRAITS[@]}"; do
     model=$(trait_model "$trait")
     for stratum in "${STRATA[@]}"; do
         echo "  ${trait} (${model}) / ${stratum}: 22 chromosomes"
-        cmd="sbatch --parsable ${DEPEND_PCAIR} ${SCRIPT_DIR}/submit_gwas_array.sh ${stratum} ${trait} ${model}"
+        cmd="sbatch --parsable ${DEPEND_PRE} ${SCRIPT_DIR}/submit_gwas_array.sh ${stratum} ${trait} ${model}"
         if [[ "$DRY_RUN" != "--dry-run" ]]; then
             GWAS_JOBS["${trait}.${stratum}"]=$(eval "$cmd")
             echo "    Job ID: ${GWAS_JOBS["${trait}.${stratum}"]}"

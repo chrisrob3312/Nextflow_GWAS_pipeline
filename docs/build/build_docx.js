@@ -56,7 +56,7 @@ const inputRows = [
     ['Covariates', 'covariate_cols', 'comma list of column names', 'Covariates are exactly these columns. List PC1..PCn here; with run_pcair = true they are replaced by PC-AiR PCs before any model runs'],
     ['Ancestry labels', 'gxg_ancestry_col (default GRAF_ANC)', 'a column of the phenotype file', 'GRAF-ANC codes or labels; used by GxG and PRS validation to stratify'],
     ['Ancestry calls', 'ancestry_calls_file (when run_ancestry_inference = false)', 'TSV or CSV: sample_id, ancestry (codes or labels)', 'Normalised by ANCESTRY_CALLS_PREPARE; defines the per-ancestry strata (N >= min_ancestry_n)'],
-    ['Local ancestry', 'local_ancestry_files', 'glob of RFMix .msp.tsv files', 'Required for Tractor; RFMix / G-Nomix are not bundled'],
+    ['Local ancestry', 'local_ancestry_files, local_ancestry_format', 'RFMix v2 *.msp.tsv (default, rfmix) or FLARE *.anc.vcf.gz (flare, converted to MSP by LAI_FLARE_TO_MSP / bin/flare_to_msp.py)', 'From the genotyping pipeline (RFMix v2 default, FLARE optional). TRACTOR_EXTRACT_TRACTS / bin/extract_tractor_tracts.py builds the per-ancestry dosages; both tools covered by tests/test_tractor_tools.py'],
     ['Kinship / GRM', 'none needed', 'produced by GENESIS_PCAIR_PCRELATE', 'kinship_matrix is read only when run_pcair = false'],
     ['LD reference', 'ld_reference_dir', 'directory with <ancestry>.bed/bim/fam (cohort-specific from calculate_cohort_ld.R, or a panel)', 'SuSiE-RSS, PRS, colocalization'],
     ['QTL datasets', 'custom_qtl_datasets / eqtl_datasets', 'CSV: name,type,path[,ancestry,tissue]', 'plus the curated megaset via download_qtl_datasets.R']

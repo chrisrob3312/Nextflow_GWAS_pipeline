@@ -16,6 +16,7 @@
 include { GRAF_ANCESTRY          } from '../../modules/local/graf_ancestry'
 include { ANCESTRY_CALLS_PREPARE } from '../../modules/local/ancestry_stratify'
 include { ANCESTRY_STRATIFY      } from '../../modules/local/ancestry_stratify'
+include { LAI_FLARE_TO_MSP       } from '../../modules/local/tractor'
 
 workflow ANCESTRY_INFERENCE {
     take:
@@ -73,14 +74,27 @@ workflow ANCESTRY_INFERENCE {
         }
 
     // ------------------------------------------------------------------
-    // Local ancestry (pre-computed MSP files attached to every stratum)
+    // Local ancestry (pre-computed; attached to every stratum for Tractor)
+    //   local_ancestry_format = 'rfmix'  (default) RFMix v2 .msp.tsv, used as is
+    //                         = 'flare'  FLARE .anc.vcf.gz, converted to .msp.tsv
     // ------------------------------------------------------------------
     ch_local_ancestry = Channel.empty()
     if (run_local_ancestry) {
         if (!local_ancestry_files) {
-            error "local_ancestry = true (needed for Tractor) but no --local_ancestry_files given. RFMix / G-Nomix are not bundled; run them first and pass the MSP files."
+            error "local_ancestry = true (needed for Tractor) but no --local_ancestry_files given. RFMix / FLARE are run in the genotyping pipeline; pass their output files here."
         }
-        ch_msp = Channel.fromPath(local_ancestry_files, checkIfExists: true).collect()
+        def fmt = (params.local_ancestry_format ?: 'rfmix').toLowerCase()
+        if (fmt == 'flare') {
+            ch_flare = Channel.fromPath(local_ancestry_files, checkIfExists: true)
+                .map { f -> [[id: f.name.replaceFirst(/\.anc\.vcf(\.gz)?$/, '').replaceFirst(/\.vcf(\.gz)?$/, '')], f] }
+            LAI_FLARE_TO_MSP(ch_flare, params.lai_genetic_map ? file(params.lai_genetic_map) : [])
+            ch_versions = ch_versions.mix(LAI_FLARE_TO_MSP.out.versions)
+            ch_msp = LAI_FLARE_TO_MSP.out.msp.map { m, f -> f }.flatten().collect()
+        } else if (fmt == 'rfmix') {
+            ch_msp = Channel.fromPath(local_ancestry_files, checkIfExists: true).collect()
+        } else {
+            error "local_ancestry_format = '${fmt}' not supported: use 'rfmix' (RFMix v2 .msp.tsv) or 'flare' (.anc.vcf.gz)."
+        }
         ch_local_ancestry = ch_stratified
             .combine(ch_msp.map { [it] })
             .map { meta, bed, bim, fam, msp -> [meta, msp] }
