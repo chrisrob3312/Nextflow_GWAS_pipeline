@@ -35,6 +35,7 @@ chk <- function(d, i) {   # the parts of coloc's check_dataset the pipeline must
 }
 coloc.abf <- function(dataset1, dataset2, p1 = 1e-4, p2 = 1e-4, p12 = 1e-5) {
     chk(dataset1, 1); chk(dataset2, 2)
+    f <- Sys.getenv("TOY_MAF_DUMP"); if (nzchar(f)) cat(sprintf("%s\t%s\t%s\n", dataset1$snp, format(dataset1$MAF), format(dataset2$MAF)), file = f, sep = "", append = TRUE)
     z <- (dataset1$beta^2 / dataset1$varbeta); w <- z / sum(z)
     list(summary = c(nsnps = length(dataset1$snp), PP.H0.abf = 0.01, PP.H1.abf = 0.02, PP.H2.abf = 0.03, PP.H3.abf = 0.04, PP.H4.abf = 0.9),
          results = data.frame(snp = dataset1$snp, V.df1 = dataset1$varbeta, SNP.PP.H4 = w), priors = c(p1 = p1, p2 = p2, p12 = p12))
@@ -154,6 +155,63 @@ mkdir -p "${TD}/qtln"; zcat "${TD}/qtl/eqtl.harmonized.tsv.gz" | awk -F'\t' -v O
 out="$(co --qtl_dir qtln --qtl_types eqtl --methods coloc_susie --qtl_n NA)"; rc=$?
 [[ $rc -eq 0 && "$(awk -F'\t' 'NR == 1 { for (i = 1; i <= NF; i++) if ($i == "qtl_n_used") k = i; next } { print $3 "=" $k }' "${TD}/out.coloc_susie.tsv" | sort | paste -sd, -)" == "S1=700,S2=300" ]] \
     && ok "the QTL table's n column gives each study its own N (S1 700, S2 300; no --qtl_n needed)" || bad "per-study n: rc=$rc $(tail -3 <<< "$out")"
+
+# ---- review 9 Dec 2026 -------------------------------------------------------------------------------
+# 7. The default engine's own header: REGENIE (CHROM GENPOS ID ALLELE0 ALLELE1 A1FREQ ... BETA SE LOG10P).
+#    GENPOS used not to be read as the position, so matching fell back to ID only, alleles unchecked.
+#    Here the IDs are the QTL's chr:pos:ref:alt of S1, so an ID-only match would find S1 and miss S2
+{ printf 'CHROM\tGENPOS\tID\tALLELE0\tALLELE1\tA1FREQ\tINFO\tN\tTEST\tBETA\tSE\tCHISQ\tLOG10P\tEXTRA\n'
+  for i in $(seq 1 30); do printf '1\t%d\tchr1:%d:A:G\tA\tG\t0.9\t1\t1000\tADD\t0.%02d\t0.05\t4\t2\tNA\n' $((i * 1000)) $((i * 1000)) "$i"; done; } > "${TD}/gwas_regenie.tsv"
+out="$(co --gwas gwas_regenie.tsv --qtl_types eqtl --methods opera)"; rc=$?
+ac() { awk -F'\t' -v d="$1" 'NR == 1 { for (i = 1; i <= NF; i++) if ($i == "alleles_checked") k = i; next } $3 == d && $1 == "G1" { print $13, $k }' "${TD}/out.opera.tsv"; }
+s1="$(ac S1)"; s2="$(ac S2)"
+[[ $rc -eq 0 && "$s1" == "0.1 TRUE" && "$s2" == "0.1 TRUE" ]] && has "$out" "Variant matching (alleles): 29 QTL rows, 29 shared, 12 beta signs flipped" \
+    && ok "REGENIE GWAS (GENPOS, ALLELE0/ALLELE1): allele mode, S2's swapped alleles aligned in the SMR fallback (smr_beta 0.1 for both, alleles_checked TRUE)" \
+    || bad "regenie: rc=$rc S1='$s1' S2='$s2' $(grep 'Variant matching' <<< "$out")"
+# 8. Each dataset its own MAF: REGENIE A1FREQ 0.9 (MAF 0.1) for the GWAS, the QTL's maf 0.2 for the QTL
+rm -f "${TD}/maf.tsv"
+out="$(TOY_MAF_DUMP="${TD}/maf.tsv" co --gwas gwas_regenie.tsv --qtl_types eqtl --methods coloc_susie)"; rc=$?
+[[ $rc -eq 0 && -s "${TD}/maf.tsv" && "$(cut -f2,3 "${TD}/maf.tsv" | sort -u | paste -sd, -)" == $'0.1\t0.2' ]] \
+    && ok "coloc gets the GWAS's own MAF (0.1, from A1FREQ) for dataset 1 and the QTL's (0.2) for dataset 2 (was the QTL's for both)" \
+    || bad "maf: rc=$rc $(sort -u "${TD}/maf.tsv" 2>/dev/null | head -3) $(tail -3 <<< "$out")"
+[[ "$(col "${TD}/out.coloc_susie.tsv" n_maf_gwas_from_qtl | sort -u)" == 0 ]] && ! has "$out" "had no GWAS MAF" \
+    && ok "no MAF borrowed: n_maf_gwas_from_qtl 0, no NOTE line" || bad "maf borrow 0: $(col "${TD}/out.coloc_susie.tsv" n_maf_gwas_from_qtl)"
+cut -f1-5,7-14 "${TD}/gwas_regenie.tsv" > "${TD}/gwas_regenie_nofreq.tsv"
+rm -f "${TD}/maf.tsv"
+out="$(TOY_MAF_DUMP="${TD}/maf.tsv" co --gwas gwas_regenie_nofreq.tsv --qtl_types eqtl --methods coloc_susie)"; rc=$?
+[[ $rc -eq 0 && "$(col "${TD}/out.coloc_susie.tsv" n_maf_gwas_from_qtl | sort -u)" == 12 ]] \
+    && has "$out" "NOTE: 24 tested variant(s) had no GWAS MAF: coloc got the QTL's MAF for the GWAS there" \
+    && ok "GWAS without a frequency column: the QTL's MAF used for the GWAS, counted per gene (12) and said in the log" \
+    || bad "maf borrow: rc=$rc $(col "${TD}/out.coloc_susie.tsv" n_maf_gwas_from_qtl) $(grep NOTE <<< "$out")"
+# 9. ID-only match (GWAS without alleles): SMR rows say alleles_checked FALSE, and the log says the sign is not checked
+cut -f3,10,11 "${TD}/gwas_regenie.tsv" | sed '1s/ID/SNP/' > "${TD}/gwas_ids_only.tsv"     # IDs = S1's variant_id, no alleles
+rm -f "${TD}/out.opera.tsv"
+out="$(co --gwas gwas_ids_only.tsv --qtl_types eqtl --methods opera)"; rc=$?
+[[ $rc -eq 0 && "$(col "${TD}/out.opera.tsv" alleles_checked | sort -u)" == FALSE && "$(col "${TD}/out.opera.tsv" match_status | sort -u)" == id_only ]] \
+    && has "$out" "WARNING: SMR rows of eqtl say alleles_checked = FALSE" \
+    && ok "ID-only match: every SMR row says alleles_checked FALSE, with a WARNING (smr_p is sign-free; smr_beta's direction is not)" \
+    || bad "id smr: rc=$rc $(head -2 "${TD}/out.opera.tsv") $(grep WARNING <<< "$out")"
+# 10. HyPrColoc's table names its QTL types, and COLOC_COMBINE puts its row with the gene's other methods
+out="$(co --qtl_types eqtl,sqtl --methods coloc_susie,hyprcoloc,opera --tier2_threshold 0.5)"; rc=$?
+[[ $rc -eq 0 && "$(col "${TD}/out.hyprcoloc.tsv" qtl_type)" == "eqtl;sqtl" && "$(col "${TD}/out.hyprcoloc.tsv" alleles_checked)" == TRUE ]] \
+    && ok "HyPrColoc table: qtl_type eqtl;sqtl (every QTL type in the trait set), alleles_checked TRUE" \
+    || bad "hypr qtl_type: rc=$rc $(head -2 "${TD}/out.hyprcoloc.tsv" 2>/dev/null) $(tail -3 <<< "$out")"
+mkdir -p "${TD}/comb/results"; rm -f "${TD}"/comb/results/*
+for k in coloc_susie hyprcoloc opera; do cp "${TD}/out.${k}.tsv" "${TD}/comb/results/os.EUR.os.${k}.tsv"; done
+python3 -I "${REPO}/tests/nf_script_extract.py" "${REPO}/modules/local/colocalization/main.nf" COLOC_COMBINE "${TD}/comb/combine.R" \
+    prefix=os task.process=COLOC_COMBINE meta.trait=os
+cout="$(cd "${TD}/comb" && Rscript combine.R 2>&1)"; rc=$?
+g1e="$(awk -F'\t' 'NR > 1 && $1 == "G1" && $2 == "eqtl" { print $3 "|" $4 "|" $NF }' "${TD}/comb/os.coloc_consensus.tsv" 2>/dev/null)"
+g1s="$(awk -F'\t' 'NR > 1 && $1 == "G1" && $2 == "sqtl" { print $3 "|" $4 }' "${TD}/comb/os.coloc_consensus.tsv" 2>/dev/null)"
+na="$(awk -F'\t' 'NR > 1 && ($2 == "" || $2 == "NA")' "${TD}/comb/os.coloc_consensus.tsv" 2>/dev/null | wc -l)"
+[[ $rc -eq 0 && "$g1e" == "3|coloc_susie;hyprcoloc;opera|high" && "$g1s" == "3|coloc_susie;hyprcoloc;opera" && "$na" -eq 0 ]] \
+    && ok "COLOC_COMBINE: G1's HyPrColoc row counts under eqtl and sqtl, with coloc_susie and opera (3 methods, high); no NA qtl_type row" \
+    || bad "combine: rc=$rc eqtl='$g1e' sqtl='$g1s' na=$na $(tail -3 <<< "$cout")"
+[[ "$(awk -F'\t' 'NR == 1 { for (i = 1; i <= NF; i++) if ($i == "method") m = i; if (!m) exit; next } $m == "hyprcoloc"' "${TD}/comb/os.coloc_combined.tsv" | wc -l)" -eq 1 ]] \
+    && ok "COLOC_COMBINE: the combined table keeps HyPrColoc's raw row once (eqtl;sqtl), split only for the consensus" || bad "combined hypr rows"
+[[ "$(col "${TD}/comb/os.coloc_combined.tsv" method_detail | grep -c 'coloc.abf (no LD matrix)')" -ge 1 ]] \
+    && ok "COLOC_COMBINE: coloc_susie.tsv's own method column kept as method_detail; method is the label (coloc_susie), so n_methods counts methods, not coloc variants" \
+    || bad "method_detail: $(head -1 "${TD}/comb/os.coloc_combined.tsv")"
 
 echo "coloc_run passed ${pass}, failed ${failn}"
 [[ $failn -eq 0 ]]

@@ -80,6 +80,56 @@ mi <- match_gwas_qtl(gid, qid)
 check("no alleles on one side: id mode, status id_only, counts", mi$mode == "id" && all(mi$matched$match_status == "id_only") &&
       mi$counts$n_shared == 2 && mi$counts$n_not_in_gwas == 1)
 
+# --- review 9 Dec 2026: ancestry strata of one source and tissue are separate units -----------------
+qa <- qtl_standardize(data.table(chr = 1, pos = rep(seq(1000L, 12000L, 1000L), 2), ref = "A", alt = "G", gene = "G1", beta = 0.3, se = 0.05,
+                                 source = "mesa_eqtl", tissue = "monocyte", ancestry = rep(c("AFR", "EUR"), each = 12)), default_dataset = "eqtl")
+check("ancestry in the dataset label: mesa_eqtl/monocyte/AFR and .../EUR", identical(sort(unique(qa$dataset)), c("mesa_eqtl/monocyte/AFR", "mesa_eqtl/monocyte/EUR")))
+ga <- gwas_standardize(data.table(CHR = 1, POS = seq(1000L, 12000L, 1000L), ID = paste0("rs", 1:12), REF = "A", ALT = "G", BETA = 0.1, SE = 0.05))
+ma <- match_gwas_qtl(ga, qa)
+check("two ancestries of one source+tissue: two units of 12 shared, none duplicate_dropped",
+      nrow(ma$counts) == 2 && all(ma$counts$n_qtl_variants == 12) && all(ma$counts$n_shared == 12) && all(ma$counts$n_duplicate_dropped == 0))
+qa2 <- qtl_standardize(data.table(variant_id = "v1", gene = "G", beta = 1, se = 1, dataset = "mesa_AFR", ancestry = "AFR"), default_dataset = "eqtl")
+check("ancestry already in the label (PREPARE_QTL_DATA name mesa_AFR): not repeated", identical(qa2$dataset, "mesa_AFR"))
+qa3 <- qtl_standardize(data.table(variant_id = "v1", gene = "G", beta = 1, se = 1, source = "GTEx", ancestry = NA_character_), default_dataset = "eqtl")
+check("ancestry NA: label unchanged", identical(qa3$dataset, "GTEx"))
+
+# --- review 9 Dec 2026: each engine's native header (subworkflows/gwas/main.nf) ----------------------
+qsw <- qtl_standardize(data.table(chr = 1, pos = c(100L, 200L, 300L), ref = "G", alt = "A", gene = "G1", beta = 0.3, se = 0.05, maf = 0.4),
+                       default_dataset = "eqtl")
+# REGENIE: CHROM GENPOS ID ALLELE0 ALLELE1 A1FREQ INFO N TEST BETA SE CHISQ LOG10P EXTRA (ALLELE1 = effect)
+rg <- gwas_standardize(data.table(CHROM = 1, GENPOS = c(100L, 200L, 300L), ID = paste0("rs", 1:3), ALLELE0 = "A", ALLELE1 = "G",
+                                  A1FREQ = 0.8, INFO = 1, N = 500, TEST = "ADD", BETA = 0.1, SE = 0.02, CHISQ = 25, LOG10P = 6, EXTRA = NA))
+check("REGENIE: GENPOS is the position, ALLELE1 the effect allele, A1FREQ the MAF (0.8 -> 0.2)",
+      all(rg$pos == c(100, 200, 300)) && all(rg$ea == "G") && all(rg$oa == "A") && all(abs(rg$maf - 0.2) < 1e-12))
+mr <- match_gwas_qtl(rg, qsw)
+check("REGENIE vs a QTL with swapped alleles: allele mode, beta_qtl flipped to -0.3 (was id mode, +0.3)",
+      mr$mode == "alleles" && all(mr$matched$beta_qtl == -0.3) && all(mr$matched$match_status == "flipped"))
+check("matched rows keep each side's MAF (maf_gwas 0.2, maf_qtl 0.4), no shared maf column",
+      all(abs(mr$matched$maf_gwas - 0.2) < 1e-12) && all(abs(mr$matched$maf_qtl - 0.4) < 1e-12) && !"maf" %in% names(mr$matched))
+# SAIGE: CHR POS MarkerID Allele1 Allele2 AC_Allele2 AF_Allele2 MissingRate BETA SE Tstat var p.value (BETA for Allele2)
+sg <- gwas_standardize(data.table(CHR = 1, POS = c(100L, 200L, 300L), MarkerID = paste0("1:", 1:3), Allele1 = "G", Allele2 = "A",
+                                  AC_Allele2 = 10, AF_Allele2 = 0.1, MissingRate = 0, BETA = 0.1, SE = 0.02, Tstat = 1, var = 1, p.value = 1e-6))
+check("SAIGE: MarkerID is the SNP, Allele2 the effect allele, Allele1 the other, AF_Allele2 the MAF",
+      all(sg$snp == paste0("1:", 1:3)) && all(sg$ea == "A") && all(sg$oa == "G") && all(abs(sg$maf - 0.1) < 1e-12) && all(sg$pval == 1e-6))
+ms <- match_gwas_qtl(sg, qsw)
+check("SAIGE vs QTL ref G alt A: allele mode, same, beta kept", ms$mode == "alleles" && all(ms$matched$match_status == "same") && all(ms$matched$beta_qtl == 0.3))
+# BOLT-LMM: SNP CHR BP GENPOS ALLELE1 ALLELE0 A1FREQ F_MISS BETA SE P_BOLT_LMM_INF P_BOLT_LMM (GENPOS = cM)
+bl <- gwas_standardize(data.table(SNP = paste0("rs", 1:3), CHR = 1, BP = c(100L, 200L, 300L), GENPOS = 0.5, ALLELE1 = "A", ALLELE0 = "G",
+                                  A1FREQ = 0.3, F_MISS = 0, BETA = 0.1, SE = 0.02, P_BOLT_LMM_INF = 1e-5, P_BOLT_LMM = 1e-6))
+check("BOLT-LMM: BP is the position (not GENPOS, cM), ALLELE1 the effect allele, P_BOLT_LMM the P",
+      all(bl$pos == c(100, 200, 300)) && all(bl$ea == "A") && all(bl$oa == "G") && all(bl$pval == 1e-6))
+check("BOLT-LMM vs QTL ref G alt A: allele mode, same", match_gwas_qtl(bl, qsw)$mode == "alleles" && all(match_gwas_qtl(bl, qsw)$matched$match_status == "same"))
+# plink2 linear: #CHROM POS ID REF ALT PROVISIONAL_REF? A1 OMITTED A1_FREQ TEST OBS_CT BETA SE T_STAT P ERRCODE
+p2 <- gwas_standardize(data.table(`#CHROM` = 1, POS = c(100L, 200L, 300L), ID = paste0("rs", 1:3), REF = "G", ALT = "A", `PROVISIONAL_REF?` = "N",
+                                  A1 = "G", OMITTED = "A", A1_FREQ = 0.7, TEST = "ADD", OBS_CT = 500, BETA = 0.1, SE = 0.02, T_STAT = 5, P = 1e-6, ERRCODE = "."))
+check("plink2 linear: #CHROM / POS, A1 = G the effect allele (here REF), A1_FREQ 0.7 -> MAF 0.3",
+      all(p2$chr == 1) && all(p2$ea == "G") && all(p2$oa == "A") && all(abs(p2$maf - 0.3) < 1e-12))
+check("plink2 (A1 = REF G) vs QTL alt A: flipped", all(match_gwas_qtl(p2, qsw)$matched$match_status == "flipped"))
+# plink2 logistic (PLINK2_GWAS for a binary trait, no 'beta' modifier): OR and LOG(OR)_SE
+p2l <- gwas_standardize(data.table(`#CHROM` = 1, POS = 100L, ID = "rs1", REF = "G", ALT = "A", A1 = "A", A1_FREQ = 0.2, TEST = "ADD",
+                                   OBS_CT = 500, OR = 2, `LOG(OR)_SE` = 0.1, Z_STAT = 6.9, P = 1e-6))
+check("plink2 logistic: beta = log(OR), se = LOG(OR)_SE", abs(p2l$beta - log(2)) < 1e-12 && p2l$se == 0.1)
+
 # --- coloc_extract: both result shapes -------------------------------------------------------------
 abf <- list(summary = c(nsnps = 3, PP.H0.abf = 0.1, PP.H1.abf = 0.1, PP.H2.abf = 0.1, PP.H3.abf = 0.1, PP.H4.abf = 0.6),
             results = data.frame(snp = c("a", "b", "c"), V.df1 = 1, SNP.PP.H4 = c(0.7, 0.2, 0.1)))

@@ -116,11 +116,16 @@ process COLOC_COMBINE {
     #!/usr/bin/env Rscript
     library(data.table)
 
-    load_set <- function(pattern, method) {
+    # The method label goes in `method`. coloc_susie.tsv has a method column of its own (coloc.susie, or
+    # coloc.abf and why): it is kept as method_detail (9 Dec 2026: d[, method := method] read the file's
+    # column, not the label, so coloc.susie and coloc.abf rows of one gene counted as two methods)
+    load_set <- function(pattern, label) {
         fs <- list.files("results", pattern = pattern, full.names = TRUE)
         if (length(fs) == 0) return(data.table())
         rbindlist(lapply(fs, function(f) {
-            d <- fread(f); d[, method := method]
+            d <- fread(f)
+            if ("method" %in% names(d)) setnames(d, "method", "method_detail")
+            d[, method := label]
             d[, source_file := basename(f)]
             d[, stratum := sub("^[^.]+\\\\.([^.]+)\\\\..*\$", "\\\\1", basename(f))]
             d
@@ -139,8 +144,18 @@ process COLOC_COMBINE {
 
     fwrite(all, "${prefix}.coloc_combined.tsv", sep = "\\t")
 
+    # A HyPrColoc row tests one gene across several QTL types: its qtl_type is ';'-joined (eqtl;sqtl).
+    # For the consensus it counts once under each of them, so it meets that gene's coloc_susie / opera rows
+    # (9 Dec 2026: HyPrColoc had no qtl_type, landed in an NA row of its own, and never added to n_methods).
+    # The combined table above keeps the raw row.
+    qt <- as.character(all[["qtl_type"]])
+    parts <- strsplit(qt, ";", fixed = TRUE)
+    parts[lengths(parts) == 0] <- list(NA_character_)
+    byqt <- all[rep(seq_len(nrow(all)), lengths(parts))]
+    if (nrow(byqt) > 0) byqt[, qtl_type := trimws(unlist(parts))]
+
     # Consensus per gene x QTL type: how many methods / strata support it
-    cons <- all[!is.na(gene), .(
+    cons <- byqt[!is.na(gene), .(
         n_methods = length(unique(method)),
         methods = paste(sort(unique(method)), collapse = ";"),
         n_strata = length(unique(stratum)),
@@ -156,7 +171,7 @@ process COLOC_COMBINE {
     setorder(cons, -n_methods, -max_pp4, na.last = TRUE)
     fwrite(cons, "${prefix}.coloc_consensus.tsv", sep = "\\t")
 
-    comp <- all[, .(n_genes = length(unique(gene)),
+    comp <- byqt[, .(n_genes = length(unique(gene)),
                     n_significant = sum(PP4 >= 0.8 | posterior_prob >= 0.8 | smr_p < 0.05, na.rm = TRUE)),
                 by = .(method, stratum, qtl_type)]
     fwrite(comp, "${prefix}.method_comparison.tsv", sep = "\\t")

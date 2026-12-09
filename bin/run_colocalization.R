@@ -244,7 +244,9 @@ if (!is.null(opt$ld) && file.exists(opt$ld)) {
 }
 
 # coloc needs, for a quantitative dataset, sdY or else MAF and N (coloc's check_dataset). The QTL is
-# always quantitative here: without --qtl_sdy it needs --qtl_n and a MAF (QTL maf, else GWAS maf)
+# always quantitative here: without --qtl_sdy it needs --qtl_n and a MAF. Each dataset gets its own MAF
+# (GWAS: maf_gwas, QTL: maf_qtl); a variant missing one side's MAF takes the other's, counted per gene
+# (n_maf_gwas_from_qtl, n_maf_qtl_from_gwas in coloc_susie.tsv) and said in the log
 # (optparse keeps a non-integer such as "NA" or "null" as a string: COLOC_RUN used to pass --qtl_n null)
 na_null <- function(x) { x <- suppressWarnings(as.numeric(x)); if (length(x) == 0 || is.na(x[1])) NULL else x[1] }
 opt$qtl_n <- na_null(opt$qtl_n); opt$gwas_n <- na_null(opt$gwas_n)
@@ -282,6 +284,7 @@ note_skip <- function(method, qt, ds, g, n_qtl, n_shared, reason) {
 }
 if (!run_coloc) cat("coloc.susie not run (--methods does not name coloc_susie)\n")
 hypr_keep <- run_hypr && !is.null(opt$tier2_threshold)
+qt_mode <- list()   # per QTL type: "alleles" or "id" (alleles not checked)
 all_genes <- character()
 
 # The QTL sample size of one (dataset, gene): the median of the QTL table's n column when it has one
@@ -290,6 +293,9 @@ unit_qtl_n <- function(mg) {
     nq <- if ("n_qtl" %in% names(mg)) suppressWarnings(median(as.numeric(mg$n_qtl), na.rm = TRUE)) else NA_real_
     if (is.finite(nq)) nq else if (!is.null(opt$qtl_n)) opt$qtl_n else NA_real_
 }
+col_or_na <- function(mg, k) if (k %in% names(mg)) as.numeric(mg[[k]]) else rep(NA_real_, nrow(mg))
+maf_d1 <- function(mg) { g <- col_or_na(mg, "maf_gwas"); q <- col_or_na(mg, "maf_qtl"); fifelse(is.na(g), q, g) }
+maf_d2 <- function(mg) { g <- col_or_na(mg, "maf_gwas"); q <- col_or_na(mg, "maf_qtl"); fifelse(is.na(q), g, q) }
 run_one_coloc <- function(mg) {
     D1 <- list(beta = mg$beta_gwas, varbeta = mg$se_gwas^2, snp = mg$snp, type = opt$gwas_type)
     if (!is.null(opt$gwas_n)) D1$N <- opt$gwas_n
@@ -298,7 +304,11 @@ run_one_coloc <- function(mg) {
     D2 <- list(beta = mg$beta_qtl, varbeta = mg$se_qtl^2, snp = mg$snp, type = "quant")
     if (is.finite(unit_qtl_n(mg))) D2$N <- unit_qtl_n(mg)
     if (!is.null(opt$qtl_sdy)) D2$sdY <- opt$qtl_sdy
-    if ("maf" %in% names(mg) && !all(is.na(mg$maf))) { D1$MAF <- mg$maf; D2$MAF <- mg$maf }
+    # 9 Dec 2026 (review): one MAF vector (the QTL's first) went to both datasets, so an AFR GWAS's sdY
+    # came from, e.g., GTEx frequencies. Each side now has its own; the other side's only where it is missing
+    m1 <- maf_d1(mg); m2 <- maf_d2(mg)
+    if (!all(is.na(m1))) D1$MAF <- m1
+    if (!all(is.na(m2))) D2$MAF <- m2
     if (!is.null(ld_matrix)) {
         # coloc.susie reads LD from each dataset (D$LD), in the datasets' SNP order (30 Nov code passed
         # LD = as an argument, with D1 / D2 on every merged SNP: coloc.susie never got it)
@@ -350,6 +360,8 @@ for (qt in if (run_coloc || opera_fallback) qtl_types else character()) {
     mt <- match_gwas_qtl(gwas, qtl, drop_ambiguous = opt$drop_ambiguous)
     if (mt$mode == "id") {
         cat("  WARNING: variants matched on ID only, alleles NOT checked (the GWAS or the QTL table has no chr / pos / alleles)\n")
+        if (opera_fallback)
+            cat("  WARNING: SMR rows of", qt, "say alleles_checked = FALSE: smr_p does not depend on the sign, but the direction of smr_beta cannot be trusted\n")
         if (!is.null(ld_matrix) && run_coloc)
             stop("coloc.susie with LD uses the beta signs, and the alleles of ", qtl_file, " and ", opt$gwas,
                  " cannot be checked (no chr / pos / ref / alt on one side): give both tables their alleles, or leave --ld out", call. = FALSE)
@@ -358,6 +370,8 @@ for (qt in if (run_coloc || opera_fallback) qtl_types else character()) {
     } else {
         cat("  Strand-ambiguous (A/T, C/G) variants are kept, taken as on the same strand (--drop_ambiguous drops them)\n")
     }
+    qt_mode[[qt]] <- mt$mode
+    maf_borrow <- c(gwas_from_qtl = 0L, qtl_from_gwas = 0L)
     match_rows[[qt]] <- cbind(data.table(qtl_type = qt), mt$counts)
     cat(sprintf("  Variant matching (%s): %d QTL rows, %d shared, %d beta signs flipped, %d not in GWAS, %d allele mismatch, %d ambiguous dropped, %d duplicate dropped\n",
                 mt$mode, sum(mt$counts$n_qtl_variants), sum(mt$counts$n_shared), sum(mt$counts$n_beta_sign_flipped),
@@ -375,7 +389,7 @@ for (qt in if (run_coloc || opera_fallback) qtl_types else character()) {
         # --- coloc ---
         if (run_coloc) {
             mgc <- mg
-            if (is.null(opt$qtl_sdy) || (opt$gwas_type == "quant" && is.null(opt$gwas_sdy))) mgc <- mg[!is.na(maf)]
+            if (is.null(opt$qtl_sdy) || (opt$gwas_type == "quant" && is.null(opt$gwas_sdy))) mgc <- mg[!is.na(maf_d1(mg))]
             n_ok <- nrow(mgc)
             if (n_ok < opt$min_shared_snps) {
                 note_skip("coloc_susie", qt, ds, g, units$n_qtl_variants[u], nrow(mg),
@@ -391,8 +405,13 @@ for (qt in if (run_coloc || opera_fallback) qtl_types else character()) {
                     key <- data.table(qtl_type = qt, gene = g, dataset = ds, method = r$method)
                     pairs_rows[[length(pairs_rows) + 1]] <- cbind(key, pr)
                     if (nrow(r$ex$snp)) snp_rows[[length(snp_rows) + 1]] <- cbind(key, r$ex$snp)
+                    n_g_from_q <- sum(is.na(col_or_na(mgc, "maf_gwas")) & !is.na(col_or_na(mgc, "maf_qtl")))
+                    n_q_from_g <- sum(is.na(col_or_na(mgc, "maf_qtl")) & !is.na(col_or_na(mgc, "maf_gwas")))
+                    maf_borrow[["gwas_from_qtl"]] <- maf_borrow[["gwas_from_qtl"]] + n_g_from_q
+                    maf_borrow[["qtl_from_gwas"]] <- maf_borrow[["qtl_from_gwas"]] + n_q_from_g
                     gene_rows[[length(gene_rows) + 1]] <- cbind(key, data.table(
-                        n_snps = r$n, qtl_n_used = unit_qtl_n(mgc), n_cs_pairs = nrow(pr), best_cs_row = best$cs_row,
+                        n_snps = r$n, qtl_n_used = unit_qtl_n(mgc), n_maf_gwas_from_qtl = n_g_from_q, n_maf_qtl_from_gwas = n_q_from_g,
+                        n_cs_pairs = nrow(pr), best_cs_row = best$cs_row,
                         PP0 = best$PP.H0.abf, PP1 = best$PP.H1.abf, PP2 = best$PP.H2.abf, PP3 = best$PP.H3.abf, PP4 = best$PP.H4.abf,
                         colocalizes = best$PP.H4.abf >= opt$pp4_threshold))
                     if (best$PP.H4.abf >= opt$pp4_threshold) cat("    ✓", g, "(", ds, ") - PP4:", round(best$PP.H4.abf, 3), "\n")
@@ -426,12 +445,17 @@ for (qt in if (run_coloc || opera_fallback) qtl_types else character()) {
                     gene = g, qtl_type = qt, dataset = ds, lead_snp = lead$variant_id, gwas_snp = lm$snp[1],
                     match_status = lm$match_status[1], n_qtl_variants = nrow(qu), qtl_pvalue = lead$pvalue,
                     beta_gwas = beta_gwas, se_gwas = se_gwas, beta_qtl = beta_qtl, se_qtl = se_qtl,
-                    smr_beta = smr_beta, smr_se = smr_se, smr_z = smr_z, smr_p = 2 * pnorm(-abs(smr_z)))
+                    smr_beta = smr_beta, smr_se = smr_se, smr_z = smr_z, smr_p = 2 * pnorm(-abs(smr_z)),
+                    alleles_checked = mt$mode == "alleles")
             } else {
                 note_skip("opera_smr", qt, ds, g, nrow(qu), nrow(mg), "lead QTL beta is 0 or missing")
             }
         }
     }
+    if (run_coloc && maf_borrow[["gwas_from_qtl"]] > 0)
+        cat(sprintf("  NOTE: %d tested variant(s) had no GWAS MAF: coloc got the QTL's MAF for the GWAS there (per gene: n_maf_gwas_from_qtl)\n", maf_borrow[["gwas_from_qtl"]]))
+    if (run_coloc && maf_borrow[["qtl_from_gwas"]] > 0)
+        cat(sprintf("  NOTE: %d tested variant(s) had no QTL MAF: coloc got the GWAS's MAF for the QTL there (per gene: n_maf_qtl_from_gwas)\n", maf_borrow[["qtl_from_gwas"]]))
 }
 
 # ---------------------------------------------------------------------------
@@ -461,7 +485,7 @@ snp_dt <- write_always(snp_rows, data.table(qtl_type = character(), gene = chara
                        ".coloc_susie.snp_pp.tsv", "per-SNP SNP.PP.H4 (raw):")
 tier1_combined <- if (length(gene_rows)) rbindlist(gene_rows, use.names = TRUE, fill = TRUE)[order(-PP4)] else
     data.table(qtl_type = character(), gene = character(), dataset = character(), method = character(), n_snps = integer(), qtl_n_used = numeric(),
-               n_cs_pairs = integer(), best_cs_row = integer(), PP0 = numeric(), PP1 = numeric(), PP2 = numeric(), PP3 = numeric(),
+               n_maf_gwas_from_qtl = integer(), n_maf_qtl_from_gwas = integer(), n_cs_pairs = integer(), best_cs_row = integer(), PP0 = numeric(), PP1 = numeric(), PP2 = numeric(), PP3 = numeric(),
                PP4 = numeric(), colocalizes = logical())
 tier1_file <- paste0(opt$output_prefix, ".coloc_susie.tsv")
 fwrite(tier1_combined, tier1_file, sep = "\t")
@@ -544,7 +568,12 @@ if (nrow(tier2_candidates) > 0 && has_hyprcoloc) {
             res <- hyprcoloc::hyprcoloc(effect.est = beta_matrix, effect.se = se_matrix, trait.names = trait_names, snp.id = common_snps)
             if (!is.null(res$results)) {
                 rr <- as.data.table(res$results)            # HyPrColoc's own table, every row (raw)
-                tier2_results[[g_cand]] <- cbind(data.table(gene = g_cand, n_traits = length(trait_names),
+                # qtl_type: every QTL type in the trait set, ';'-joined (COLOC_COMBINE splits it, so the gene's
+                # HyPrColoc row meets its coloc_susie / opera rows in the consensus); alleles_checked: FALSE when
+                # a QTL type was matched on ID only (HyPrColoc is run without LD here, so its PPs do not use the sign)
+                tier2_results[[g_cand]] <- cbind(data.table(gene = g_cand, qtl_type = paste(sort(unique(rows$qtl_type)), collapse = ";"),
+                                                            alleles_checked = all(unlist(qt_mode[unique(rows$qtl_type)]) == "alleles"),
+                                                            n_traits = length(trait_names),
                                                             traits = paste(trait_names, collapse = ";"), n_snps = length(common_snps)), rr)
                 if ("posterior_prob" %in% names(rr) && any(rr$posterior_prob >= 0.8, na.rm = TRUE))
                     cat("  ✓ Multi-trait colocalization PP:", round(max(rr$posterior_prob, na.rm = TRUE), 3), "\n")

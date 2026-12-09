@@ -14,6 +14,15 @@
 #  - coloc.susie returns a data.table summary (one row per credible-set pair), not the named vector
 #    coloc.abf returns: res$summary["PP.H4.abf"] errored on it. coloc_extract() reads both shapes and
 #    returns every summary row and the per-SNP posteriors (SNP.PP.H4).
+# 9 Dec 2026 (review of the above):
+#  - the dataset label takes the `ancestry` column too (bin/harmonize_qtl.R writes it): two ancestries of
+#    one source and tissue were one unit, every shared variant twice, all dropped as duplicates;
+#  - every engine's native header is read (subworkflows/gwas/main.nf): REGENIE (CHROM GENPOS ID ALLELE0
+#    ALLELE1 A1FREQ; ALLELE1 = effect), SAIGE (CHR POS MarkerID Allele1 Allele2 AF_Allele2; BETA is for
+#    Allele2), BOLT-LMM (SNP CHR BP GENPOS ALLELE1 ALLELE0 A1FREQ; GENPOS there is cM, BP is the position),
+#    plink2 (#CHROM POS ID REF ALT A1 A1_FREQ; a logistic run writes OR and LOG(OR)_SE). REGENIE's GENPOS
+#    was not read as the position, so the default engine fell back to ID-only matching, alleles unchecked;
+#  - the GWAS and the QTL keep their own MAF (maf_gwas, maf_qtl): coloc gets each dataset's own.
 # ============================================================================
 suppressPackageStartupMessages(library(data.table))
 
@@ -42,17 +51,25 @@ is_ambiguous <- function(a1, a2) {
 # ---------------------------------------------------------------------------
 # GWAS: snp, beta, se, pval, maf, and (when present) chr, pos, ea (effect allele), oa (other allele)
 # ---------------------------------------------------------------------------
+# (pos: GENPOS last, after BP: in BOLT-LMM GENPOS is the genetic position in cM and BP the base pair;
+#  in REGENIE GENPOS is the base pair and there is no BP. pval: REGENIE has LOG10P only, which is not a P)
 GWAS_COLS <- list(
-    snp  = c("SNP", "variant_id", "ID", "rsid", "MarkerName", "snp"),
+    snp  = c("SNP", "variant_id", "ID", "rsid", "MarkerName", "MarkerID", "snp"),
     beta = c("BETA", "beta", "b", "effect"),
     se   = c("SE", "se", "stderr"),
-    pval = c("P", "pvalue", "p.value", "P_JOINT", "pval"),
-    maf  = c("MAF", "maf", "eaf", "A1_FREQ", "ALT_FREQS", "AF"),
+    pval = c("P", "pvalue", "p.value", "P_JOINT", "P_BOLT_LMM", "P_BOLT_LMM_INF", "pval"),
+    maf  = c("MAF", "maf", "eaf", "A1_FREQ", "A1FREQ", "AF_Allele2", "ALT_FREQS", "AF"),
     chr  = c("CHR", "chr", "#CHROM", "CHROM", "chromosome"),
-    pos  = c("POS", "BP", "pos", "position", "base_pair_location")
+    pos  = c("POS", "BP", "pos", "position", "base_pair_location", "GENPOS")
 )
 gwas_standardize <- function(gwas) {
     gwas <- copy(gwas)
+    # plink2 --glm logistic (no 'beta' modifier: this pipeline's PLINK2_GWAS for a binary trait) writes
+    # OR and LOG(OR)_SE: beta = log(OR), se = LOG(OR)_SE
+    if (!any(GWAS_COLS$beta %in% names(gwas)) && all(c("OR", "LOG(OR)_SE") %in% names(gwas))) {
+        gwas[, BETA := log(as.numeric(OR))]
+        setnames(gwas, "LOG(OR)_SE", "SE")
+    }
     for (ct in names(GWAS_COLS)) {
         f <- first_col(gwas, GWAS_COLS[[ct]])
         if (!is.na(f) && f != ct) {
@@ -62,7 +79,11 @@ gwas_standardize <- function(gwas) {
     }
     # Effect / other allele. plink2 writes REF ALT A1 (A1 = the tested allele, either of them);
     # this pipeline's tables write REF ALT with ALT the effect allele
-    if ("A1" %in% names(gwas) && all(c("REF", "ALT") %in% names(gwas)) && !"A2" %in% names(gwas)) {
+    if (all(c("Allele1", "Allele2") %in% names(gwas))) {
+        # SAIGE: BETA is the effect of Allele2; Allele1 is the other allele (never the reverse)
+        gwas[, ea := toupper(Allele2)]
+        gwas[, oa := toupper(Allele1)]
+    } else if ("A1" %in% names(gwas) && all(c("REF", "ALT") %in% names(gwas)) && !"A2" %in% names(gwas)) {
         gwas[, ea := toupper(A1)]
         gwas[, oa := fifelse(toupper(A1) == toupper(ALT), toupper(REF), fifelse(toupper(A1) == toupper(REF), toupper(ALT), NA_character_))]
     } else {
@@ -115,8 +136,16 @@ qtl_standardize <- function(qtl, default_dataset, file = "QTL table") {
     if (!"dataset" %in% names(qtl)) qtl[, dataset := default_dataset]
     qtl[is.na(dataset) | !nzchar(as.character(dataset)), dataset := default_dataset]
     qtl[, dataset := as.character(dataset)]
-    # one study with several tissues / cell types is several datasets
+    # one study with several tissues / cell types, or several ancestry strata, is several datasets
+    # (dataset/tissue/ancestry); an ancestry already in the label (PREPARE_QTL_DATA's name) is not repeated
     if ("tissue" %in% names(qtl)) qtl[!is.na(tissue) & nzchar(as.character(tissue)), dataset := paste0(dataset, "/", tissue)]
+    if ("ancestry" %in% names(qtl)) {
+        anc <- as.character(qtl$ancestry)
+        has_anc <- !is.na(anc) & nzchar(anc) & toupper(anc) != "NA"
+        already <- has_anc & vapply(seq_along(anc), function(i) toupper(anc[i]) %in% toupper(strsplit(qtl$dataset[i], "[/_.:-]")[[1]]), logical(1))
+        add <- has_anc & !already
+        if (any(add)) qtl[add, dataset := paste0(dataset, "/", anc[add])]
+    }
     if ("maf" %in% names(qtl)) qtl[, maf := pmin(as.numeric(maf), 1 - as.numeric(maf))]
     if (!"variant_id" %in% names(qtl)) qtl[, variant_id := paste(norm_chr(chr), pos, if ("ref" %in% names(qtl)) ref else "", if ("alt" %in% names(qtl)) alt else "", sep = ":")]
     qtl[, variant_id := as.character(variant_id)]
@@ -137,8 +166,9 @@ qtl_standardize <- function(qtl, default_dataset, file = "QTL table") {
 #   duplicate_dropped: a QTL row matching two GWAS rows, or two QTL rows of one unit matching one GWAS
 #                 variant: all copies dropped (coloc refuses repeated SNP names)
 # Mode "id" (alleles or positions missing on either side): joined on the GWAS ID = QTL variant_id, and the
-#   alleles are NOT checked (status id_only). coloc.abf does not use the beta sign; coloc.susie with LD and
-#   SMR do, so run_colocalization.R refuses an LD run in this mode.
+#   alleles are NOT checked (status id_only). coloc.abf does not use the beta sign; coloc.susie with LD
+#   does, so run_colocalization.R refuses an LD run in this mode. SMR's p and HyPrColoc without LD do not
+#   use the sign either; SMR's beta direction does, and those rows say alleles_checked = FALSE.
 #
 # Returns list(mode, matched = one row per kept (dataset, gene, snp), counts = one row per unit)
 # ---------------------------------------------------------------------------
@@ -196,9 +226,9 @@ match_gwas_qtl <- function(gwas, qtl, drop_ambiguous = FALSE) {
     matched <- matched[n_same_snp == 1L]
     not_in <- q2[!qrow %in% m$qrow, .(qrow, dataset, gene, status = "not_in_gwas")]
     st_all <- rbindlist(list(st_missing, per_row, not_in), use.names = TRUE)
-    matched[, maf := fifelse(is.na(maf_qtl), maf_gwas, maf_qtl)]
+    # each side keeps its own MAF: coloc's sdY for a quantitative GWAS comes from the GWAS's own frequencies
     keep_cols <- intersect(c("dataset", "gene", "variant_id", "snp", "chr", "pos", "beta_gwas", "se_gwas", "beta_qtl", "se_qtl",
-                             "pvalue_qtl", "maf", "n_qtl", "status"), names(matched))
+                             "pvalue_qtl", "maf_gwas", "maf_qtl", "n_qtl", "status"), names(matched))
     matched <- matched[, ..keep_cols]
     setnames(matched, "status", "match_status")
     # counts per unit, every status a column (0 when none)
