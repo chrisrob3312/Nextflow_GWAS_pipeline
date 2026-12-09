@@ -24,24 +24,11 @@ process COLOC {
     script:
     def args = task.ext.args ?: ''
     prefix = task.ext.prefix ?: "${meta.trait}.${qtl_type}"
+    // 9 Dec 2026: this process called run_coloc.R, which does not exist in bin/ (and no workflow includes it).
+    // It refuses, naming the process that does the work, instead of failing on a missing script.
     """
-    # Colocalization analysis using coloc package
-    # Tests whether GWAS and QTL signals share the same causal variant
-
-    Rscript run_coloc.R \\
-        --gwas ${gwas_sumstats} \\
-        --qtl ${qtl_sumstats} \\
-        --qtl-type ${qtl_type} \\
-        --p1 ${p1} \\
-        --p2 ${p2} \\
-        --p12 ${p12} \\
-        --output-prefix ${prefix} \\
-        $args
-
-    cat <<-END_VERSIONS > versions.yml
-    "${task.process}":
-        coloc: \$(Rscript -e "cat(as.character(packageVersion('coloc')))")
-        R: \$(R --version | head -1 | cut -d' ' -f3)
-    END_VERSIONS
+    echo "REFUSED: the process COLOC in modules/local/coloc is not implemented: it called run_coloc.R, which does not exist." \\
+         "Colocalization runs in the process COLOC_RUN of modules/local/colocalization (bin/run_colocalization.R), via subworkflows/colocalization." >&2
+    exit 1
     """
 }

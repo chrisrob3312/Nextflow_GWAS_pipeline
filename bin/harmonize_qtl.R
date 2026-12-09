@@ -154,8 +154,11 @@ FORMAT_SPECS <- list(
         variant = "SNP",
         chr = "SNPChr",
         pos = "SNPPos",
-        ref = "AssessedAllele",  # Note: eQTLGen uses assessed/other
-        alt = "OtherAllele",
+        # alt is the effect allele in this script's output (GTEx slope, eQTL Catalogue beta are for alt).
+        # eQTLGen's Z-score is for AssessedAllele, so AssessedAllele is alt (9 Dec 2026: it was mapped to
+        # ref, so every eQTLGen effect reached colocalization with the wrong sign for its alleles)
+        ref = "OtherAllele",
+        alt = "AssessedAllele",
         gene = "Gene",
         beta = "Zscore",  # Need to convert
         se = NA,
@@ -362,6 +365,9 @@ read_qtl_file <- function(path, format = "auto", custom_cols = NULL) {
         if ("NrSamples" %in% names(dt)) {
             dt$se <- 1 / sqrt(dt$NrSamples)
             dt$beta <- dt$beta * dt$se
+        } else {
+            # 9 Dec 2026: the Z-score was kept as beta with no se, and the se column then vanished from the output
+            stop(basename(path), ": eQTLGen format gives a Z-score only; without its NrSamples column beta and se cannot be derived", call. = FALSE)
         }
     }
 
@@ -432,8 +438,11 @@ liftover_positions <- function(dt, from_build, to_build, chain_file) {
 }
 
 deduplicate_qtl <- function(dt, strategy = "best_p") {
-    # Deduplicate overlapping QTL associations
-    # Key: variant_id + gene
+    # Deduplicate repeated QTL associations WITHIN one dataset (source x tissue x ancestry x QTL type)
+    # Key: dataset + variant_id + gene. 9 Dec 2026: the key was variant_id + gene, so with a manifest of
+    # several studies "best_p" kept, per variant-gene, the row of whichever study had the smallest p and
+    # dropped the others: one gene's QTL then mixed studies variant by variant. Studies are never merged
+    # here; bin/run_colocalization.R tests each (dataset, gene) on its own.
 
     n_before <- nrow(dt)
 
@@ -442,7 +451,8 @@ deduplicate_qtl <- function(dt, strategy = "best_p") {
     }
 
     # Create dedup key
-    dt$dedup_key <- paste(dt$variant_id, dt$gene, sep = "_")
+    part <- function(col) if (col %in% names(dt)) as.character(dt[[col]]) else ""
+    dt$dedup_key <- paste(part("source"), part("tissue"), part("ancestry"), part("qtl_type"), dt$variant_id, dt$gene, sep = "\r")
 
     if (strategy == "best_p") {
         # Keep association with best p-value

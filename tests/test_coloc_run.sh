@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# End-to-end checks of bin/run_colocalization.R on toy tables, with toy stand-ins for the coloc and
+# hyprcoloc R packages (installed into a scratch library; they mimic the shapes of coloc 5's return
+# values: coloc.abf a named-vector summary, coloc.susie a data.table summary with one row per credible-set
+# pair and SNP.PP.H4.row<k> columns, LD read from each dataset). Needs R with data.table, optparse.
+#   bash tests/test_coloc_run.sh <repo> <scratch dir>
+# Prints "  ok ..." / "  FAIL ..." per check, then "coloc_run passed N, failed M"; exits 1 on any failure.
+set -uo pipefail
+REPO="$(cd "${1:-.}" && pwd)"; W="${2:-$(mktemp -d)}"
+pass=0; failn=0
+ok()  { echo "  ok   $1"; pass=$((pass + 1)); }
+bad() { echo "  FAIL $1"; failn=$((failn + 1)); }
+has() { grep -qF -- "$2" <<< "$1"; }
+CO="${REPO}/bin/run_colocalization.R"
+TD="${W}/coloc_run"; rm -rf "${TD:?}"; mkdir -p "${TD}/lib" "${TD}/pkg/coloc/R" "${TD}/pkg/hyprcoloc/R" "${TD}/qtl"
+
+# ---- toy packages -------------------------------------------------------------------------------------
+cat > "${TD}/pkg/coloc/DESCRIPTION" <<'EOF'
+Package: coloc
+Version: 0.0.1
+Title: toy
+Description: Toy stand-in for tests/test_coloc_run.sh; not the coloc package.
+License: MIT
+Author: test
+Maintainer: test <t@example.org>
+Imports: data.table
+EOF
+printf 'export(coloc.abf, coloc.susie)\nimport(data.table)\n' > "${TD}/pkg/coloc/NAMESPACE"
+cat > "${TD}/pkg/coloc/R/coloc.R" <<'EOF'
+chk <- function(d, i) {   # the parts of coloc's check_dataset the pipeline must satisfy
+    if (length(d$snp) != length(d$beta) || length(d$beta) != length(d$varbeta)) stop("dataset", i, ": snp / beta / varbeta lengths differ")
+    if (anyDuplicated(d$snp)) stop("dataset", i, ": duplicated snps")
+    if (d$type == "quant" && is.null(d$sdY) && (is.null(d$MAF) || is.null(d$N))) stop("dataset", i, ": must give sdY for type quant, or MAF and N")
+    if (!is.null(d$MAF) && anyNA(d$MAF)) stop("dataset", i, ": MAF has NA")
+}
+coloc.abf <- function(dataset1, dataset2, p1 = 1e-4, p2 = 1e-4, p12 = 1e-5) {
+    chk(dataset1, 1); chk(dataset2, 2)
+    z <- (dataset1$beta^2 / dataset1$varbeta); w <- z / sum(z)
+    list(summary = c(nsnps = length(dataset1$snp), PP.H0.abf = 0.01, PP.H1.abf = 0.02, PP.H2.abf = 0.03, PP.H3.abf = 0.04, PP.H4.abf = 0.9),
+         results = data.frame(snp = dataset1$snp, V.df1 = dataset1$varbeta, SNP.PP.H4 = w), priors = c(p1 = p1, p2 = p2, p12 = p12))
+}
+coloc.susie <- function(dataset1, dataset2, back_calculate_lbf = FALSE, susie.args = list(), ...) {
+    for (i in 1:2) { d <- list(dataset1, dataset2)[[i]]; chk(d, i)
+        if (is.null(d$LD)) stop("dataset", i, ": LD required")
+        if (!identical(rownames(d$LD), d$snp)) stop("dataset", i, ": LD dimnames do not match snp") }
+    if (nzchar(Sys.getenv("TOY_NO_CS"))) return(list(summary = NULL, results = NULL))
+    n <- length(dataset1$snp)
+    list(summary = data.table::data.table(nsnps = n, hit1 = dataset1$snp[1:2], hit2 = dataset1$snp[c(1, 3)], PP.H0.abf = 0, PP.H1.abf = 0,
+                                          PP.H2.abf = 0, PP.H3.abf = c(0.3, 0.05), PP.H4.abf = c(0.7, 0.95), idx1 = 1:2, idx2 = 1:2),
+         results = data.table::data.table(snp = dataset1$snp, SNP.PP.H4.row1 = rep(1 / n, n), SNP.PP.H4.row2 = c(1, rep(0, n - 1))))
+}
+EOF
+cat > "${TD}/pkg/hyprcoloc/DESCRIPTION" <<'EOF'
+Package: hyprcoloc
+Version: 0.0.1
+Title: toy
+Description: Toy stand-in for tests/test_coloc_run.sh; not the hyprcoloc package.
+License: MIT
+Author: test
+Maintainer: test <t@example.org>
+EOF
+printf 'export(hyprcoloc)\n' > "${TD}/pkg/hyprcoloc/NAMESPACE"
+cat > "${TD}/pkg/hyprcoloc/R/h.R" <<'EOF'
+hyprcoloc <- function(effect.est, effect.se, trait.names, snp.id, ...) {
+    f <- Sys.getenv("TOY_HYPR_DUMP"); if (nzchar(f)) write.table(cbind(snp = snp.id, effect.est), f, sep = "\t", quote = FALSE, row.names = FALSE)
+    list(results = data.frame(iteration = 1, traits = paste(trait.names, collapse = ", "), posterior_prob = 0.9, regional_prob = 0.95,
+                              candidate_snp = snp.id[1], posterior_explained_by_snp = 0.5, dropped_trait = NA))
+}
+EOF
+for p in coloc hyprcoloc; do
+    R CMD INSTALL -l "${TD}/lib" "${TD}/pkg/${p}" > "${TD}/install_${p}.log" 2>&1 || { echo "  FAIL R CMD INSTALL of the toy ${p}: $(tail -3 "${TD}/install_${p}.log")"; exit 1; }
+done
+
+# ---- toy tables ---------------------------------------------------------------------------------------
+# GWAS in the pipeline's layout (CHR POS ID REF ALT BETA SE P MAF), 30 variants at 1:1000..1:30000
+{ printf 'CHR\tPOS\tID\tREF\tALT\tBETA\tSE\tP\tMAF\n'
+  for i in $(seq 1 30); do printf '1\t%d\trs%d\tA\tG\t0.%02d\t0.05\t0.01\t0.2\n' $((i * 1000)) "$i" "$i"; done; } > "${TD}/gwas.tsv"
+# eQTL as PREPARE_QTL_DATA wrote it until 9 Dec: gene in gene_id. G1 in two studies (S1 and S2) on rs1..rs12; in S2
+# the alleles are swapped (ref G, alt A) with the same |beta|; G2 (S1) on 5 variants only; S1/G1 has its lead at rs3
+{ printf 'variant_id\tchr\tpos\tref\talt\tgene_id\tbeta\tse\tpvalue\tmaf\tdataset\n'
+  for i in $(seq 1 12); do p=$([[ $i -eq 3 ]] && echo 1e-9 || echo 1e-4)
+      printf 'chr1:%d:A:G\t1\t%d\tA\tG\tG1\t0.3\t0.05\t%s\t0.2\tS1\n' $((i * 1000)) $((i * 1000)) "$p"
+      printf 'chr1:%d:G:A\t1\t%d\tG\tA\tG1\t-0.3\t0.05\t%s\t0.2\tS2\n' $((i * 1000)) $((i * 1000)) "$p"; done
+  for i in $(seq 20 24); do printf 'chr1:%d:A:G\t1\t%d\tA\tG\tG2\t0.3\t0.05\t1e-4\t0.2\tS1\n' $((i * 1000)) $((i * 1000)); done; } | gzip > "${TD}/qtl/eqtl.harmonized.tsv.gz"
+# sQTL for G1 (one study), rows in reverse order, alleles swapped: HyPrColoc must line it up by SNP and sign
+{ printf 'variant_id\tchr\tpos\tref\talt\tgene\tbeta\tse\tpvalue\tmaf\tdataset\n'
+  for i in $(seq 12 -1 1); do printf 'chr1:%d:G:A\t1\t%d\tG\tA\tG1\t-0.%02d\t0.05\t1e-4\t0.2\tSQ\n' $((i * 1000)) $((i * 1000)) "$i"; done; } | gzip > "${TD}/qtl/sqtl.harmonized.tsv.gz"
+# LD over rs1..rs30 (identity: the toy coloc.susie only checks the names)
+Rscript -e 'ids <- paste0("rs", 1:30); m <- diag(30); dimnames(m) <- list(ids, ids); saveRDS(m, commandArgs(TRUE)[1])' "${TD}/ld.rds"
+
+co() { (cd "$TD" && R_LIBS="${TD}/lib" Rscript "$CO" --gwas gwas.tsv --qtl_dir qtl --gwas_n 1000 --qtl_n 500 --output_prefix out "$@" 2>&1); }
+col() { awk -F'\t' -v c="$2" 'NR == 1 { for (i = 1; i <= NF; i++) if ($i == c) k = i; next } { print $k }' "$1"; }
+
+# 1. gene_id is read as the gene; each study is its own test; too few shared variants -> skipped table
+out="$(co --qtl_types eqtl --methods coloc_susie)"; rc=$?
+[[ $rc -eq 0 && "$(col "${TD}/out.coloc_susie.tsv" gene | sort | paste -sd, -)" == "G1,G1" && "$(col "${TD}/out.coloc_susie.tsv" dataset | sort | paste -sd, -)" == "S1,S2" ]] \
+    && ok "QTL gene column gene_id (PREPARE_QTL_DATA's name): G1 tested, once per study (S1, S2), not pooled" || bad "gene_id / per study: rc=$rc $(tail -5 <<< "$out")"
+[[ "$(tail -n +2 "${TD}/out.coloc_skipped.tsv" | cut -f1-4,7 | paste -sd'|' -)" == $'coloc_susie\teqtl\tS1\tG2\tfewer than 10 shared variants (5)' ]] \
+    && ok "G2 (5 shared variants): listed in out.coloc_skipped.tsv with its reason, not dropped silently" || bad "skipped: $(cat "${TD}/out.coloc_skipped.tsv")"
+[[ "$(awk -F'\t' 'NR == 1 { for (i = 1; i <= NF; i++) if ($i == "n_beta_sign_flipped") k = i; next } { print $2 "/" $3 "=" $k }' "${TD}/out.coloc_variant_match.tsv" | sort | paste -sd, -)" == "S1/G1=0,S1/G2=0,S2/G1=12" ]] \
+    && has "$out" "Variant matching (alleles): 29 QTL rows, 29 shared, 12 beta signs flipped" \
+    && ok "variant matching per gene written: S2's 12 swapped-allele rows flipped (and counted), log line with totals" || bad "match table: $(cat "${TD}/out.coloc_variant_match.tsv") $(grep 'Variant matching' <<< "$out")"
+[[ "$(tail -n +2 "${TD}/out.coloc_susie.snp_pp.tsv" | wc -l)" -eq 24 && "$(head -1 "${TD}/out.coloc_susie.snp_pp.tsv")" == $'qtl_type\tgene\tdataset\tmethod\tcs_row\tsnp\tSNP.PP.H4' ]] \
+    && ok "per-SNP SNP.PP.H4 for every SNP of every tested gene (24 rows: 2 tests x 12 SNPs)" || bad "snp_pp: $(head -3 "${TD}/out.coloc_susie.snp_pp.tsv")"
+[[ "$(col "${TD}/out.coloc_susie.tsv" method | sort -u)" == "coloc.abf (no LD matrix)" ]] && ok "method column says coloc.abf (no LD matrix)" || bad "method: $(col "${TD}/out.coloc_susie.tsv" method)"
+
+# 2. LD given: coloc.susie gets LD inside each dataset, its data.table summary is read, every pair row is kept
+out="$(co --qtl_types eqtl --methods coloc_susie --ld ld.rds)"; rc=$?
+[[ $rc -eq 0 && "$(tail -n +2 "${TD}/out.coloc_susie.cs_pairs.tsv" | wc -l)" -eq 4 && "$(col "${TD}/out.coloc_susie.tsv" PP4 | sort -u)" == "0.95" ]] \
+    && [[ "$(col "${TD}/out.coloc_susie.tsv" best_cs_row | sort -u)" == 2 && "$(col "${TD}/out.coloc_susie.tsv" method | sort -u)" == "coloc.susie" ]] \
+    && ok "coloc.susie (data.table summary, 2 credible-set pairs): all 4 pair rows in cs_pairs.tsv; gene row = the max-PP4 pair (0.95, row 2)" \
+    || bad "susie: rc=$rc $(tail -4 <<< "$out") $(cat "${TD}/out.coloc_susie.tsv" 2>/dev/null)"
+[[ "$(tail -n +2 "${TD}/out.coloc_susie.snp_pp.tsv" | wc -l)" -eq 48 && "$(col "${TD}/out.coloc_susie.snp_pp.tsv" cs_row | sort -u | paste -sd, -)" == "1,2" ]] \
+    && ok "coloc.susie per-SNP posteriors: SNP.PP.H4.row1/row2 in long form (48 rows, cs_row 1 and 2)" || bad "susie snp_pp: $(head -3 "${TD}/out.coloc_susie.snp_pp.tsv")"
+out="$(TOY_NO_CS=1 co --qtl_types eqtl --methods coloc_susie --ld ld.rds)"; rc=$?
+[[ $rc -eq 0 && "$(col "${TD}/out.coloc_susie.tsv" method | sort -u)" == "coloc.abf (coloc.susie: no credible set)" ]] \
+    && ok "coloc.susie finds no credible set: coloc.abf on the same SNPs, labelled so in the method column" || bad "no cs: rc=$rc $(tail -3 <<< "$out")"
+
+# 3. nothing testable: exit 0, coloc_susie.tsv header only, and the log says why
+out="$(co --qtl_types eqtl --methods coloc_susie --min_shared_snps 50)"; rc=$?
+[[ $rc -eq 0 && "$(wc -l < "${TD}/out.coloc_susie.tsv")" -eq 1 && "$(head -1 "${TD}/out.coloc_susie.tsv" | cut -f1-3)" == $'qtl_type\tgene\tdataset' ]] \
+    && has "$out" "coloc per gene (max-PP4 pair):" && has "$out" "header only: 0 test(s) run, none with a result; why each gene was not tested is in out.coloc_skipped.tsv" \
+    && [[ "$(tail -n +2 "${TD}/out.coloc_skipped.tsv" | wc -l)" -eq 3 ]] \
+    && ok "no gene testable: out.coloc_susie.tsv written header-only (the Nextflow output is not optional), 3 skips listed, log line" || bad "empty: rc=$rc $(tail -6 <<< "$out")"
+
+# 4. OPERA's R fallback: per study, lead variant aligned (S2's swapped alleles do not flip the SMR sign)
+out="$(co --qtl_types eqtl --methods opera)"; rc=$?
+s1="$(awk -F'\t' 'NR > 1 && $3 == "S1" && $1 == "G1" { print $4, $7, $13 }' "${TD}/out.opera.tsv")"
+s2="$(awk -F'\t' 'NR > 1 && $3 == "S2" && $1 == "G1" { print $4, $7, $13 }' "${TD}/out.opera.tsv")"
+[[ $rc -eq 0 && "$s1" == "chr1:3000:A:G 12 0.1" && "$s2" == "chr1:3000:G:A 12 0.1" ]] \
+    && ok "SMR (R fallback): per study, lead at rs3, 12 QTL rows of G1 (not every row of the file), same smr_beta for S1 and S2 (S2's alleles swapped, sign aligned)" \
+    || bad "smr: rc=$rc S1='$s1' S2='$s2' $(tail -4 <<< "$out")"
+[[ "$(awk -F'\t' '$1 == "opera_smr"' "${TD}/out.coloc_skipped.tsv" | wc -l)" -eq 0 ]] && has "$out" "Testing 2 genes across 1 QTL types" \
+    && ok "SMR: G2 tested too (its lead is in the GWAS); OPERA line names 2 genes" || bad "smr genes: $(grep Testing <<< "$out")"
+
+# 5. HyPrColoc: traits lined up by SNP and allele (sQTL rows reversed and swapped)
+out="$(TOY_HYPR_DUMP="${TD}/hypr.tsv" co --qtl_types eqtl,sqtl --methods coloc_susie,hyprcoloc --tier2_threshold 0.5)"; rc=$?
+row="$(awk -F'\t' 'NR > 1 && $1 == "rs5"' "${TD}/hypr.tsv" 2>/dev/null)"
+[[ $rc -eq 0 && -s "${TD}/out.hyprcoloc.tsv" && "$(head -1 "${TD}/hypr.tsv")" == $'snp\tGWAS\teqtl:S1\teqtl:S2\tsqtl:SQ' && "$row" == $'rs5\t0.05\t0.3\t0.3\t0.05' ]] \
+    && ok "HyPrColoc on G1: GWAS + eqtl:S1 + eqtl:S2 + sqtl:SQ, each column matched by SNP and allele (rs5: 0.05, 0.3, 0.3, 0.05)" \
+    || bad "hyprcoloc: rc=$rc row='$row' head='$(head -1 "${TD}/hypr.tsv" 2>/dev/null)' $(tail -4 <<< "$out")"
+[[ "$(col "${TD}/out.hyprcoloc.tsv" gene | paste -sd, -)" == G1 ]] && ok "HyPrColoc tested G1 only (the candidate), not every gene" || bad "hypr genes: $(cat "${TD}/out.hyprcoloc.tsv")"
+
+# 6. --drop_ambiguous is stated in the log; an ID-only match with LD is refused
+out="$(co --qtl_types eqtl --methods coloc_susie --drop_ambiguous)"
+has "$out" "Strand-ambiguous (A/T, C/G) variants are DROPPED (--drop_ambiguous)" && ok "--drop_ambiguous: the log says so" || bad "drop_ambiguous log"
+cut -f3,6,7 "${TD}/gwas.tsv" | sed '1s/ID/SNP/' > "${TD}/gwas_noalleles.tsv"
+out="$(co --gwas gwas_noalleles.tsv --qtl_types eqtl --methods coloc_susie --ld ld.rds)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "coloc.susie with LD uses the beta signs, and the alleles of" && ok "GWAS without alleles + LD: refused (the sign could not be aligned)" || bad "id+ld: rc=$rc $(tail -2 <<< "$out")"
+out="$(co --qtl_types eqtl --methods coloc_susie --qtl_n NA)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "coloc needs, for the QTL (a quantitative trait), --qtl_sdy or else a sample size with a MAF column: qtl/eqtl.harmonized.tsv.gz has no n column and --qtl_n is not given" && ok "no --qtl_n, no n column, no --qtl_sdy: refused, naming the file (coloc's check_dataset fails on every gene otherwise)" || bad "qtl_n: rc=$rc $(tail -2 <<< "$out")"
+
+mkdir -p "${TD}/qtln"; zcat "${TD}/qtl/eqtl.harmonized.tsv.gz" | awk -F'\t' -v OFS='\t' 'NR == 1 { print $0, "n"; next } { print $0, ($11 == "S1" ? 700 : 300) }' | gzip > "${TD}/qtln/eqtl.harmonized.tsv.gz"
+out="$(co --qtl_dir qtln --qtl_types eqtl --methods coloc_susie --qtl_n NA)"; rc=$?
+[[ $rc -eq 0 && "$(awk -F'\t' 'NR == 1 { for (i = 1; i <= NF; i++) if ($i == "qtl_n_used") k = i; next } { print $3 "=" $k }' "${TD}/out.coloc_susie.tsv" | sort | paste -sd, -)" == "S1=700,S2=300" ]] \
+    && ok "the QTL table's n column gives each study its own N (S1 700, S2 300; no --qtl_n needed)" || bad "per-study n: rc=$rc $(tail -3 <<< "$out")"
+
+echo "coloc_run passed ${pass}, failed ${failn}"
+[[ $failn -eq 0 ]]

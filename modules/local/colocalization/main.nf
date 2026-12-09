@@ -22,8 +22,17 @@ process COLOC_RUN {
     val p2
     val p12
 
+    // 9 Dec 2026: every table below is written on every run (header only when empty, with a log line), so
+    // a GWAS with no testable gene no longer fails the task; the raw coloc output is kept in full
+    // (cs_pairs: every coloc summary row; snp_pp: SNP.PP.H4 per SNP), with the genes not tested and why
+    // (skipped) and the per-gene variant matching counts (variant_match)
     output:
     tuple val(meta), path("${prefix}.coloc_susie.tsv"),          emit: coloc_susie
+    tuple val(meta), path("${prefix}.coloc_susie.cs_pairs.tsv"), emit: coloc_cs_pairs
+    tuple val(meta), path("${prefix}.coloc_susie.snp_pp.tsv"),   emit: coloc_snp_pp
+    tuple val(meta), path("${prefix}.coloc_skipped.tsv"),        emit: coloc_skipped
+    tuple val(meta), path("${prefix}.coloc_variant_match.tsv"),  emit: coloc_variant_match
+    tuple val(meta), path("${prefix}.coloc_errors.tsv"),         emit: coloc_errors, optional: true
     tuple val(meta), path("${prefix}.hyprcoloc.tsv"),            emit: hyprcoloc, optional: true
     tuple val(meta), path("${prefix}.opera.tsv"),                emit: opera, optional: true
     tuple val(meta), path("${prefix}.opera.significant.tsv"),    emit: opera_significant, optional: true
@@ -37,21 +46,29 @@ process COLOC_RUN {
     prefix = task.ext.prefix ?: "${meta.id ?: meta.trait}.${meta.ancestry ?: meta.analysis_type ?: 'meta'}.${meta.trait}"
     def ld_arg = ld_matrix ? "--ld ${ld_matrix}" : ''
     def s_arg  = meta.case_prop ? "--gwas_s ${meta.case_prop}" : ''
+    // OWNER DECISION, open: the coloc trait type of a survival (time-to-event) GWAS. Current behaviour kept:
+    // anything not binary runs as quant; the task log says so for a survival trait
     def gtype  = meta.binary ? 'cc' : 'quant'
+    def surv_note = meta.survival ? "echo 'NOTE: ${meta.trait} is a survival trait; coloc runs it as --gwas_type quant (current behaviour). Which coloc trait type a survival GWAS should take is an open owner decision.' >&2" : ''
+    // a sample size left unset (null) is not passed: run_colocalization.R then refuses with a message, or reads
+    // the QTL table's own n column (it used to receive the string "null")
+    def gn_arg = (gwas_n != null && "${gwas_n}" != 'null') ? "--gwas_n ${gwas_n}" : ''
+    def qn_arg = (qtl_n  != null && "${qtl_n}"  != 'null') ? "--qtl_n ${qtl_n}"  : ''
     // stage pooled QTL files as <type>.harmonized.tsv.gz (what the script expects)
     def stage = [qtl_files instanceof List ? qtl_files : [qtl_files], qtl_types instanceof List ? qtl_types : [qtl_types]]
         .transpose().collect { f, t -> "ln -sf \$(readlink -f ${f}) qtl/${t}.harmonized.tsv.gz" }.join('\n    ')
     """
     mkdir -p qtl
     ${stage}
+    ${surv_note}
 
     run_colocalization.R \\
         --gwas ${gwas} \\
-        --gwas_n ${gwas_n} \\
+        ${gn_arg} \\
         --gwas_type ${gtype} \\
         ${s_arg} \\
         --qtl_dir qtl \\
-        --qtl_n ${qtl_n} \\
+        ${qn_arg} \\
         --qtl_types ${(qtl_types instanceof List ? qtl_types : [qtl_types]).join(',')} \\
         --methods coloc_susie,hyprcoloc,opera \\
         --run_opera \\

@@ -12,6 +12,14 @@
 
     Aligned with the SLURM path (slurm/submit_full_pipeline.sh step 4), which
     calls the same script.
+
+    9 Dec 2026: QTL datasets are no longer pooled across studies (POOL_QTL_DATASETS
+    stacks them with a dataset label; each dataset x gene is its own coloc test).
+    OPEN OWNER DECISIONS, left as they are here: which route (SLURM step 4 or this
+    subworkflow) carries the follow-up; which effect column a Tractor / POOLED table
+    gives coloc (run_colocalization.R stops on a table without BETA / SE, on purpose);
+    the coloc trait type of a survival GWAS (COLOC_RUN logs it); HyPrColoc's
+    --tier2_threshold (unset: HyPrColoc does not run, and the log says so).
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 */
 
@@ -38,7 +46,7 @@ workflow COLOCALIZATION {
     ch_versions = Channel.empty()
 
     // ------------------------------------------------------------------
-    // QTL megaset: standardize each source, pool by QTL type
+    // QTL megaset: standardize each source, stack by QTL type (each dataset kept apart)
     // ------------------------------------------------------------------
     PREPARE_QTL_DATA(ch_qtl_data)
     ch_versions = ch_versions.mix(PREPARE_QTL_DATA.out.versions)
@@ -122,7 +130,11 @@ workflow COLOCALIZATION {
 
     emit:
     coloc_results      = ch_all_results                           // channel: [ meta, results ] (all methods)
-    coloc_susie        = COLOC_RUN.out.coloc_susie                // channel: [ meta, coloc_susie.tsv ]
+    coloc_susie        = COLOC_RUN.out.coloc_susie                // channel: [ meta, coloc_susie.tsv ] (one row per dataset x gene tested)
+    coloc_cs_pairs     = COLOC_RUN.out.coloc_cs_pairs             // channel: [ meta, raw coloc summary, every credible-set pair ]
+    coloc_snp_pp       = COLOC_RUN.out.coloc_snp_pp               // channel: [ meta, raw per-SNP SNP.PP.H4 ]
+    coloc_skipped      = COLOC_RUN.out.coloc_skipped              // channel: [ meta, genes not tested and why ]
+    coloc_variant_match = COLOC_RUN.out.coloc_variant_match       // channel: [ meta, per-gene matched / flipped / dropped counts ]
     hyprcoloc          = COLOC_RUN.out.hyprcoloc                  // channel: [ meta, hyprcoloc.tsv ]
     opera              = COLOC_RUN.out.opera                      // channel: [ meta, opera.tsv ]
     combined           = COLOC_COMBINE.out.combined               // channel: [ meta(trait), combined ]

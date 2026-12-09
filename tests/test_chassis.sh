@@ -3120,7 +3120,9 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
     { printf 'SNP\tBETA\tSE\tP\n'; for i in $(seq 1 12); do printf 'v%d\t0.1\t0.05\t0.04\nbad%d\t0.1\t0.05\t0.04\n' "$i" "$i"; done; } > "${TD}/gwas.tsv"
     { printf 'ID\tBETA_TOTAL\tSE_TOTAL\tP_TOTAL\tBETA_EUR\tSE_EUR\n'; for i in $(seq 1 12); do printf 'v%d\t0.1\t0.05\t0.04\t0.1\t0.05\n' "$i"; done; } > "${TD}/tractor.tsv"
     { printf 'variant_id\tgene\tbeta\tse\tpvalue\n'; for i in $(seq 1 12); do printf 'v%d\tG1\t0.2\t0.05\t1e-4\nbad%d\tG2\t0.2\t0.05\t1e-4\n' "$i" "$i"; done; } | gzip > "${TD}/qtl/eqtl.harmonized.tsv.gz"
-    co() { (cd "$TD" && R_LIBS="${TD}/lib" "${REAL_RSCRIPT}" "$CO" --gwas gwas.tsv --qtl_dir qtl --output_prefix out "$@" 2>&1); }
+    # --qtl_sdy 1: the toy QTL has no n / maf column, and coloc needs sdY or N + MAF for a quantitative
+    # trait; since 9 Dec the script stops rather than hand coloc a dataset it would reject per gene
+    co() { (cd "$TD" && R_LIBS="${TD}/lib" "${REAL_RSCRIPT}" "$CO" --gwas gwas.tsv --qtl_dir qtl --qtl_sdy 1 --output_prefix out "$@" 2>&1); }
     out="$(co --qtl_types eqtl --region 1:1-2 --max_causal 5)"; rc=$?
     [[ $rc -ne 0 ]] && has "$out" "not implemented: --region, --max_causal (parsed but never used by this script" \
         && ok "--region / --max_causal (parsed, never used): the run stops naming them, not ignored" || bad "unused opts: rc=$rc $(tail -2 <<< "$out")"
@@ -3165,6 +3167,33 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
 else
     echo "  (real R with data.table, optparse and susieR not available: colocalization script checks skipped)"
 fi
+
+section "Colocalization (9 Dec 2026): one gene column, allele-aligned matching, raw PP tables, QTL studies kept apart, divergence readers"
+# The four suites run with the real R first on PATH (the fakes above include a stub Rscript); each one's
+# ok / FAIL lines are relayed here, and a non-zero exit is a FAIL of its own.
+if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
+    RP="$(dirname "${REAL_RSCRIPT}"):${PATH}"
+    relay() {   # relay <label> <command...>
+        local label="$1"; shift; local out rc line
+        out="$(env PATH="${RP}" "$@" 2>&1)"; rc=$?
+        while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            case "$line" in "ok "*) ok "${label}: ${line#ok }" ;; "FAIL "*) bad "${label}: ${line#FAIL }" ;; esac
+        done <<< "$out"
+        [[ $rc -eq 0 ]] || bad "${label} exited ${rc}: $(tail -3 <<< "$out")"
+    }
+    relay test_coloc_match.R Rscript "${C}/tests/test_coloc_match.R" "${C}"
+    relay test_coloc_run.sh bash "${C}/tests/test_coloc_run.sh" "${C}" "${W}/coloc_run"
+    relay test_prepare_qtl_data.sh bash "${C}/tests/test_prepare_qtl_data.sh" "${C}" "${W}/prepare_qtl"
+    relay test_coloc_divergence.sh bash "${C}/tests/test_coloc_divergence.sh" "${C}" "${W}/coloc_div"
+    out="$(env PATH="${RP}" Rscript -e 'for (f in commandArgs(TRUE)) invisible(parse(f)); cat("parsed\n")' \
+           "${C}"/bin/coloc_match.R "${C}"/bin/run_colocalization.R "${C}"/bin/harmonize_qtl.R "${C}"/tests/test_coloc_match.R 2>&1)"
+    has "$out" parsed && ok "the colocalization R scripts parse" || bad "coloc R parse: $out"
+else
+    echo "  (real R with data.table and optparse not available: colocalization suites skipped)"
+fi
+python3 -m py_compile "${C}/bin/prepare_qtl_data.py" "${C}/tests/nf_script_extract.py" \
+    && ok "bin/prepare_qtl_data.py and tests/nf_script_extract.py compile" || bad "py_compile of the coloc helpers failed"
 
 section "PRS, heritability, coloc: a non-zero system() exit stops the script; STEP 5 says the report is not implemented (30 Nov 2026)"
 for f in calculate_prs_admixed.R estimate_heritability.R run_colocalization.R; do
