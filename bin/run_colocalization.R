@@ -232,13 +232,16 @@ if ((run_coloc || run_hypr || run_opera) && !all(c("snp", "beta", "se") %in% nam
 ld_matrix <- NULL
 if (!is.null(opt$ld) && file.exists(opt$ld)) {
     cat("  Loading LD matrix:", opt$ld, "\n")
-    ld_data <- readRDS(opt$ld)
-    if ("LD" %in% names(ld_data)) {
-        ld_matrix <- ld_data$LD
-    } else {
-        ld_matrix <- ld_data
-    }
-    cat("    Dimensions:", nrow(ld_matrix), "x", ncol(ld_matrix), "\n")
+    # ld_prepare (bin/coloc_match.R): an RDS from calculate_cohort_ld.R --format coloc is matched by
+    # position and alleles and oriented to the GWAS effect allele; a plain matrix with variant names is
+    # matched on the GWAS SNP ID. One without names or alleles, or holding r^2, stops here (9 Dec 2026:
+    # such a file used to be read, matched nothing, and sent every gene to coloc.abf)
+    ld_matrix <- ld_prepare(readRDS(opt$ld), opt$ld)
+    cat("    Dimensions:", nrow(ld_matrix$M), "x", ncol(ld_matrix$M), " matched by:",
+        if (ld_matrix$mode == "alleles") "chr:pos and alleles (signs oriented to the GWAS effect allele)" else "variant name = GWAS SNP ID", "\n")
+    if (ld_matrix$mode == "id")
+        cat("  WARNING: the LD matrix has variant names only: which allele each of its rows counts is not known, so its signs are\n",
+            "          taken as oriented to the GWAS effect allele, unchecked. calculate_cohort_ld.R --format coloc writes ref / alt.\n", sep = "")
 } else if (!is.null(opt$ld)) {
     stop("--ld ", opt$ld, ": no such file", call. = FALSE)     # 9 Dec 2026: was ignored, the run going on without LD
 }
@@ -274,7 +277,7 @@ smr_results <- list(); hypr_store <- list()
 # Every coloc test that raised an error is kept (method, QTL type, gene, message) and written to
 # <prefix>.coloc_errors.tsv; when every test failed the run exits non-zero (30 Nov 2026: the
 # tryCatch below used to drop them, unless --verbose, and the run ended in "No Tier 1 results", exit 0)
-coloc_errors <- list(); n_coloc_tests <- 0L
+coloc_errors <- list(); n_coloc_tests <- 0L; n_ld_fallback <- 0L
 note_error <- function(method, qt, g, msg, ds = NA_character_) {
     coloc_errors[[length(coloc_errors) + 1]] <<- data.table(method = method, qtl_type = qt, gene = g, error = gsub("[\t\r\n]+", " ", msg), dataset = ds)
 }
@@ -312,24 +315,27 @@ run_one_coloc <- function(mg) {
     if (!is.null(ld_matrix)) {
         # coloc.susie reads LD from each dataset (D$LD), in the datasets' SNP order (30 Nov code passed
         # LD = as an argument, with D1 / D2 on every merged SNP: coloc.susie never got it)
-        common <- intersect(mg$snp, rownames(ld_matrix))
-        if (length(common) >= opt$min_shared_snps) {
-            keep <- match(common, mg$snp)
+        # 9 Dec 2026 review: LD matched by position and alleles (ld_for_unit), and a fall-back to coloc.abf
+        # is logged and counted (n_ld_fallback), not only written in the method string
+        lu <- ld_for_unit(mg, ld_matrix)
+        keep <- lu$keep
+        if (length(keep) >= opt$min_shared_snps) {
             for (k in c("beta", "varbeta", "snp", "MAF")) {
                 if (!is.null(D1[[k]]) && length(D1[[k]]) == nrow(mg)) D1[[k]] <- D1[[k]][keep]
                 if (!is.null(D2[[k]]) && length(D2[[k]]) == nrow(mg)) D2[[k]] <- D2[[k]][keep]
             }
-            D1$LD <- D2$LD <- ld_matrix[common, common, drop = FALSE]
+            D1$LD <- D2$LD <- lu$LD
             res <- coloc::coloc.susie(D1, D2, p1 = opt$p1, p2 = opt$p2, p12 = opt$p12)
             ex <- coloc_extract(res)
-            if (!is.null(ex)) return(list(method = "coloc.susie", ex = ex, n = length(common)))
+            if (!is.null(ex)) return(list(method = "coloc.susie", ex = ex, n = length(keep)))
             # SuSiE found no credible set in one of the two: coloc.abf on the same SNPs, labelled so
             D1$LD <- NULL; D2$LD <- NULL
             res <- coloc::coloc.abf(D1, D2, p1 = opt$p1, p2 = opt$p2, p12 = opt$p12)
-            return(list(method = "coloc.abf (coloc.susie: no credible set)", ex = coloc_extract(res), n = length(common)))
+            return(list(method = "coloc.abf (coloc.susie: no credible set)", ex = coloc_extract(res), n = length(keep), ld_fallback = "no credible set"))
         }
         res <- coloc::coloc.abf(D1, D2, p1 = opt$p1, p2 = opt$p2, p12 = opt$p12)
-        return(list(method = sprintf("coloc.abf (only %d SNPs in the LD matrix)", length(common)), ex = coloc_extract(res), n = nrow(mg)))
+        return(list(method = sprintf("coloc.abf (only %d of %d SNPs in the LD matrix)", length(keep), nrow(mg)), ex = coloc_extract(res), n = nrow(mg),
+                    ld_fallback = sprintf("only %d of %d tested variants in the LD matrix (--min_shared_snps %d)", length(keep), nrow(mg), opt$min_shared_snps)))
     }
     res <- coloc::coloc.abf(D1, D2, p1 = opt$p1, p2 = opt$p2, p12 = opt$p12)
     list(method = "coloc.abf (no LD matrix)", ex = coloc_extract(res), n = nrow(mg))
@@ -373,6 +379,11 @@ for (qt in if (run_coloc || opera_fallback) qtl_types else character()) {
     qt_mode[[qt]] <- mt$mode
     maf_borrow <- c(gwas_from_qtl = 0L, qtl_from_gwas = 0L)
     match_rows[[qt]] <- cbind(data.table(qtl_type = qt), mt$counts)
+    dups <- match_duplicates(mt$counts)
+    if (length(dups))
+        cat("  WARNING: ", length(dups), " dataset x gene unit(s) had two QTL rows on one GWAS variant; all copies were dropped (the unit mixes\n",
+            "           two ancestries / tissues under one label, or repeats a row; give the table an ancestry / tissue column): ",
+            paste(head(dups, 10), collapse = ", "), if (length(dups) > 10) ", ..." else "", "\n", sep = "")
     cat(sprintf("  Variant matching (%s): %d QTL rows, %d shared, %d beta signs flipped, %d not in GWAS, %d allele mismatch, %d ambiguous dropped, %d duplicate dropped\n",
                 mt$mode, sum(mt$counts$n_qtl_variants), sum(mt$counts$n_shared), sum(mt$counts$n_beta_sign_flipped),
                 sum(mt$counts$n_not_in_gwas), sum(mt$counts$n_allele_mismatch), sum(mt$counts$n_ambiguous_dropped), sum(mt$counts$n_duplicate_dropped)))
@@ -400,6 +411,10 @@ for (qt in if (run_coloc || opera_fallback) qtl_types else character()) {
                 tryCatch({
                     r <- run_one_coloc(mgc)
                     if (is.null(r$ex)) stop("coloc returned no summary (", r$method, ")")
+                    if (!is.null(r$ld_fallback)) {
+                        n_ld_fallback <- n_ld_fallback + 1L
+                        cat("    coloc.susie -> coloc.abf for", g, "(", ds, "):", r$ld_fallback, "\n")
+                    }
                     pr <- r$ex$pairs
                     best <- pr[which.max(PP.H4.abf)]
                     key <- data.table(qtl_type = qt, gene = g, dataset = ds, method = r$method)
@@ -509,6 +524,9 @@ if (nrow(tier1_combined) > 0) {
     cat("\nTier 1 results:", tier1_file, "\n")
     cat("  Total genes tested:", nrow(tier1_combined), "\n")
     cat("  Colocalized (PP4 ≥", opt$pp4_threshold, "):", sum(tier1_combined$colocalizes, na.rm = TRUE), "\n")
+    if (!is.null(ld_matrix))
+        cat("  LD given, but coloc.abf instead of coloc.susie for", n_ld_fallback, "of", n_coloc_tests,
+            "test(s) (too few variants in the LD matrix, or no credible set; each says why in the method column)\n")
 } else {
     cat("\nNo Tier 1 results:", if (!run_coloc) "coloc.susie not run" else
         sprintf("%d test(s) run, none with a result (a gene is tested when it shares >= %d variants with the GWAS)", n_coloc_tests, opt$min_shared_snps), "\n")

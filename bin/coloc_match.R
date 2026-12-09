@@ -89,7 +89,9 @@ gwas_standardize <- function(gwas) {
     } else {
         e <- first_col(gwas, c("EA", "effect_allele", "ALLELE1", "A1", "ALT", "alt"))
         o <- first_col(gwas, c("OA", "other_allele", "ALLELE0", "A2", "REF", "ref"))
-        if (!is.na(e) && !is.na(o)) { gwas[, ea := toupper(get(e))]; gwas[, oa := toupper(get(o))] }
+        # set(), not gwas[, ea := toupper(get(e))]: inside j a column literally named `e` or `o` would be read
+        # in place of these locals (9 Dec 2026 review: data.table scoping)
+        if (!is.na(e) && !is.na(o)) { set(gwas, j = "ea", value = toupper(gwas[[e]])); set(gwas, j = "oa", value = toupper(gwas[[o]])) }
     }
     if ("maf" %in% names(gwas)) gwas[, maf := pmin(as.numeric(maf), 1 - as.numeric(maf))]
     if (!"snp" %in% names(gwas) && all(c("chr", "pos", "ea", "oa") %in% names(gwas)))
@@ -227,7 +229,8 @@ match_gwas_qtl <- function(gwas, qtl, drop_ambiguous = FALSE) {
     not_in <- q2[!qrow %in% m$qrow, .(qrow, dataset, gene, status = "not_in_gwas")]
     st_all <- rbindlist(list(st_missing, per_row, not_in), use.names = TRUE)
     # each side keeps its own MAF: coloc's sdY for a quantitative GWAS comes from the GWAS's own frequencies
-    keep_cols <- intersect(c("dataset", "gene", "variant_id", "snp", "chr", "pos", "beta_gwas", "se_gwas", "beta_qtl", "se_qtl",
+    # (ea / oa, the GWAS's effect and other allele, kept so that ld_for_unit() can orient the LD matrix to them)
+    keep_cols <- intersect(c("dataset", "gene", "variant_id", "snp", "chr", "pos", "ea", "oa", "beta_gwas", "se_gwas", "beta_qtl", "se_qtl",
                              "pvalue_qtl", "maf_gwas", "maf_qtl", "n_qtl", "status"), names(matched))
     matched <- matched[, ..keep_cols]
     setnames(matched, "status", "match_status")
@@ -245,6 +248,86 @@ match_gwas_qtl <- function(gwas, qtl, drop_ambiguous = FALSE) {
     cnt[, match_mode := mode]
     setcolorder(cnt, c("dataset", "gene", "match_mode", "n_qtl_variants", "n_shared", "n_beta_sign_flipped"))
     list(mode = mode, matched = matched, counts = cnt[])
+}
+
+# ---------------------------------------------------------------------------
+# match_duplicates(counts): the units with QTL rows dropped as duplicates, as "dataset gene (n)" strings.
+# Two QTL rows of one unit on one variant mean the unit mixes two things (two ancestries or tissues under
+# one label, or a repeated row): run_colocalization.R prints them in a WARNING rather than only a count.
+# ---------------------------------------------------------------------------
+match_duplicates <- function(counts) {
+    d <- counts[n_duplicate_dropped > 0L]
+    if (nrow(d) == 0) return(character())
+    sprintf("%s %s (%d)", d$dataset, d$gene, as.integer(d$n_duplicate_dropped))
+}
+
+# ---------------------------------------------------------------------------
+# LD for coloc.susie (9 Dec 2026 review). The 30 Nov code looked the GWAS SNP IDs up in rownames(LD), but
+# bin/calculate_cohort_ld.R wrote the matrix with no dimnames, its `snps` being SeqArray variant.id
+# (integer indices) and its values r^2: no gene ever had an SNP in common, and every gene fell back to
+# coloc.abf with nothing but the method string saying so.
+#
+# ld_prepare(obj, file) -> list(mode, M, chr, pos, ref, alt):
+#   mode "alleles": an RDS from calculate_cohort_ld.R --format coloc (9 Dec 2026 on): list(LD, chr, pos,
+#     ref, alt, value = "r"). LD is the SIGNED correlation of the ref/alt dosages; it is matched to the
+#     GWAS by chr:pos and alleles, and oriented to the GWAS effect allele (ld_for_unit).
+#   mode "id": a plain matrix with variant names as dimnames (any other source). Matched on the GWAS SNP
+#     ID; the allele each row counts is unknown, so the caller says the LD orientation is not checked.
+#   Anything else stops, naming what is missing and how to remake it: an RDS without positions / alleles
+#   (calculate_cohort_ld.R before 9 Dec 2026, whose `snps` are SeqArray indices) or one holding r^2.
+# ---------------------------------------------------------------------------
+ld_prepare <- function(obj, file = "LD file") {
+    remake <- "remake it with bin/calculate_cohort_ld.R --format coloc (9 Dec 2026 or later: signed r, with chr / pos / ref / alt)"
+    if (is.matrix(obj) || inherits(obj, "Matrix")) {
+        M <- as.matrix(obj)
+        if (is.null(rownames(M)) || is.null(colnames(M)))
+            stop(file, ": an LD matrix without variant names (dimnames); coloc.susie cannot tell which row is which variant: ", remake, call. = FALSE)
+        return(list(mode = "id", M = M))
+    }
+    if (!is.list(obj)) stop(file, ": not an LD matrix or a list holding one (", class(obj)[1], "); ", remake, call. = FALSE)
+    M <- if (!is.null(obj$LD)) obj$LD else obj$ld_matrix
+    if (is.null(M)) stop(file, ": the list has no LD (or ld_matrix) element; it has: ", paste(names(obj), collapse = ", "), call. = FALSE)
+    M <- as.matrix(M)
+    v <- if (!is.null(obj$variants)) obj$variants else obj
+    have <- vapply(c("chr", "pos", "ref", "alt"), function(k) !is.null(v[[k]]) && length(v[[k]]) == nrow(M), logical(1))
+    if (all(have)) {
+        if (!identical(obj$value, "r"))
+            stop(file, ": holds r^2 (no value = \"r\" element: calculate_cohort_ld.R before 9 Dec 2026), and coloc.susie needs the signed correlation r; ", remake, call. = FALSE)
+        return(list(mode = "alleles", M = M, chr = norm_chr(v$chr), pos = as.integer(v$pos), ref = toupper(as.character(v$ref)), alt = toupper(as.character(v$alt))))
+    }
+    if (!is.null(rownames(M)) && !is.null(colnames(M))) return(list(mode = "id", M = M))
+    stop(file, ": the LD matrix has neither variant names nor ", paste(c("chr", "pos", "ref", "alt")[!have], collapse = " / "),
+         " for its rows", if (!is.null(obj$snps)) " (its `snps` are SeqArray variant.id indices, which no GWAS ID matches)" else "", "; ", remake, call. = FALSE)
+}
+
+# ld_for_unit(mg, ld) -> list(keep = rows of mg that have LD, LD = matrix over mg$snp[keep] (dimnames = those
+# SNP names), n_flipped = LD rows whose sign was flipped). In "alleles" mode a row of mg (the GWAS's chr, pos,
+# ea, oa) takes the LD variant at that position with the same alleles: alt = ea -> as is; alt = oa -> its row
+# and column change sign (the correlation of the other allele's dosage); the same on the opposite strand.
+# A row matching no LD variant, or two, is left out.
+ld_for_unit <- function(mg, ld) {
+    if (ld$mode == "id") {
+        keep <- which(mg$snp %in% rownames(ld$M))
+        s <- mg$snp[keep]
+        L <- ld$M[s, s, drop = FALSE]
+        return(list(keep = keep, LD = L, n_flipped = 0L))
+    }
+    if (!all(c("chr", "pos", "ea", "oa") %in% names(mg)))
+        stop("LD with positions and alleles needs the matched variants' chr / pos / ea / oa (the GWAS has no alleles)", call. = FALSE)
+    a <- data.table(i = seq_len(nrow(mg)), chr = norm_chr(mg$chr), pos = as.integer(mg$pos), ea = toupper(mg$ea), oa = toupper(mg$oa))
+    b <- data.table(k = seq_along(ld$pos), chr = ld$chr, pos = ld$pos, ref = ld$ref, alt = ld$alt)
+    m <- merge(a, b, by = c("chr", "pos"), allow.cartesian = TRUE)
+    if (nrow(m)) {
+        m[, sgn := fcase(alt == ea & ref == oa, 1, alt == oa & ref == ea, -1,
+                         complement_allele(alt) == ea & complement_allele(ref) == oa, 1,
+                         complement_allele(alt) == oa & complement_allele(ref) == ea, -1, default = NA_real_)]
+        m <- m[!is.na(sgn)]
+        m <- m[m[, .(r = .I[.N == 1L]), by = i]$r]     # a row matching two LD variants: left out
+    } else m[, sgn := numeric()]
+    setorder(m, i)
+    L <- ld$M[m$k, m$k, drop = FALSE] * outer(as.numeric(m$sgn), as.numeric(m$sgn))
+    dimnames(L) <- list(mg$snp[m$i], mg$snp[m$i])
+    list(keep = m$i, LD = L, n_flipped = sum(m$sgn < 0))
 }
 
 # ---------------------------------------------------------------------------

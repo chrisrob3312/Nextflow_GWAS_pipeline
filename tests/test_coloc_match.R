@@ -146,5 +146,49 @@ check("coloc.susie (data.table summary): both credible-set pairs kept, hit1/hit2
 check("coloc.susie per-SNP: SNP.PP.H4.row<k> in long form with cs_row", nrow(ex$snp) == 6 && ex$snp[cs_row == 2 & snp == "c", SNP.PP.H4] == 0.8)
 check("coloc.susie with no credible set (summary NULL): NULL, so the caller falls back", is.null(coloc_extract(list(summary = NULL))))
 
+# --- review 2, 9 Dec 2026 ---------------------------------------------------------------------------
+# GWAS columns literally named chr / pos (lower case), and columns named e / o (data.table scoping)
+for (d in list(data.table(SNP = "rs1", chr = "1", pos = 100L, A1 = "G", A2 = "A", BETA = 0.1, SE = 0.01),
+               data.table(SNP = "rs1", CHR = "1", pos = 100L, EA = "G", OA = "A", BETA = 0.1, SE = 0.01),
+               data.table(SNP = "rs1", chr = "chr1", POS = 100L, EA = "G", OA = "A", BETA = 0.1, SE = 0.01))) {
+    g <- tryCatch(gwas_standardize(d), error = function(e) NULL)
+    check(paste0("GWAS with columns ", paste(names(d)[2:5], collapse = " "), ": read (chr 1, pos 100, ea G, oa A)"),
+          !is.null(g) && norm_chr(g$chr) == "1" && g$pos == 100L && g$ea == "G" && g$oa == "A")
+}
+g <- tryCatch(gwas_standardize(data.table(SNP = "rs1", CHR = 1, POS = 100L, EA = "G", OA = "A", BETA = 0.1, SE = 0.01, e = "x", o = "y")), error = function(e) conditionMessage(e))
+check("GWAS with extra columns named e and o: ea / oa still from EA / OA (get(e) inside j read the column `e`)",
+      is.data.table(g) && g$ea == "G" && g$oa == "A")
+
+# matched rows carry the GWAS alleles (ld_for_unit orients LD to them); duplicates are listed by unit
+gw <- gwas_standardize(data.table(CHR = 1, POS = c(100L, 200L), ID = c("rs1", "rs2"), REF = "A", ALT = "G", BETA = 0.1, SE = 0.01))
+qd <- qtl_standardize(data.table(chr = 1, pos = c(100L, 100L, 200L), ref = "A", alt = "G", gene = "G1", beta = 0.2, se = 0.05, dataset = "S"), default_dataset = "eqtl")
+mt <- match_gwas_qtl(gw, qd)
+check("matched table keeps ea / oa", all(c("ea", "oa") %in% names(mt$matched)))
+check("match_duplicates names the unit with two QTL rows on one variant: 'S G1 (2)'", identical(match_duplicates(mt$counts), "S G1 (2)"))
+
+# LD: what calculate_cohort_ld.R wrote before 9 Dec (no dimnames, snps = SeqArray indices, r^2) is refused
+M <- matrix(c(1, 0.25, 0.25, 1), 2)
+e <- err_of(ld_prepare(list(LD = M, snps = 1:2, pos = c(100L, 200L), n = 50), "old.ld.rds"))
+check("old cohort LD RDS (no names, no alleles, SeqArray indices): refused, naming the remake", grepl("old.ld.rds: the LD matrix has neither variant names nor chr / ref / alt", e) &&
+      grepl("SeqArray variant.id indices", e) && grepl("calculate_cohort_ld.R --format coloc", e))
+e <- err_of(ld_prepare(M, "bare.rds"))
+check("a bare matrix without dimnames: refused", grepl("without variant names", e))
+e <- err_of(ld_prepare(list(LD = M, chr = c("1", "1"), pos = c(100L, 200L), ref = c("A", "A"), alt = c("G", "G")), "r2.rds"))
+check("positions and alleles but no value = \"r\": refused as r^2", grepl("holds r\\^2", e))
+idm <- M; dimnames(idm) <- list(c("rs1", "rs2"), c("rs1", "rs2"))
+check("a named matrix: mode id", identical(ld_prepare(idm)$mode, "id"))
+# new format: 3 LD variants; 200 has its alleles the other way round (ref G, alt A); 300 is not in the GWAS
+R <- matrix(c(1, 0.5, 0.1, 0.5, 1, 0.2, 0.1, 0.2, 1), 3)
+ld <- ld_prepare(list(LD = R, value = "r", chr = c("chr1", "1", "1"), pos = c(100L, 200L, 300L), ref = c("A", "G", "C"), alt = c("G", "A", "T")))
+check("cohort LD RDS (9 Dec on): mode alleles", identical(ld$mode, "alleles"))
+mg <- data.table(snp = c("rs1", "rs2", "rs9"), chr = "1", pos = c(100L, 200L, 900L), ea = "G", oa = "A")
+lu <- ld_for_unit(mg, ld)
+check("ld_for_unit: rs1 and rs2 in the LD (matched by chr:pos and alleles, not by ID); rs9 left out", identical(lu$keep, 1:2) && identical(rownames(lu$LD), c("rs1", "rs2")))
+check("ld_for_unit: rs2's LD alleles are the GWAS's swapped -> r(rs1, rs2) = -0.5, diagonal 1", isTRUE(all.equal(lu$LD["rs1", "rs2"], -0.5)) && all(diag(lu$LD) == 1) && lu$n_flipped == 1L)
+lu2 <- ld_for_unit(data.table(snp = "x", chr = "1", pos = 100L, ea = "A", oa = "C"), ld)
+check("ld_for_unit: different alleles at the position -> not matched", length(lu2$keep) == 0L)
+lu3 <- ld_for_unit(data.table(snp = c("a", "b"), chr = "1", pos = c(100L, 200L), ea = c("C", "C"), oa = c("T", "T")), ld)
+check("ld_for_unit: the opposite strand matched (C/T for A/G at 100: as is; C/T for ref G alt A at 200: flipped) -> -0.5", identical(lu3$keep, 1:2) && isTRUE(all.equal(lu3$LD["a", "b"], -0.5)))
+
 cat(if (failed == 0) "all coloc_match checks passed\n" else sprintf("%d coloc_match check(s) FAILED\n", failed))
 quit(status = if (failed == 0) 0 else 1)

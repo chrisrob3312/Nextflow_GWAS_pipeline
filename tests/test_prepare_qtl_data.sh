@@ -43,6 +43,17 @@ if Rscript -e 'quit(status = !all(sapply(c("data.table", "optparse"), requireNam
     out="$(cd "$TD" && Rscript "${REPO}/bin/harmonize_qtl.R" --manifest manifest.tsv --format gtex --output hq 2>&1)"; rc=$?
     rows="$(zcat "${TD}/hq.harmonized.tsv.gz" 2>/dev/null | awk -F'\t' 'NR == 1 { for (i = 1; i <= NF; i++) c[$i] = i; next } { print $c["source"] ":" $c["beta"] }' | sort | paste -sd, -)"
     [[ $rc -eq 0 && "$rows" == "StudyA:0.5,StudyB:-0.3" ]] && ok "harmonize_qtl.R: the same variant-gene in two studies -> both rows kept (best_p kept only StudyB's)" || bad "harmonize dedup: rc=$rc rows=$rows $(tail -3 <<< "$out")"
+    # --input <directory>: each file is its own study (source = its file name). 9 Dec 2026 review: every file took the
+    # directory's name, so best_p kept study A's row only and dropped study B's opposite-sign effect as a "repeat"
+    mkdir -p "${TD}/qdir"
+    cp "${TD}/g1.tsv" "${TD}/qdir/studyA.tsv"; gzip -c "${TD}/g2.tsv" > "${TD}/qdir/studyB.tsv.gz"
+    out="$(cd "$TD" && Rscript "${REPO}/bin/harmonize_qtl.R" --input qdir --format gtex --output hd 2>&1)"; rc=$?
+    rows="$(zcat "${TD}/hd.harmonized.tsv.gz" 2>/dev/null | awk -F'\t' 'NR == 1 { for (i = 1; i <= NF; i++) c[$i] = i; next } { print $c["source"] ":" $c["beta"] }' | sort | paste -sd, -)"
+    [[ $rc -eq 0 && "$rows" == "studyA:0.5,studyB:-0.3" ]] && has "$out" "one study per file (source = file name): studyA, studyB" \
+        && ok "harmonize_qtl.R --input <dir>: one study per file (source studyA / studyB), both rows of one variant-gene kept (was study B's dropped)" || bad "harmonize dir: rc=$rc rows=$rows $(tail -3 <<< "$out")"
+    mkdir -p "${TD}/qdup"; cp "${TD}/g1.tsv" "${TD}/qdup/s.tsv"; gzip -c "${TD}/g2.tsv" > "${TD}/qdup/s.tsv.gz"
+    out="$(cd "$TD" && Rscript "${REPO}/bin/harmonize_qtl.R" --input qdup --format gtex --output hdd 2>&1)"; rc=$?
+    [[ $rc -ne 0 ]] && has "$out" "two files have one study name (s)" && ok "harmonize_qtl.R --input <dir> with s.tsv and s.tsv.gz: stops (one study name for two files)" || bad "harmonize dir dup: rc=$rc $(tail -2 <<< "$out")"
     printf 'SNP\tSNPChr\tSNPPos\tAssessedAllele\tOtherAllele\tGene\tZscore\tPvalue\tNrSamples\nrs1\t1\t100\tG\tA\tENSG1\t5\t1e-6\t25\n' > "${TD}/eqtlgen.tsv"
     out="$(cd "$TD" && Rscript "${REPO}/bin/harmonize_qtl.R" --input eqtlgen.tsv --format eqtlgen --output eg 2>&1)"; rc=$?
     al="$(zcat "${TD}/eg.harmonized.tsv.gz" 2>/dev/null | awk -F'\t' 'NR == 1 { for (i = 1; i <= NF; i++) c[$i] = i; next } { print $c["ref"] ">" $c["alt"] " " $c["beta"] }')"

@@ -125,9 +125,10 @@ process COLOC_COMBINE {
         rbindlist(lapply(fs, function(f) {
             d <- fread(f)
             if ("method" %in% names(d)) setnames(d, "method", "method_detail")
-            d[, method := label]
-            d[, source_file := basename(f)]
-            d[, stratum := sub("^[^.]+\\\\.([^.]+)\\\\..*\$", "\\\\1", basename(f))]
+            # set(), not d[, method := label]: inside j a column named label or f would be read instead
+            set(d, j = "method", value = rep(label, nrow(d)))
+            set(d, j = "source_file", value = rep(basename(f), nrow(d)))
+            set(d, j = "stratum", value = rep(sub("^[^.]+\\\\.([^.]+)\\\\..*\$", "\\\\1", basename(f)), nrow(d)))
             d
         }), fill = TRUE)
     }

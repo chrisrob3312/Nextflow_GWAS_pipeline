@@ -498,10 +498,21 @@ if (!is.null(opt$manifest)) {
     if (dir.exists(opt$input)) {
         # Directory of files
         files <- list.files(opt$input, pattern = "\\.(tsv|txt|gz)$", full.names = TRUE)
-        for (f in files) {
-            input_files[[length(input_files) + 1]] <- f
-            metadata[[length(metadata) + 1]] <- list(source = basename(opt$input))
+        # Each file is its own study: source = the file's name without its extensions. 9 Dec 2026 review: every
+        # file took the directory's name, so deduplicate_qtl()'s per-dataset key (source + tissue + ancestry +
+        # QTL type + variant + gene) was one key across studies and "best_p" kept, per variant-gene, only the
+        # study with the smallest p (another study's opposite-sign effect dropped as a "repeat")
+        if (length(files) == 0)
+            stop("--input ", opt$input, ": a directory with no .tsv / .txt / .gz file", call. = FALSE)
+        src <- sub("\\.(tsv|txt|csv)$", "", sub("\\.gz$", "", basename(files)))
+        if (anyDuplicated(src))
+            stop("--input ", opt$input, ": two files have one study name (", paste(unique(src[duplicated(src)]), collapse = ", "),
+                 "): give each study its own file name, or use --manifest with a source column", call. = FALSE)
+        for (k in seq_along(files)) {
+            input_files[[length(input_files) + 1]] <- files[k]
+            metadata[[length(metadata) + 1]] <- list(source = src[k])
         }
+        cat("Directory input: one study per file (source = file name):", paste(src, collapse = ", "), "\n")
     } else {
         # Single file
         input_files[[1]] <- opt$input

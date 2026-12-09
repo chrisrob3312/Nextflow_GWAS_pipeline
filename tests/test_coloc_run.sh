@@ -44,6 +44,7 @@ coloc.susie <- function(dataset1, dataset2, back_calculate_lbf = FALSE, susie.ar
     for (i in 1:2) { d <- list(dataset1, dataset2)[[i]]; chk(d, i)
         if (is.null(d$LD)) stop("dataset", i, ": LD required")
         if (!identical(rownames(d$LD), d$snp)) stop("dataset", i, ": LD dimnames do not match snp") }
+    f <- Sys.getenv("TOY_LD_DUMP"); if (nzchar(f)) saveRDS(dataset1$LD, f)
     if (nzchar(Sys.getenv("TOY_NO_CS"))) return(list(summary = NULL, results = NULL))
     n <- length(dataset1$snp)
     list(summary = data.table::data.table(nsnps = n, hit1 = dataset1$snp[1:2], hit2 = dataset1$snp[c(1, 3)], PP.H0.abf = 0, PP.H1.abf = 0,
@@ -212,6 +213,44 @@ na="$(awk -F'\t' 'NR > 1 && ($2 == "" || $2 == "NA")' "${TD}/comb/os.coloc_conse
 [[ "$(col "${TD}/comb/os.coloc_combined.tsv" method_detail | grep -c 'coloc.abf (no LD matrix)')" -ge 1 ]] \
     && ok "COLOC_COMBINE: coloc_susie.tsv's own method column kept as method_detail; method is the label (coloc_susie), so n_methods counts methods, not coloc variants" \
     || bad "method_detail: $(head -1 "${TD}/comb/os.coloc_combined.tsv")"
+
+# ---- review 2, 9 Dec 2026 -----------------------------------------------------------------------------
+# 11. LD as bin/calculate_cohort_ld.R --format coloc now writes it (signed r, chr / pos / ref / alt; its own
+#     chr:pos:ref:alt names, which are not the GWAS's rsIDs): matched by position and alleles, coloc.susie runs.
+#     Variant 1:2000 is stored ref G / alt A (the GWAS's A/G swapped), r(1:1000, 1:2000) = 0.5 -> -0.5 for the GWAS
+Rscript -e 'a <- commandArgs(TRUE); n <- 30; R <- diag(n); R[1, 2] <- R[2, 1] <- 0.5; ref <- rep("A", n); alt <- rep("G", n); ref[2] <- "G"; alt[2] <- "A"
+    k <- paste("1", (1:n) * 1000, ref, alt, sep = ":"); dimnames(R) <- list(k, k)
+    saveRDS(list(LD = R, value = "r", snps = 1:n, chr = rep("1", n), pos = (1:n) * 1000L, ref = ref, alt = alt, n = 100), a[1])
+    saveRDS(list(LD = unname(R^2), snps = 1:n, pos = (1:n) * 1000L, n = 100), a[2])
+    R5 <- R[1:5, 1:5]; saveRDS(list(LD = R5, value = "r", chr = rep("1", 5), pos = (1:5) * 1000L, ref = ref[1:5], alt = alt[1:5]), a[3])' \
+    "${TD}/cohort_ld.rds" "${TD}/cohort_ld_old.rds" "${TD}/cohort_ld_5.rds"
+rm -f "${TD}/ld_dump.rds"
+out="$(TOY_LD_DUMP="${TD}/ld_dump.rds" co --qtl_types eqtl --methods coloc_susie --ld cohort_ld.rds)"; rc=$?
+r12="$(Rscript -e 'L <- readRDS(commandArgs(TRUE)[1]); cat(L["rs1", "rs2"], identical(rownames(L), paste0("rs", 1:12)))' "${TD}/ld_dump.rds" 2>&1)"
+[[ $rc -eq 0 && "$(col "${TD}/out.coloc_susie.tsv" method | sort -u)" == "coloc.susie" && "$r12" == "-0.5 TRUE" ]] \
+    && has "$out" "matched by: chr:pos and alleles (signs oriented to the GWAS effect allele)" \
+    && ok "cohort LD (calculate_cohort_ld.R --format coloc): matched by chr:pos + alleles, coloc.susie runs; r(rs1, rs2) = -0.5 (LD alleles swapped, sign oriented to the GWAS)" \
+    || bad "cohort LD: rc=$rc r12='$r12' $(col "${TD}/out.coloc_susie.tsv" method | sort -u) $(tail -3 <<< "$out")"
+# 12. what calculate_cohort_ld.R wrote before (r^2, no names, snps = SeqArray indices): refused with how to remake it
+out="$(co --qtl_types eqtl --methods coloc_susie --ld cohort_ld_old.rds)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "SeqArray variant.id indices" && has "$out" "calculate_cohort_ld.R --format coloc" \
+    && ok "old cohort LD RDS: stops, naming why and how to remake it (it used to match nothing and send every gene to coloc.abf, silently)" || bad "old LD: rc=$rc $(tail -2 <<< "$out")"
+# 13. LD covering 5 of the 12 tested variants: coloc.abf, and the log says so per gene and in total
+out="$(co --qtl_types eqtl --methods coloc_susie --ld cohort_ld_5.rds)"; rc=$?
+[[ $rc -eq 0 && "$(col "${TD}/out.coloc_susie.tsv" method | sort -u)" == "coloc.abf (only 5 of 12 SNPs in the LD matrix)" ]] \
+    && has "$out" "coloc.susie -> coloc.abf for G1 ( S1 ): only 5 of 12 tested variants in the LD matrix (--min_shared_snps 10)" \
+    && has "$out" "LD given, but coloc.abf instead of coloc.susie for 2 of 2 test(s)" \
+    && ok "too few variants in the LD: coloc.abf, a log line per gene and a count (was only the method string)" || bad "ld fallback: rc=$rc $(grep -i 'coloc.abf\|LD given' <<< "$out" | head -4)"
+# 14. COLOC_COMBINE: coloc_susie.tsv rows whose own method strings differ (coloc.abf, and coloc.abf with why) are one method
+rm -f "${TD}"/comb/results/*
+printf 'qtl_type\tgene\tdataset\tmethod\tPP4\ncis\tGX\tS1\tcoloc.abf\t0.9\n' > "${TD}/comb/results/os.EUR.os.coloc_susie.tsv"
+printf 'qtl_type\tgene\tdataset\tmethod\tPP4\ncis\tGX\tS1\tcoloc.abf (only 3 of 40 SNPs in the LD matrix)\t0.85\n' > "${TD}/comb/results/os.AFR.os.coloc_susie.tsv"
+cout="$(cd "${TD}/comb" && Rscript combine.R 2>&1)"; rc=$?
+gx="$(awk -F'\t' 'NR > 1 && $1 == "GX" { print $3 "|" $4 "|" $6 "|" $NF }' "${TD}/comb/os.coloc_consensus.tsv" 2>/dev/null)"
+mc="$(awk -F'\t' 'NR > 1 { print $1 }' "${TD}/comb/os.method_comparison.tsv" 2>/dev/null | sort -u | paste -sd, -)"
+[[ $rc -eq 0 && "$gx" == "1|coloc_susie|AFR;EUR|medium" && "$mc" == "coloc_susie" ]] \
+    && ok "COLOC_COMBINE: one gene in two strata, coloc.abf with and without full LD -> n_methods 1 (coloc_susie), not high on coloc alone; method_comparison by label" \
+    || bad "combine methods: rc=$rc gx='$gx' mc='$mc' $(tail -3 <<< "$cout")"
 
 echo "coloc_run passed ${pass}, failed ${failn}"
 [[ $failn -eq 0 ]]
