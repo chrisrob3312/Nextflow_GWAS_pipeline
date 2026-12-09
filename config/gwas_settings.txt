@@ -327,7 +327,7 @@ PRS_ANCESTRY_PROPS = EUR:0.35,AFR:0.15,AMR:0.50
 # VARIANT_INCLUDE =
 # LEAD_SNP_PRIMARY: RUN_LABEL of the run whose whole-cohort fit gives the lead SNPs (P_TOTAL < LEAD_SNP_P) that STEP 2 sets beside this run's estimates (bin/lead_snp_comparison.sh -> gwas/<trait>/lead_snp_comparison.tsv); STRATA_LIST=POOLED only; empty = no comparison  [a path or value]
 # LEAD_SNP_PRIMARY =
-# RUN_TRACTOR_PREP: steps 0b-0d: FLARE -> Tractor files (slurm/submit_la_extract.sh), each stratum's ancestries and files (slurm/submit_tractor_layout.sh) before the GWAS  [true | false]
+# RUN_TRACTOR_PREP: steps 0b-0d: local ancestry (RFMix v2 or FLARE, as the bundle manifest's lai_method says) -> Tractor files (slurm/submit_la_extract.sh), each stratum's ancestries and files (slurm/submit_tractor_layout.sh) before the GWAS  [true | false]
 # RUN_TRACTOR_PREP = false
 # LA_MIN_SHARE: share of a stratum's haplotypes an ancestry needs to be modelled in it (data/tractor/<S>/ancestries.txt, written when absent)  [a number > 0]
 # LA_MIN_SHARE = 0.01

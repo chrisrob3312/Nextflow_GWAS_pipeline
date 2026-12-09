@@ -38,7 +38,7 @@ done
 R_PACKAGES=(GENESIS SeqArray SeqVarTools SNPRelate GWASTools coxme survival metafor
             data.table R.utils optparse argparse qqman ggplot2 Matrix coloc susieR GRAB)
 PY_GWAS=(pandas numpy scipy)
-PY_LAI=(numpy pandas argparse contextlib gzip logging re os)   # Tractor's extract_tracts_flare.py: stdlib only
+PY_LAI=(numpy pandas argparse contextlib gzip logging re os)   # Tractor's extract_tracts.py / extract_tracts_flare.py: stdlib only
 
 PY_CHECK='import importlib, sys
 bad = 0

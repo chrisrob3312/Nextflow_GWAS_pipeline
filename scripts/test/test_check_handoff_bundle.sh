@@ -190,4 +190,55 @@ if command -v bcftools >/dev/null; then
 else
   for c in "${HDS_CASES[@]}"; do echo "  skip $c: needs bcftools"; skipn=$((skipn + 1)); done
 fi
+# Local ancestry by caller (9 Dec 2026): the manifest's '# lai_method' (rfmix2, the default; flare; absent = flare)
+expect_accept_with() { # name, bundle, text the ACCEPTED line must carry, args...
+  local name=$1 b=$2 want=$3; shift 3
+  if out=$("$CHECK" "$b" "${TOOLS[@]}" "$@" 2>&1) && [[ "$out" == *"$want"* ]]; then ok "$name: accepted, saying '$want'"; else bad "$name: $out"; fi; }
+fresh_rf() { STUB_LAI_METHOD=rfmix2 "$MK" "$W/$1" "${@:2}" >/dev/null; echo "$W/$1"; }
+b=$(fresh lai_absent);                                     expect_accept_with "no '# lai_method' line (made before 9 Dec 2026): FLARE files" "$b" "local ancestry: flare (no '# lai_method' line"
+b=$(STUB_LAI_METHOD=flare "$MK" "$W/lai_flare" >/dev/null; echo "$W/lai_flare")
+                                                           expect_accept_with "'# lai_method flare' with the FLARE files" "$b" "local ancestry: flare,"
+b=$(fresh_rf rf_intact);                                   expect_accept_with "'# lai_method rfmix2' with RFMix v2's layout" "$b" "local ancestry: rfmix2, K=3 (AFR=0 AMR=1 EUR=2)"
+b=$(fresh_rf rf_ladder --chromosomes 21,22);               expect_accept "rfmix2 ladder bundle on chr21-22" "$b" --chromosomes 21,22
+b=$(fresh lai_bogus); sed -i '/^# build/a # lai_method\trfmix' "$b/manifest.tsv"
+                                                           expect_refuse "'# lai_method rfmix' (not a method)" "$b" "'# lai_method' is 'rfmix', not rfmix2 or flare"
+b=$(fresh lai_says_rf); sed -i '/^# build/a # lai_method\trfmix2' "$b/manifest.tsv"
+                                                           expect_refuse "'# lai_method rfmix2' on a bundle with FLARE files only" "$b" "local_ancestry/rfmix2_sample_map.txt is missing or empty"
+b=$(fresh_rf rf_no_chr5); rm "$b/local_ancestry/rfmix2/chr5.msp.tsv"; remanifest "$b"
+                                                           expect_refuse "rfmix2 bundle without chr5.msp.tsv" "$b" "local_ancestry/rfmix2/chr5.msp.tsv is missing or empty"
+b=$(fresh_rf rf_codes_differ); sed -i '1s/.*/#Subpopulation order\/codes: EUR=0\tAMR=1\tAFR=2/' "$b/local_ancestry/rfmix2/chr9.msp.tsv"; remanifest "$b"
+                                                           expect_refuse "chr9's msp numbers the ancestries differently" "$b" "chr9.msp.tsv: line 1 numbers the ancestries differently from chr1"
+b=$(fresh_rf rf_labels); for f in "$b"/local_ancestry/rfmix2/chr*.msp.tsv; do sed -i '1s/AMR=1/NAT=1/' "$f"; done; remanifest "$b"
+                                                           expect_refuse "msp labels are not ancestry_labels.txt" "$b" "line 1 labels (AFR,NAT,EUR) are not those of ancestry_labels.txt (AFR,AMR,EUR)"
+b=$(fresh_rf rf_codes_gap); for f in "$b"/local_ancestry/rfmix2/chr*.msp.tsv; do sed -i '1s/EUR=2/EUR=3/' "$f"; done; remanifest "$b"
+                                                           expect_refuse "msp codes not 0..K-1" "$b" "line 1 codes are not 0..K-1"
+b=$(fresh_rf rf_order); sed -i '2s/S001\.0\tS001\.1\tS002\.0\tS002\.1/S002.0\tS002.1\tS001.0\tS001.1/' "$b/local_ancestry/rfmix2/chr3.msp.tsv"; remanifest "$b"
+                                                           expect_refuse "msp haplotype columns in another sample order" "$b" "chr3.msp.tsv: the haplotype columns are not <IID>.0 <IID>.1 of the .fam IIDs in .fam order"
+b=$(fresh_rf rf_contig); sed -i '3s/^chr7\t/7\t/' "$b/local_ancestry/rfmix2/chr7.msp.tsv"; remanifest "$b"
+                                                           expect_refuse "msp window on contig '7' instead of chr7" "$b" "chr7.msp.tsv: window on contig '7', not chr7"
+b=$(fresh_rf rf_nowin); sed -i '3,$d' "$b/local_ancestry/rfmix2/chr2.msp.tsv"; remanifest "$b"
+                                                           expect_refuse "msp with no windows" "$b" "chr2.msp.tsv has no windows"
+b=$(fresh_rf rf_gz); sed -i '1s/^/x/' "$b/local_ancestry/rfmix2/chr1.msp.tsv"; remanifest "$b"
+                                                           expect_refuse "msp line 1 not RFMix v2's code line" "$b" "chr1.msp.tsv: line 1 is not RFMix v2's"
+b=$(fresh_rf rf_map); printf 'REF006\tNAT\n' >> "$b/local_ancestry/rfmix2_sample_map.txt"; remanifest "$b"
+                                                           expect_refuse "sample map label not in ancestry_labels.txt" "$b" "not the sorted set of labels in rfmix2_sample_map.txt"
+b=$(fresh_rf rf_map_shape); printf 'REF006 NAT\n' >> "$b/local_ancestry/rfmix2_sample_map.txt"; remanifest "$b"
+                                                           expect_refuse "sample map line not sample<TAB>label" "$b" "rfmix2_sample_map.txt line 6 is not sample<TAB>label"
+
+# All of Us bundles may go without FORMAT/HDS (9 Dec 2026): reported, never refused. Needs real dosage VCFs (bcftools).
+AOU_CASES=("All of Us bundle without FORMAT/HDS" "All of Us rfmix2 bundle without FORMAT/HDS" "TOPMed bundle without FORMAT/HDS" "All of Us bundle whose HDS is there but wrong" "All of Us bundle without HDS on one chromosome")
+if command -v bcftools >/dev/null; then
+  b=$(STUB_SERVER=anvil STUB_NO_HDS=1 "$MK" "$W/aou_nohds" >/dev/null; echo "$W/aou_nohds")
+                                                           expect_accept_with "${AOU_CASES[0]}" "$b" "FORMAT/HDS: absent (All of Us returns GT, DS and GP; HDS is optional for imputation_server anvil"
+  b=$(STUB_SERVER=anvil STUB_NO_HDS=1 STUB_LAI_METHOD=rfmix2 "$MK" "$W/aou_nohds_rf" >/dev/null; echo "$W/aou_nohds_rf")
+                                                           expect_accept_with "${AOU_CASES[1]}" "$b" "FORMAT/HDS: absent (All of Us"
+  b=$(STUB_NO_HDS=1 "$MK" "$W/topmed_nohds" >/dev/null; echo "$W/topmed_nohds")
+                                                           expect_refuse "${AOU_CASES[2]}" "$b" "only an All of Us bundle (imputation_server anvil) may go without"
+  b=$(STUB_SERVER=anvil "$MK" "$W/aou_badhds" >/dev/null; echo "$W/aou_badhds"); vcf_filter "$b" 22 s003_first '0.500:0.250,0.750'; remanifest "$b"
+                                                           expect_refuse "${AOU_CASES[3]}" "$b" "chr22.phased.dose.vcf.gz: FORMAT/HDS disagrees with FORMAT/DS"
+  b=$(STUB_SERVER=anvil "$MK" "$W/aou_mixed" >/dev/null; echo "$W/aou_mixed"); vcf_filter "$b" 12 bcftools annotate -x FORMAT/HDS -; remanifest "$b"
+                                                           expect_accept_with "${AOU_CASES[4]}" "$b" "FORMAT/HDS: absent on 1 of 22 chromosome(s) (chr12), checked where present"
+else
+  for c in "${AOU_CASES[@]}"; do echo "  skip $c: needs bcftools"; skipn=$((skipn + 1)); done
+fi
 echo "passed $pass, failed $failn$( [[ $skipn -gt 0 ]] && echo ", skipped $skipn (need bcftools)")"; [[ $failn -eq 0 ]]
