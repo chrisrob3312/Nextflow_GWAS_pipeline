@@ -303,8 +303,11 @@ workflow {
     // VISUALIZATION (Manhattan, QQ plots - run before fine-mapping per spec)
     // =========================================================================
     if (params.visualization) {
+        // Tractor-GENESIS tables are plotted too (one Manhattan / QQ / regional set per P column, P_TOTAL at least);
+        // each GWAS_FILTER file is paired with the table it came from (subworkflows/visualization)
         VISUALIZATION(
             ch_gwas_results,
+            params.run_tractor ? ch_tractor_results : Channel.empty(),
             ch_gwas_filtered,
             params.gene_annotation ? file(params.gene_annotation) : []
         )
@@ -481,8 +484,10 @@ workflow {
     // FUNCTIONAL ANNOTATION
     // =========================================================================
     if (params.functional_annotation) {
-        // Use meta-analysis results if available, otherwise use per-ancestry results
-        ch_annot_inputs = params.meta_analysis ? ch_meta_results : ch_gwas_filtered
+        // The FULL per-variant summary statistics (ID CHR POS alleles P N) of every GWAS: the per-stratum tables
+        // and, with run_tractor, the Tractor-GENESIS tables. Not the MR-MEGA output (no per-variant alleles; its P
+        // is a multi-df test) and not ch_gwas_filtered (suggestive variants only: gene tests need every variant)
+        ch_annot_inputs = ch_gwas_results.mix(params.run_tractor ? ch_tractor_results : Channel.empty())
 
         FUNCTIONAL_ANNOT(
             ch_annot_inputs,

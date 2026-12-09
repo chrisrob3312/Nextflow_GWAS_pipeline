@@ -1034,7 +1034,8 @@ if python3 -c 'import pandas' >/dev/null 2>&1; then
     [[ "$(head -1 "${TD}/sig.tsv" 2>/dev/null)" == $'CHR\tPOS\tID\tP\tBETA' && "$(wc -l < "${TD}/sig.tsv")" -eq 2 ]] \
         && ok "filter_gwas_results.py reads past the '## covariates=' line" || bad "python reader: $(cat "${TD}/sig.tsv" 2>&1)"
 fi
-grep -q "/^##/ && !h {next} !h {h = 1; next}" "${C}/modules/local/enhanced_annotation/main.nf" && ok "ANNOVAR input (Nextflow) skips '##' lines and the header" || bad "annovar awk"
+grep -q "run_table_annovar.sh" "${C}/modules/local/enhanced_annotation/main.nf" && grep -q "/^##/ && !h { next }" "${C}/bin/sumstats_to_avinput.sh" \
+    && ok "ANNOVAR input (Nextflow, bin/sumstats_to_avinput.sh) skips '##' lines and finds the columns in the header (tests/test_followup_annot_ldsc_plots.sh)" || bad "annovar avinput"
 # The launch: covariates from the bundle unless set; every name checked before queuing
 rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"
 out="$(cd /tmp && env "${SITE[@]}" STRATA_LIST=EUR TRAITS_LIST=os FAKE_SBATCH_RUN=1 RR_SACCT_WAIT=0 "$L" 2>&1)"
@@ -1151,7 +1152,7 @@ if python3 -c 'import pandas' >/dev/null 2>&1 && [[ -n "${REAL_RSCRIPT}" ]]; the
     b="$(python3 -I "$F" --input "${TD}/s.tsv.gz" --output "${TD}/b.tsv.gz" --significant "${TD}/b.sig.tsv" --p-col P_EUR 2>&1)"
     c="$(python3 -I "$F" --input "${TD}/s.tsv.gz" --output "${TD}/c.tsv.gz" --significant "${TD}/c.sig.tsv" --p-col P_AFR 2>&1)"; rc=$?
     has "$a" "P column: P_JOINT" && [[ "$(cut -f3 "${TD}/a.sig.tsv" | paste -sd, -)" == "ID,v3" ]] \
-        && has "$b" "P column: P_EUR" && [[ "$(cut -f3 "${TD}/b.sig.tsv" | paste -sd, -)" == "ID,v7" && "$(zcat "${TD}/b.tsv.gz" | cut -f3 | paste -sd, -)" == "ID,v7,v8" ]] \
+        && has "$b" "P column: P_EUR" && [[ "$(cut -f3 "${TD}/b.sig.tsv" | paste -sd, -)" == "ID,v7" && "$(zcat "${TD}/b.tsv.gz" | grep -v "^##" | cut -f3 | paste -sd, -)" == "ID,v7,v8" ]] && zcat "${TD}/b.tsv.gz" | grep -qx "## covariates=sex,PC1" \
         && [[ $rc -ne 0 ]] && has "$c" "--p-col P_AFR is not a column (P columns: P_JOINT, P_EUR)" \
         && ok "filter_gwas_results.py on 100 rows (CHROM POS ID P_JOINT P_EUR): P_JOINT by default, --p-col P_EUR, an unknown --p-col refused" || bad "filter: $a / $b / $c"
 fi
@@ -1207,10 +1208,12 @@ if python3 -c 'import pandas' >/dev/null 2>&1 && [[ -n "${REAL_RSCRIPT}" ]] && "
     else
         bad "tests/toy/make_toy_plink.R failed: GxG Fisher check not run"
     fi
-    n=0; for m in fine_mapping_utils magma_annotate gxg_interaction; do
+    n=0; for m in fine_mapping_utils gxg_interaction; do
         grep -q 'grepl("^## \*P_JOINT=Fisher"' "${C}/modules/local/${m}/main.nf" && grep -q 'if (fisher) "P_TOTAL" else "P_JOINT"' "${C}/modules/local/${m}/main.nf" && n=$((n + 1)); done
+    # MAGMA_ANNOTATE reads through bin/magma_inputs.R, which uses read_sumstats_std (the Fisher rule above)
+    grep -q 'magma_inputs.R' "${C}/modules/local/magma_annotate/main.nf" && grep -q 'read_sumstats_std(' "${C}/bin/magma_inputs.R" && n=$((n + 1))
     grep -q 'ss <- read_sumstats_std("${sumstats}")' "${C}/modules/local/lambda_gc/main.nf" && ! grep -q 'fread(' "${C}/modules/local/lambda_gc/main.nf" && n=$((n + 1))
-    [[ $n -eq 4 ]] && ok "Nextflow EXTRACT_REGIONS, MAGMA_ANNOTATE, GXG: P_TOTAL when the input's '## P_JOINT=' line says Fisher; LAMBDA_GC reads through bin/sumstats_utils.R, whose rule is tested above" || bad "nextflow fisher: $n of 4"
+    [[ $n -eq 4 ]] && ok "Nextflow EXTRACT_REGIONS, GXG: P_TOTAL when the input's '## P_JOINT=' line says Fisher; MAGMA_ANNOTATE (bin/magma_inputs.R) and LAMBDA_GC read through bin/sumstats_utils.R, whose rule is tested above" || bad "nextflow fisher: $n of 4"
 else
     echo "  (pandas or real R with data.table not available: Fisher P_JOINT checks skipped)"
 fi
@@ -1309,7 +1312,7 @@ if python3 -c 'import pandas' >/dev/null 2>&1; then
     head -1 "$Lc" | grep -q "^## method=distance-based, not LD-based: a locus is every suggestive variant within 500 kb" && grep -qx '## window_kb=500' "$Lc" \
         && [[ "$(grep -v '^##' "$Lc" | cut -f1-4,8,9 | paste -sd'|' -)" == $'STRATUM\tLOCUS\tCHR\tINDEX_ID\tN_VARIANTS\tP_JOINT|AFR\tAFR:1\t1\tg\t1\t3e-06|EUR\tEUR:1\t1\ta\t3\t1e-07|EUR\tEUR:2\t1\td\t1\t2e-06' ]] \
         && ok "three EUR variants within 200 kb + one 2 Mb away: two EUR loci (index a, d), the AFR variant its own locus; header states the window and 'distance-based'" || bad "loci: $(cat "$Lc")"
-    [[ "$(zcat "${TD}/o.tsv.gz" | awk -F'\t' 'NR > 1 {print $3 ":" $6 ":" $8}' | sort | paste -sd' ' -)" == "a:EUR:1:True b:EUR:1:False c:EUR:1:False d:EUR:2:True g:AFR:1:True" ]] \
+    [[ "$(zcat "${TD}/o.tsv.gz" | grep -v "^##" | awk -F'\t' 'NR > 1 {print $3 ":" $6 ":" $8}' | sort | paste -sd' ' -)" == "a:EUR:1:True b:EUR:1:False c:EUR:1:False d:EUR:2:True g:AFR:1:True" ]] \
         && ok "the variant list carries LOCUS, LOCUS_INDEX and IS_INDEX" || bad "variant list: $(zcat "${TD}/o.tsv.gz")"
     out="$(python3 -I "${C}/bin/filter_gwas_results.py" --input "${TD}/s.tsv" --output "${TD}/w.tsv.gz" --significant "${TD}/w.significant.tsv" --window-kb 50 2>&1)"
     [[ "$(grep -vc '^##' "${TD}/w.loci.tsv")" -eq 6 ]] && grep -qx '## window_kb=50' "${TD}/w.loci.tsv" && ok "--window-kb 50: each EUR variant its own locus" || bad "window 50: $(cat "${TD}/w.loci.tsv")"
@@ -1321,11 +1324,11 @@ if python3 -c 'import pandas' >/dev/null 2>&1; then
     out2="$(python3 -I "${C}/bin/filter_gwas_results.py" --input "${TD}/f.tsv" --output "${TD}/t.tsv.gz" --significant "${TD}/t.significant.tsv" --p-col P_TOTAL 2>&1)"
     sed 's/^## model=survival/## model=quantitative/' "${TD}/f.tsv" > "${TD}/q.tsv"
     out3="$(python3 -I "${C}/bin/filter_gwas_results.py" --input "${TD}/q.tsv" --output "${TD}/q.tsv.gz" --significant "${TD}/q.significant.tsv" 2>&1)"
-    [[ "$(zcat "${TD}/f.tsv.gz" | awk -F'\t' 'NR > 1 {print $3}' | paste -sd, -)" == "a,c" && "$(awk -F'\t' 'NR > 1 {print $3}' "${TD}/f.significant.tsv" | paste -sd, -)" == "a" ]] \
+    [[ "$(zcat "${TD}/f.tsv.gz" | grep -v "^##" | awk -F'\t' 'NR > 1 {print $3}' | paste -sd, -)" == "a,c" && "$(awk -F'\t' 'NR > 1 {print $3}' "${TD}/f.significant.tsv" | paste -sd, -)" == "a" ]] \
         && has "$out" "Validity floor: applied (survival trait): a variant is listed only when TESTABLE_JOINT = 1; left out as untestable: 2 suggestive, 1 genome-wide significant" \
         && grep -qx '## n_excluded_untestable=2' "${TD}/f.loci.tsv" && grep -q '^## validity_floor=applied (survival trait)' "${TD}/f.loci.tsv" \
-        && [[ "$(zcat "${TD}/t.tsv.gz" | awk -F'\t' 'NR > 1 {print $3}' | paste -sd, -)" == "a,b" ]] && has "$out2" "a variant is listed only when TESTABLE_TOTAL = 1; left out as untestable: 2 suggestive, 0 genome-wide significant" \
-        && [[ "$(zcat "${TD}/q.tsv.gz" | awk -F'\t' 'NR > 1 {print $3}' | paste -sd, -)" == "a,b,c,d" ]] && has "$out3" "Validity floor: not applied (model quantitative: the floor concerns survival and binary traits)" \
+        && [[ "$(zcat "${TD}/t.tsv.gz" | grep -v "^##" | awk -F'\t' 'NR > 1 {print $3}' | paste -sd, -)" == "a,b" ]] && has "$out2" "a variant is listed only when TESTABLE_TOTAL = 1; left out as untestable: 2 suggestive, 0 genome-wide significant" \
+        && [[ "$(zcat "${TD}/q.tsv.gz" | grep -v "^##" | awk -F'\t' 'NR > 1 {print $3}' | paste -sd, -)" == "a,b,c,d" ]] && has "$out3" "Validity floor: not applied (model quantitative: the floor concerns survival and binary traits)" \
         && ok "SP-3 filter_gwas_results.py: survival, P_JOINT by TESTABLE_JOINT (b, d out: 2 suggestive, 1 significant, counted in the log and the locus table), --p-col P_TOTAL by TESTABLE_TOTAL; quantitative: not filtered" \
         || bad "filter floor: $out | $out2 | $out3"
 fi

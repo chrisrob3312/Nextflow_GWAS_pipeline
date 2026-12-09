@@ -14,23 +14,27 @@ process ANNOVAR_ANNOTATE {
     tag "$meta.id"
     label 'process_medium'
 
-    // ANNOVAR requires license agreement and manual download
-    // Users must provide path to ANNOVAR installation
+    // ANNOVAR requires a licence and its own download: table_annovar.pl comes from params.annovar_dir
+    // (or PATH), the databases from annovar_db (humandb). bin/run_table_annovar.sh refuses, naming what is
+    // missing, when either is not there.
     conda "bioconda::perl=5.32"
     container "${ workflow.containerEngine == 'singularity' && !task.ext.singularity_pull_docker_container ?
         'https://depot.galaxyproject.org/singularity/perl:5.32' :
         'quay.io/biocontainers/perl:5.32' }"
 
     input:
-    tuple val(meta), path(sumstats)
-    path annovar_db           // ANNOVAR humandb directory
-    val genome_build          // 'hg19' or 'hg38'
-    val annotation_types      // List: ['refGene', 'gnomad', 'clinvar', 'cadd']
+    tuple val(meta), path(sumstats)   // the FULL per-variant table (ID CHR POS alleles), not a filtered one
+    path annovar_db                   // ANNOVAR humandb directory
+    val genome_build                  // 'hg19' or 'hg38'
+    val protocols                     // comma-separated, from params.annovar_protocols (e.g. 'refGene,<db2>')
+    val operations                    // comma-separated, one per protocol, from params.annovar_operations (e.g. 'g,f')
 
     output:
-    tuple val(meta), path("${prefix}.annovar.txt"), emit: annotated
-    tuple val(meta), path("${prefix}.annovar.exonic_variant_function"), emit: exonic, optional: true
-    tuple val(meta), path("${prefix}.annovar.variant_function"), emit: gene_based, optional: true
+    // ANNOVAR's own outputs, unfiltered and under ANNOVAR's own names
+    tuple val(meta), path("${prefix}.${genome_build}_multianno.txt"), emit: annotated
+    tuple val(meta), path("${prefix}.avinput"),                       emit: avinput
+    tuple val(meta), path("${prefix}.annovar.log"),                   emit: log
+    tuple val(meta), path("${prefix}.*_function"),                    emit: gene_based, optional: true
     path "versions.yml", emit: versions
 
     when:
@@ -38,43 +42,24 @@ process ANNOVAR_ANNOTATE {
 
     script:
     def args = task.ext.args ?: ''
-    prefix = task.ext.prefix ?: "${meta.id}"
-    def db_ops = annotation_types.collect { "-protocol $it" }.join(' ')
-    def ops = annotation_types.collect {
-        if (it in ['refGene', 'ensGene', 'knownGene']) 'g'
-        else if (it in ['gnomad', 'clinvar', 'cosmic']) 'f'
-        else 'r'
-    }.join(',')
+    prefix = task.ext.prefix ?: "${meta.id}.${meta.trait}"
+    def adir = params.annovar_dir ? "--annovar-dir ${params.annovar_dir}" : ''
     """
-    # Convert summary stats to ANNOVAR input format
-    # Format: chr, start, end, ref, alt, [optional columns]
-    # (leading "## key=value" lines, e.g. "## covariates=", and the column header are skipped)
-    zcat -f ${sumstats} | awk -F'\\t' '/^##/ && !h {next} !h {h = 1; next} {
-        chr=\$1; pos=\$2; ref=\$4; alt=\$5;
-        gsub("chr", "", chr);
-        print chr, pos, pos, ref, alt, \$3, \$7, \$8
-    }' > ${prefix}.avinput
-
-    # Run ANNOVAR table_annovar.pl
-    table_annovar.pl \\
-        ${prefix}.avinput \\
-        ${annovar_db} \\
-        -buildver ${genome_build} \\
-        -out ${prefix}.annovar \\
-        ${db_ops} \\
-        -operation ${ops} \\
-        -nastring . \\
-        -remove \\
-        $args
-
-    # Rename output
-    if [ -f "${prefix}.annovar.${genome_build}_multianno.txt" ]; then
-        mv ${prefix}.annovar.${genome_build}_multianno.txt ${prefix}.annovar.txt
-    fi
+    # avinput by column NAME (a Tractor table starts with STRATUM), one -protocol list and the matching
+    # -operation list; see bin/run_table_annovar.sh
+    run_table_annovar.sh \\
+        --sumstats ${sumstats} \\
+        --humandb ${annovar_db} \\
+        --buildver ${genome_build} \\
+        --protocols '${protocols}' \\
+        --operations '${operations}' \\
+        --out-prefix ${prefix} \\
+        ${adir} \\
+        -- $args
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":
-        annovar: "2020Jun08"
+        annovar: "\$(table_annovar.pl 2>&1 | grep -m1 -o 'Version: [^ ]*' | sed 's/Version: //' || echo unknown)"
         perl: \$(perl --version | grep version | sed 's/.*(v\\([0-9.]*\\)).*/\\1/')
     END_VERSIONS
     """

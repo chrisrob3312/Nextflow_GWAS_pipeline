@@ -39,13 +39,19 @@ cat("P column: ", p_col, if (isTRUE(attr(ss, "fisher_p_joint"))) " (P_JOINT in t
 # ---- loci ------------------------------------------------------------------
 loci <- NULL
 if (!is.null(args$loci) && file.exists(args$loci) && file.size(args$loci) > 0) {
-    # the GWAS_FILTER file has the sumstats' columns but not its "##" lines: read it with the same P column
+    # the GWAS_FILTER file has the sumstats' columns (and its "##" lines): read it with the same P column
     sig <- tryCatch(read_sumstats_std(args$loci, p_col = p_col), error = function(e) {
         cat("Loci file", args$loci, "not used (", conditionMessage(e), "): loci derived from the sumstats\n"); NULL })
     if (!is.null(sig) && nrow(sig) > 0) loci <- loci_from_sumstats(sig, args$p_threshold, args$window_kb, args$suggestive, args$max_loci)
 }
 if (is.null(loci) || nrow(loci) == 0) loci <- loci_from_sumstats(ss, args$p_threshold, args$window_kb, args$suggestive, args$max_loci)
-if (nrow(loci) == 0) { cat("No loci below", args$suggestive, "- nothing to plot\n"); quit(save = "no", status = 0) }
+if (nrow(loci) == 0) {
+    # nothing to plot is a result, not a failure: an empty loci table (header only) says so
+    fwrite(data.table(CHR = integer(), POS = integer(), ID = character(), P = numeric(), start = integer(), end = integer(), P_COL = character()),
+           file.path(args$output_dir, paste0(args$ancestry, ".loci.tsv")), sep = "\t")
+    cat("No loci below", args$suggestive, "in", p_col, "- nothing to plot; empty", file.path(args$output_dir, paste0(args$ancestry, ".loci.tsv")), "written\n")
+    quit(save = "no", status = 0)
+}
 cat("Loci:", nrow(loci), "\n")
 
 # ---- optional gene track ---------------------------------------------------

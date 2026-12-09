@@ -4,6 +4,15 @@
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     Lambda GC, Manhattan and QQ per GWAS, regional plots at significant loci,
     Miami plots of each ancestry stratum against the reference stratum.
+    Tractor-GENESIS tables are plotted too: one Manhattan / QQ / regional set per reported
+    P column (P_TOTAL, the total-dose test, always when present; P_JOINT with its per-ancestry
+    P_<anc> panels unless the table says it is Fisher's or untested:
+    lib/FollowupInputs.groovy tractorPlotColumns). Their file names carry
+    tractor_<group>.<P column> (conf/modules.config) so they never overwrite the standard
+    GWAS plots of the same ancestry.
+    Regional plots pair each GWAS_FILTER file with the sumstats it came from (by meta): a
+    filtered file with no sumstats here (e.g. a survival SPA-Cox table, not plotted) is
+    logged and left out, never handed on with an empty sumstats.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 */
 
@@ -15,35 +24,65 @@ include { MIAMI_PLOT     } from '../../modules/local/regional_plots_enhanced'
 
 workflow VISUALIZATION {
     take:
-    ch_gwas_results       // channel: [ meta, sumstats ]
-    ch_significant        // channel: [ meta, sig_variants ]
+    ch_gwas_results       // channel: [ meta, sumstats ]           (per-stratum GWAS)
+    ch_tractor_results    // channel: [ meta, tractor_genesis.tsv.gz ] (Channel.empty() when Tractor is off)
+    ch_significant        // channel: [ meta, GWAS_FILTER file ]     (any of the above, by the same meta)
     gene_annotation       // file or []
 
     main:
     ch_versions = Channel.empty()
     ch_plots = Channel.empty()
 
-    LAMBDA_GC(ch_gwas_results)
+    // Every table to plot, under its own meta (a Tractor table's meta has tractor_group)
+    ch_all_ss = ch_gwas_results.mix(ch_tractor_results)
+
+    LAMBDA_GC(ch_all_ss)
     ch_versions = ch_versions.mix(LAMBDA_GC.out.versions)
 
-    ch_with_lambda = ch_gwas_results.join(LAMBDA_GC.out.lambda)
+    // GWAS_FILTER files grouped by meta: normally one per table. Two under one meta (the standard and the
+    // SPA-Cox table of a trait share it) cannot be told apart, so that table's loci come from its sumstats.
+    ch_sig_by_meta = ch_significant.groupTuple(by: 0)
 
-    MANHATTAN_PLOT(ch_with_lambda)
+    // [meta, sumstats, lambda, GWAS_FILTER file or []]; a filtered file without its sumstats is left out, logged
+    ch_paired = ch_all_ss
+        .join(LAMBDA_GC.out.lambda)
+        .join(ch_sig_by_meta, remainder: true)
+        .filter { row ->
+            if (row[1] == null) {
+                log.info "VISUALIZATION: ${row[0].id ?: ''} ${row[0].ancestry ?: ''} ${row[0].trait ?: ''}: a GWAS_FILTER file with no plotted sumstats (e.g. survival SPA-Cox): no regional plot"
+                return false
+            }
+            return true
+        }
+        .map { row ->
+            def meta = row[0]; def ss = row[1]; def lam = row[2]; def sigs = row.size() > 3 ? row[3] : null
+            def sig = []
+            if (sigs instanceof List && sigs.size() == 1) sig = sigs[0]
+            else if (sigs instanceof List && sigs.size() > 1) log.warn "VISUALIZATION: ${FollowupInputs.plotTag(meta)}: ${sigs.size()} GWAS_FILTER files share this meta (standard and survival tables of one trait); the regional plots take their loci from the sumstats"
+            else log.info "VISUALIZATION: ${FollowupInputs.plotTag(meta)}: no GWAS_FILTER file; the regional plots take their loci from the sumstats"
+            [meta, ss, lam, sig]
+        }
+
+    // One plot entry per P column of a Tractor table; a standard GWAS keeps its meta and default column
+    ch_plot_entries = ch_paired.flatMap { meta, ss, lam, sig ->
+        if (!meta.tractor_group) return [[meta, ss, lam, sig]]
+        FollowupInputs.tractorPlotColumns(ss).collect { pc -> [meta + [p_col: pc, plot_set: 'tractor'], ss, lam, sig] }
+    }
+
+    MANHATTAN_PLOT(ch_plot_entries.map { meta, ss, lam, sig -> [meta, ss, lam] })
     ch_plots = ch_plots.mix(MANHATTAN_PLOT.out.plots.map { m, f -> f })
     ch_versions = ch_versions.mix(MANHATTAN_PLOT.out.versions)
 
-    QQ_PLOT(ch_with_lambda)
+    QQ_PLOT(ch_plot_entries.map { meta, ss, lam, sig -> [meta, ss, lam] })
     ch_plots = ch_plots.mix(QQ_PLOT.out.plots.map { m, f -> f })
     ch_versions = ch_versions.mix(QQ_PLOT.out.versions)
 
-    // Regional plots need the FULL sumstats (for the window) plus the loci list
-    ch_regional_input = ch_gwas_results.join(ch_significant, remainder: true)
-        .map { meta, ss, sig -> [meta, ss, sig ?: []] }
-    REGIONAL_PLOT(ch_regional_input, gene_annotation ?: [])
+    // Regional plots need the FULL sumstats (for the window) plus its own loci list
+    REGIONAL_PLOT(ch_plot_entries.map { meta, ss, lam, sig -> [meta, ss, sig] }, gene_annotation ?: [])
     ch_plots = ch_plots.mix(REGIONAL_PLOT.out.plots.map { m, f -> f })
     ch_versions = ch_versions.mix(REGIONAL_PLOT.out.versions)
 
-    // Miami: each stratum vs the reference stratum (EUR if present, else first)
+    // Miami: each stratum vs the reference stratum (EUR if present, else first); standard GWAS only
     ch_for_miami = ch_gwas_results
         .filter { meta, ss -> meta.ancestry }
         .map { meta, ss -> [[trait: meta.trait], meta.ancestry, ss] }

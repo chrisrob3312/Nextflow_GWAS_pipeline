@@ -10,12 +10,14 @@ process MAGMA_ANNOTATE {
         'quay.io/biocontainers/magma:1.10--h9f5acd7_0' }"
 
     input:
-    tuple val(meta), path(sumstats)
+    tuple val(meta), path(sumstats)   // the FULL per-variant table (ID CHR POS, P, N), not a filtered one
     path gene_loc           // MAGMA gene location file (NCBI build matching genome_build)
     val window              // e.g. '35,10' (kb upstream, downstream)
+    val n_given             // sample size when the table has no N column (meta.n / params.magma_n), or ''
 
     output:
-    tuple val(meta), path("${prefix}.pval.txt"), path("${prefix}.genes.annot"), emit: annotated
+    tuple val(meta), path("${prefix}.pval.txt"), path("${prefix}.genes.annot"), path("${prefix}.magma_n.txt"), emit: annotated
+    tuple val(meta), path("${prefix}.log"), emit: log                      // MAGMA's own log, unfiltered
     path "versions.yml", emit: versions
 
     when:
@@ -23,27 +25,11 @@ process MAGMA_ANNOTATE {
 
     script:
     prefix = task.ext.prefix ?: "${meta.id ?: meta.trait}.${meta.trait}"
+    def n_arg = n_given ? "--n ${n_given}" : ''
     """
-    # SNP location (SNP CHR BP) and p-value (SNP P) files from any sumstats layout
-    Rscript - <<'EOF'
-    library(data.table)
-    ss <- fread("${sumstats}")
-    # the pooled file's P_JOINT is Fisher's combination of the strata's (its '## P_JOINT=' line): descriptive,
-    # not a test, so P_TOTAL is used there (30 Nov 2026); a per-stratum file keeps P_JOINT, Tractor's joint test
-    hcon <- gzfile("${sumstats}", "r"); h <- readLines(hcon, n = 100); close(hcon)
-    fisher <- any(grepl("^## *P_JOINT=Fisher", h[cumprod(startsWith(h, "##")) == 1]))
-    # a stratum table of survival_relatedness = spagrm (2 Dec 2026): "## P_JOINT=not tested" (the Tractor terms NA): P_TOTAL too
-    fisher <- fisher || any(grepl("^## *P_JOINT=not tested", h[cumprod(startsWith(h, "##")) == 1]))
-    fc <- function(c) { h <- intersect(c, names(ss)); if (length(h)) h[1] else NA }
-    idc <- fc(c("ID","SNP","variant_id","rsid")); chr <- fc(c("CHR","CHROM","#CHROM"))
-    pos <- fc(c("POS","GENPOS","BP")); pc <- fc(c(if (fisher) "P_TOTAL" else "P_JOINT","P","PVAL","pvalue","P_META")); lp <- fc(c("LOG10P"))
-    if (any(is.na(c(idc, chr, pos)))) stop("Need ID, CHR, POS columns")
-    p <- if (!is.na(pc)) ss[[pc]] else if (!is.na(lp)) 10^(-ss[[lp]]) else stop("No P column")
-    ok <- !is.na(p)
-    fwrite(data.table(SNP = ss[[idc]][ok], CHR = sub("^chr", "", as.character(ss[[chr]][ok])), BP = ss[[pos]][ok]),
-           "${prefix}.snploc.txt", sep = "\\t", col.names = FALSE)
-    fwrite(data.table(SNP = ss[[idc]][ok], P = p[ok]), "${prefix}.pval.txt", sep = "\\t")
-    EOF
+    # SNP location (SNP CHR BP), P value (SNP P [N]) and the sample-size argument (ncol=N from the table's N
+    # column, else N=<n_given>; no default: bin/magma_inputs.R stops, saying what to set, when there is neither)
+    magma_inputs.R --sumstats ${sumstats} --out ${prefix} ${n_arg}
 
     magma --annotate window=${window} \\
           --snp-loc ${prefix}.snploc.txt \\
