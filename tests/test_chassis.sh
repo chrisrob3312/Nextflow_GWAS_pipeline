@@ -234,6 +234,14 @@ has "$out" "GWAS_ENVS_DIR is not set" && ok "names GWAS_ENVS_DIR when it is need
 section "CP-01: bin/check_envs.sh (stub programs in the fake envs)"
 out="$(bash "${C}/bin/check_envs.sh" 2>&1)"; rc=$?
 [[ $rc -eq 0 ]] && has "$out" "check_envs: PASS" && ok "all present: exit 0, PASS" || bad "all present: rc=$rc $(tail -3 <<< "$out")"
+# Tractor's extraction scripts (placed by hand) are reported; a missing one is a WARNING, not a failure: the launcher
+# refuses a RUN_TRACTOR_PREP launch that needs it
+mv "${W}/envs/lai/bin/extract_tracts.py" "${W}/envs/lai/extract_tracts.py.away"
+out="$(bash "${C}/bin/check_envs.sh" 2>&1)"; rc=$?
+mv "${W}/envs/lai/extract_tracts.py.away" "${W}/envs/lai/bin/extract_tracts.py"
+[[ $rc -eq 0 ]] && has "$out" "check_envs: PASS" && has "$out" "WARNING: Tractor's extract_tracts.py is not in the lai env" && has "$out" "lai_method rfmix2 (the default) needs it" \
+    && grep -q "^ok      extract_tracts_flare.py ${W}/envs/lai/bin/extract_tracts_flare.py" <<< "$out" \
+    && ok "lai env without Tractor's extract_tracts.py: reported (WARNING naming the rfmix2 default), still PASS" || bad "extractor report: rc=$rc $(grep -i 'extract' <<< "$out")"
 out="$(FAKE_R_MISSING="coxme metafor" bash "${C}/bin/check_envs.sh" 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && ok "coxme and metafor missing: non-zero exit" || bad "coxme/metafor missing: rc=$rc"
 has "$out" "HARD FAIL: coxme" && has "$out" "HARD FAIL: metafor" && ok "coxme and metafor named as hard failures" || bad "messages: $out"
@@ -2952,13 +2960,26 @@ n=0; for lab in AFR AMR EUR; do for kind in hapcount dosage; do [[ -s "${TD}/out
 [[ $rc -eq 0 && $n -eq 6 ]] && has "$out" "120 samples = the VCF's, in its order" && has "$out" "hapcounts sum to 2, 0 <= dosage <= hapcount everywhere; first 86 records agree with" \
     && has "$out" "codes -> labels from the msp's line 1" && has "$out" "anc0 hapcount -> chr22.hapcount.EUR.txt.gz" \
     && [[ "$(zcat "${TD}/out/chr22.dosage.AFR.txt.gz" | head -1 | cut -f1-6)" == $'CHROM\tPOS\tID\tREF\tALT\tS0001' ]] \
-    && ok "chr22 (95 sites, 10 windows): hapcount AND dosage for AFR, AMR, EUR; 86 rows (Tractor skips each inner window's last site); every row checked against GT + the msp" || bad "rfmix2 extraction: rc=$rc n=$n $(tail -3 <<< "$out")"
+    && has "$out" "Tractor files: 86 of 95 VCF records written; 9 dropped (outside RFMix's msp windows: 0 before the first window, 9 between windows), 1 past the last window kept with its calls" \
+    && ok "chr22 (95 sites, 10 windows): hapcount AND dosage for AFR, AMR, EUR; 86 rows (Tractor skips each inner window's last site, and says how many); every row checked against GT + the msp" || bad "rfmix2 extraction: rc=$rc n=$n $(tail -3 <<< "$out")"
 if [[ -n "${TRACTOR_SCRIPTS_DIR:-}" && -f "${TRACTOR_SCRIPTS_DIR}/extract_tracts.py" ]]; then
     out="$(bash "${C}/bin/la_to_tractor.sh" rfmix2 "$RV" "$RM" "${TD}/real/chr22" --extractor "${TRACTOR_SCRIPTS_DIR}/extract_tracts.py" 2>&1)"; rc=$?
     same=1; for lab in AFR AMR EUR; do for kind in hapcount dosage; do cmp -s <(zcat "${TD}/out/chr22.${kind}.${lab}.txt.gz") <(zcat "${TD}/real/chr22.${kind}.${lab}.txt.gz") || same=0; done; done
     [[ $rc -eq 0 && $same -eq 1 ]] && ok "Tractor's own extract_tracts.py (TRACTOR_SCRIPTS_DIR): passes the same check and writes byte-identical files to the stand-in" || bad "real Tractor: rc=$rc same=$same $(tail -2 <<< "$out")"
 else
     echo "  skip Tractor's own extract_tracts.py against the stand-in: set TRACTOR_SCRIPTS_DIR to a Tractor checkout's scripts/ to run it"
+fi
+# an imputed dosage VCF is denser than the SNPs RFMix ran on: sites before the first window and between windows are
+# not written by Tractor, and the wrapper must say how many (1 before + 9 epos SNPs + 9 sites just after them = 19 of 191)
+python3 -I "${C}/tests/toy/make_toy_rfmix2.py" "${TD}/dense.vcf.gz" "${TD}/dense.msp.tsv" 120 95 EUR,AFR,AMR chr22 3 dense=1 >/dev/null
+DROP_LINE="Tractor files: 172 of 191 VCF records written; 19 dropped (outside RFMix's msp windows: 1 before the first window, 18 between windows), 2 past the last window kept with its calls"
+out="$(bash "${C}/bin/la_to_tractor.sh" rfmix2 "${TD}/dense.vcf.gz" "${TD}/dense.msp.tsv" "${TD}/dn/chr22" --extractor "$XR" 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] && has "$out" "$DROP_LINE" && ! has "$out" "WARNING" \
+    && ok "a dosage VCF denser than the msp (191 records, 95 RFMix SNPs): the 19 records Tractor does not write are counted and placed (1 before the first window, 18 between windows)" || bad "dense rfmix2: rc=$rc $(tail -3 <<< "$out")"
+if [[ -n "${TRACTOR_SCRIPTS_DIR:-}" && -f "${TRACTOR_SCRIPTS_DIR}/extract_tracts.py" ]]; then
+    out="$(bash "${C}/bin/la_to_tractor.sh" rfmix2 "${TD}/dense.vcf.gz" "${TD}/dense.msp.tsv" "${TD}/dnr/chr22" --extractor "${TRACTOR_SCRIPTS_DIR}/extract_tracts.py" 2>&1)"; rc=$?
+    [[ $rc -eq 0 ]] && has "$out" "$DROP_LINE" && ! has "$out" "WARNING" \
+        && ok "the same dense VCF through Tractor's own extract_tracts.py: the same 19 records dropped, counted the same way" || bad "dense real Tractor: rc=$rc $(tail -3 <<< "$out")"
 fi
 # what Tractor would get silently wrong is refused before it runs
 awk 'BEGIN { FS = OFS = "\t" } NR == 2 { t = $7; $7 = $9; $9 = t; t = $8; $8 = $10; $10 = t } { print }' "$RM" > "${TD}/swapped.msp.tsv"
@@ -3011,6 +3032,16 @@ fi
 sed -i 's/^# lai_method\trfmix2$/# lai_method\trfmix/' "${TD}/handoff/manifest.tsv"
 out="$(cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" HANDOFF_DIR="${TD}/handoff" DRY_RUN=1 bash slurm/submit_la_extract.sh 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "'# lai_method' is 'rfmix', not rfmix2 or flare" && ok "a manifest naming another method: the task refuses, naming the value" || bad "bad lai_method: rc=$rc $out"
+# bin/slurm_utils.sh bundle_lai_method reads the manifest as bin/check_handoff_bundle.sh does: '# local_ancestry' (the
+# harmonization branch's interim key) when '# lai_method' is absent, rfmix2 whenever named; no key at all on a bundle
+# with local_ancestry/rfmix2/ is refused, naming the line to add
+lm() { printf '# run_id\tcp16r\n%bpath\tsha256\tbytes\trole\n' "$1" > "${TD}/handoff/manifest.tsv"
+       (HANDOFF_DIR="${TD}/handoff"; source "${C}/bin/slurm_utils.sh"; bundle_lai_method) 2>&1; }
+o1="$(lm '# local_ancestry\trfmix2,flare\n')"; o2="$(lm '# local_ancestry\tflare\n')"; o3="$(lm '')"
+o4="$(lm '# lai_method\tflare\n# local_ancestry\trfmix2\n')"
+[[ "$o1" == rfmix2 && "$o2" == flare ]] && has "$o3" "has no '# lai_method' line, so the bundle would be read as a FLARE bundle" && has "$o3" "local_ancestry/rfmix2/ exists" \
+    && has "$o4" "'# lai_method flare' disagrees with '# local_ancestry rfmix2'" \
+    && ok "bundle_lai_method: '# local_ancestry rfmix2,flare' -> rfmix2, 'flare' -> flare; no key with local_ancestry/rfmix2/ present, or two keys that disagree: refused" || bad "bundle_lai_method keys: [$o1] [$o2] [$o3] [$o4]"
 rm -f "${TD}/handoff/manifest.tsv"
 out="$(cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" HANDOFF_DIR="${TD}/handoff" DRY_RUN=1 bash slurm/submit_la_extract.sh 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "manifest.tsv (the bundle's manifest, which says its lai_method) is missing or empty" && ok "no manifest: the task refuses rather than guess the method" || bad "no manifest: rc=$rc $out"
@@ -3071,6 +3102,21 @@ has "$out" "STEPS 0b-0d: Submitting the Tractor extraction and the per-stratum l
     && grep -q 'Tractor layout: 4 strata x 22 chromosomes: sbatch .*--dependency=afterok:dry3 --array=0-87 ' <<< "$out" \
     && grep -q 'GWAS mrd (binary) / AFR, 22 chromosomes: sbatch .*--dependency=afterok:dry4:dry1:dry5 ' <<< "$out" && ! has "$out" "WARNING: missing" \
     && ok "RUN_TRACTOR_PREP=true: extraction, then ancestries (after it and step 0), then the 88-task layout; every GWAS array waits on the layout and step 0 (and, with BINARY_RELATEDNESS=auto, a binary one on step 1a)" || bad "prep wiring: $(grep 'Tractor\|GWAS mrd (binary) / AFR' <<< "$out")"
+# the launcher's pre-flight checks the lai env holds Tractor's script for the bundle's method (placed by hand)
+mv "${W}/envs/lai/bin/extract_tracts_flare.py" "${W}/envs/lai/extract_tracts_flare.py.away"
+out="$(cd /tmp && env "${SITE[@]}" RUN_TRACTOR_PREP=true "$L" --dry-run 2>&1)"
+mv "${W}/envs/lai/extract_tracts_flare.py.away" "${W}/envs/lai/bin/extract_tracts_flare.py"
+has "$out" "WARNING: missing ${W}/envs/lai/bin/extract_tracts_flare.py (Tractor's extraction script for lai_method flare" \
+    && ok "RUN_TRACTOR_PREP=true on a FLARE bundle with no extract_tracts_flare.py in the lai env: the pre-flight names it (a launch refuses)" || bad "extractor pre-flight flare: $(grep -i 'extract\|missing' <<< "$out" | head -3)"
+HX="${W}/cp16x/handoff"; mkdir "${W}/cp16x" && cp -r "${C}/data/handoff" "$HX"   # a work dir reused from an earlier run fails here, loudly
+sed -i '0,/^path\t/s//# lai_method\trfmix2\npath\t/' "${HX}/manifest.tsv"
+mv "${W}/envs/lai/bin/extract_tracts.py" "${W}/envs/lai/extract_tracts.py.away"
+out="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$HX" RUN_TRACTOR_PREP=true "$L" --dry-run 2>&1)"
+mv "${W}/envs/lai/extract_tracts.py.away" "${W}/envs/lai/bin/extract_tracts.py"
+out2="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$HX" RUN_TRACTOR_PREP=true "$L" --dry-run 2>&1)"
+has "$out" "Local ancestry for Tractor: lai_method rfmix2" && has "$out" "WARNING: missing ${W}/envs/lai/bin/extract_tracts.py (Tractor's extraction script for lai_method rfmix2" \
+    && ! has "$out2" "extract_tracts.py (Tractor's extraction script" \
+    && ok "RUN_TRACTOR_PREP=true on an rfmix2 bundle: the pre-flight names a missing extract_tracts.py, and is silent about it once it is there" || bad "extractor pre-flight rfmix2: $(grep -i 'extract\|lai_method' <<< "$out" | head -3)"
 rm -rf "${C:?}/data/tractor/cohort" "${C:?}/data/tractor/ADM" "${C:?}/data/tractor/EUO" "${C:?}/results" "${C:?}/logs" "${FAKE_SLURM_DIR:?}"/*
 
 section "Nextflow: the adapter module skips a stratum below MIN_STRATUM_N as the SLURM path does; it chooses the unrelated sets as the SLURM path does (RL-4)"

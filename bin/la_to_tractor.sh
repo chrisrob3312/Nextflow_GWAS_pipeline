@@ -24,6 +24,13 @@
 #   (the panel file's order of first appearance, how FLARE numbers anc0..ancK-1). Unchanged from before 9 Dec.
 # Then (both): index k -> label renaming and packaging, and bin/la_tractor_check.py: every file there, hapcounts sum
 # to 2, 0 <= dosage <= hapcount, and the first 200 records recomputed from what the extraction read.
+# rfmix2, last: how many of the VCF records given to Tractor are NOT in its files. Tractor v1.2.0 writes a site only
+# when it lies in an msp window (spos <= POS < epos) or past the last one (taking the last window's calls); a site
+# before the first window or between two windows (epos_i <= POS < spos_i+1, which includes the last SNP of every
+# inner window, as RFMix's epos is that SNP itself) is skipped with one INFO line on stderr. The dosage VCF is
+# imputed and so much denser than the SNPs RFMix ran on, so the gaps hold GWAS sites: the line 'Tractor files: N of M
+# ... records dropped' says how many, split into before-first-window and between-windows. Reported, not refused
+# (the owner decides whether the share is acceptable).
 # bin/la_flare_to_tractor.sh is the flare form under its old name.
 # ============================================================================
 set -euo pipefail
@@ -47,7 +54,7 @@ esac
 [[ -n "$EXTRACTOR" ]] || EXTRACTOR="$(command -v "$SCRIPT" || true)"
 [[ -s "$VCF" ]] || { echo "ERROR: ${VCF} is missing or empty" >&2; exit 1; }
 [[ -s "$LAI" ]] || { echo "ERROR: ${LAI} is missing or empty" >&2; exit 1; }
-[[ -n "$EXTRACTOR" && -f "$EXTRACTOR" ]] || { echo "ERROR: Tractor's ${SCRIPT} is not on PATH (the lai env: copy scripts/${SCRIPT} from Tractor commit 2860728 into <lai prefix>/bin, as envs/lai.yml says)" >&2; exit 1; }
+[[ -n "$EXTRACTOR" && -f "$EXTRACTOR" ]] || { echo "ERROR: Tractor's ${SCRIPT} is not on PATH (the lai env: copy scripts/${SCRIPT} from Tractor commit 2860728 into <lai prefix>/bin, as docs/HPC_SITE.md says)" >&2; exit 1; }
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/la_extract.XXXXXX")"
 trap 'rm -rf "${WORK:?}"' EXIT
@@ -101,6 +108,23 @@ for k in $(seq 0 $((K - 1))); do
 done
 if [[ "$METHOD" == rfmix2 ]]; then
     python3 "${HERE}/la_tractor_check.py" --prefix "$OUT" --labels "$(IFS=,; echo "${LABELS[*]}")" --vcf "$IN_VCF" --msp "$LAI" --rows 200
+    # VCF records given to Tractor vs rows it wrote, and where the missing ones lie against the msp windows
+    N_IN="$(gzip -cd "$IN_VCF" | awk '!/^#/ {n++} END {print n + 0}')"
+    N_OUT="$(gzip -cd "${OUT}.hapcount.${LABELS[0]}.txt.gz" | awk 'NR > 1 {n++} END {print n + 0}')"
+    read -r N_BEFORE N_GAP N_PAST < <(gzip -cd "$IN_VCF" | awk -F'\t' -v msp="$LAI" '
+        BEGIN { while ((getline l < msp) > 0) { if (l ~ /^#/) continue; split(l, e, "\t"); nw++; s[nw] = e[2] + 0; t[nw] = e[3] + 0 }
+                close(msp); w = 1 }
+        !/^#/ { p = $2 + 0
+                if (nw == 0 || p < s[1]) { before++; next }
+                while (w < nw && p >= t[w] && p >= s[w + 1]) w++
+                if (p >= s[w] && p < t[w]) next
+                if (w == nw) { past++; next }
+                gap++ }
+        END { print before + 0, gap + 0, past + 0 }')
+    N_DROP=$(( N_IN - N_OUT ))
+    echo "Tractor files: ${N_OUT} of ${N_IN} VCF records written; ${N_DROP} dropped (outside RFMix's msp windows: ${N_BEFORE} before the first window, ${N_GAP} between windows), ${N_PAST} past the last window kept with its calls"
+    [[ $(( N_BEFORE + N_GAP )) -eq $N_DROP ]] \
+        || echo "WARNING: ${N_DROP} records are missing from the Tractor files but the msp windows account for $(( N_BEFORE + N_GAP )); the extractor is not following Tractor v1.2.0's window rule (spos <= POS < epos), so check its version" >&2
 else
     python3 "${HERE}/la_tractor_check.py" --prefix "$OUT" --labels "$(IFS=,; echo "${LABELS[*]}")" --vcf "$IN_VCF" --index_map "$MAP" --rows 200
 fi

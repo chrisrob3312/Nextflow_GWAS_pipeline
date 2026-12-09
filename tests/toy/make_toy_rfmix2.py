@@ -2,14 +2,17 @@
 """
 make_toy_rfmix2.py: a toy phased VCF and the RFMix v2 .msp.tsv that goes with it (what the bundle's rfmix2 layout holds)
 
-    make_toy_rfmix2.py <out.vcf.gz> <out.msp.tsv> <samples.txt|N> <n_variants> <code_order> [chrom] [seed] [pure=S1,...] [win=10] [hds=1]
+    make_toy_rfmix2.py <out.vcf.gz> <out.msp.tsv> <samples.txt|N> <n_variants> <code_order> [chrom] [seed] [pure=S1,...] [win=10] [hds=1] [dense=1]
 
 code_order: the labels in RFMix v2's code order, e.g. AFR,AMR,EUR -> line 1 '#Subpopulation order/codes: AFR=0<TAB>AMR=1<TAB>EUR=2'
 and calls 0 = AFR, 1 = AMR, 2 = EUR. Each haplotype carries one ancestry per window of win sites; the msp has one row
 per window (#chm spos epos sgpos egpos n snps, then <ID>.0 <ID>.1 per sample, as RFMix v2 writes it: spos = the
 first site's position, epos = the last site's). The VCF is what the bundle's genotypes/chr<N>.phased.dose.vcf.gz
 holds for this purpose: phased GT first in FORMAT, then DS; FORMAT/HDS only with hds=1 (an All of Us return has
-none). pure=...: samples whose both haplotypes are the first label everywhere. Standard library only.
+none). pure=...: samples whose both haplotypes are the first label everywhere. dense=1: the VCF also holds sites RFMix
+did not run on, as an imputed dosage VCF does: one 500 bp before the first msp site, and one 500 bp after every msp site
+(each with the ancestry of the window of the site before it); the msp is unchanged, so the extra site after a window's
+last SNP (epos) falls between two windows. Standard library only.
 """
 import gzip
 import random
@@ -26,6 +29,7 @@ opts = dict(x.split("=", 1) for x in a[5:] if "=" in x)
 pure = set(opts["pure"].split(",")) if opts.get("pure") else set()
 win = int(opts.get("win", 10))
 hds = opts.get("hds", "0") == "1"
+dense = opts.get("dense", "0") == "1"
 random.seed(seed)
 try:
     samples = [l.strip() for l in open(who) if l.strip()]
@@ -65,7 +69,10 @@ with gzip.open(vcf_out, "wt") as fh:
     if hds:
         fh.write('##FORMAT=<ID=HDS,Number=2,Type=Float,Description="Estimated ALT dose on each haplotype">\n')
     fh.write("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t" + "\t".join(samples) + "\n")
-    for v in range(m):
+    sites = [(pos[v], v) for v in range(m)]
+    if dense:
+        sites = [(pos[0] - 500, 0)] + [x for v in range(m) for x in ((pos[v], v), (pos[v] + 500, v))]
+    for p, v in sites:
         w = v // win
         cells = []
         for s in samples:
@@ -74,6 +81,6 @@ with gzip.open(vcf_out, "wt") as fh:
             g2 = int(random.random() < freq[v][a2])
             cells.append(f"{g1}|{g2}:{g1 + g2}" + (f":{g1},{g2}" if hds else ""))
         fmt = "GT:DS:HDS" if hds else "GT:DS"
-        fh.write(f"{chrom}\t{pos[v]}\t{chrom}:{pos[v]}:A:G\tA\tG\t.\tPASS\t.\t{fmt}\t" + "\t".join(cells) + "\n")
+        fh.write(f"{chrom}\t{p}\t{chrom}:{p}:A:G\tA\tG\t.\tPASS\t.\t{fmt}\t" + "\t".join(cells) + "\n")
 print(f"toy RFMix v2 msp {msp_out} ({nwin} windows of {win} sites) and phased VCF {vcf_out}: {len(samples)} samples, "
-      f"{m} variants, codes {', '.join(f'{i}={l}' for i, l in enumerate(order))}")
+      f"{len(sites)} variants ({m} in the msp), codes {', '.join(f'{i}={l}' for i, l in enumerate(order))}")

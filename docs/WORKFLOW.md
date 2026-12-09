@@ -633,7 +633,7 @@ tables: `bin/lead_snp_comparison.sh --primary A --comparison B --output OUT [--p
 flowchart TD
     S0["STEP 0  submit_pcair.sh<br/>ingest the bundle's PCs (cohort + within-stratum) and GRM<br/>STRUCTURE_SOURCE=compute: PC-AiR / PC-Relate instead"]
     S1["STEP 1  submit_gwas_array.sh<br/>traits x strata, 22-chromosome arrays<br/>Tractor-GENESIS for every trait<br/>--ancestries from data/tractor/&lt;stratum&gt;/ancestries.txt"]
-    S0b["STEPS 0b-0d  RUN_TRACTOR_PREP=true<br/>submit_la_extract.sh: FLARE -> Tractor (22 tasks, lai)<br/>submit_tractor_layout.sh: ancestries, then strata x 22 split"]
+    S0b["STEPS 0b-0d  RUN_TRACTOR_PREP=true<br/>submit_la_extract.sh: local ancestry (RFMix v2 default, or FLARE) -> Tractor (22 tasks, lai)<br/>submit_tractor_layout.sh: ancestries, then strata x 22 split"]
     S0 -.-> S0b -.-> S1
     S1a["STEP 1a  submit_unrelated_set.sh<br/>the survival and binary traits' unrelated set of each analysis<br/>(each stratum, and POOLED) from the PC-Relate kinship,<br/>and its primary models (auto: Cox / logistic, or coxme / GRM above 5 %)<br/>SURVIVAL_ / BINARY_RELATEDNESS=auto (this study) or unrelated"]
     S0 --> S1a -->|"survival traits"| S1
@@ -662,10 +662,16 @@ log and `params.tsv`; nobody is removed by it (section 10, "Step 0"). STEP 1a (o
 both inputs, the unrelated set and the GRM), the quantitative ones do not wait (section 3); with
 `SURVIVAL_RELATEDNESS=frailty` or `spagrm` the survival traits read no set, with `BINARY_RELATEDNESS=grm` the binary
 ones. Steps 0b-0d (CP-16, `RUN_TRACTOR_PREP=true`) make the Tractor
-files from the bundle's FLARE output instead of expecting `data/tractor/<S>/` to be prepared: 0b
-runs Tractor's `extract_tracts_flare.py` per chromosome (`bin/la_flare_to_tractor.sh`: labels from
-the index map, checked against the FLARE VCF's own `##ANCESTRY` line; every ancestry needs a
-hapcount and a dosage file; hapcounts sum to 2) into `data/tractor/cohort/`; 0c writes each
+files from the bundle's local ancestry instead of expecting `data/tractor/<S>/` to be prepared. The
+bundle's manifest says which caller made it (`# lai_method`): RFMix v2 (`rfmix2`, the default since
+9 Dec 2026) or FLARE (`flare`; a bundle without the line is FLARE's). 0b runs, per chromosome,
+`bin/la_to_tractor.sh`: for rfmix2, Tractor's `extract_tracts.py` on the phased dosage VCF restricted
+to the maf01 sites and RFMix's `chr{N}.msp.tsv` (labels from the msp's own code line; the log says
+how many VCF records fall outside the msp windows and so are not in the Tractor files); for flare,
+Tractor's `extract_tracts_flare.py` on FLARE's VCF (labels from the index map, checked against the
+FLARE VCF's own `##ANCESTRY` line; `bin/la_flare_to_tractor.sh` is this form under its old name).
+Either way every ancestry needs a hapcount and a dosage file and hapcounts sum to 2, and the files go
+into `data/tractor/cohort/`; the launcher refuses when the lai env lacks the method's Tractor script; 0c writes each
 stratum's `ancestries.txt` (the ancestries carrying at least `LA_MIN_SHARE`, default 0.01, of its
 haplotypes; a curated file already there is kept); 0d splits each stratum x chromosome by
 `results/strata/<S>.samples.txt`, folding an ancestry left out into EUR, and gives a one-ancestry

@@ -74,13 +74,17 @@ are built:
 
 - **hyprcoloc** into `gwas-r` (needed only with `RUN_COLOC=true`): the command is in the header of
   `envs/gwas-r.yml`;
-- **flare.jar** and Tractor's **extract_tracts_flare.py** into `lai`: where to get them is in the
-  header of `envs/lai.yml`;
+- Tractor's **extract_tracts.py** (RFMix v2, the default local-ancestry caller since 9 Dec 2026)
+  and **extract_tracts_flare.py** (FLARE), both from `scripts/` of Tractor commit 2860728
+  (github.com/Atkinson-Lab/Tractor), into `$GWAS_ENVS_DIR/lai/bin/`; and **flare.jar** (only for
+  FLARE) into `$GWAS_ENVS_DIR/lai/share/flare/`: where to get flare.jar is in the header of
+  `envs/lai.yml`. `bin/check_envs.sh` reports whether each script is there, and a launch with
+  `RUN_TRACTOR_PREP=true` is refused when the one for the bundle's `# lai_method` is missing;
 - **env-MR-MEGA** into `mrmega` (CP-29): it is in no conda channel; build it from the authors'
   release (Wang et al., Communications Biology 2024, PMID 39543362) and copy the binary to
   `$GWAS_ENVS_DIR/mrmega/bin/`. MR-MEGA itself comes with the env (bioconda `mr-mega=0.2`).
 
 ## Site notes
 
-(What was fetched by hand and when: flare.jar version, Tractor commit, hyprcoloc commit,
+(What was fetched by hand and when: flare.jar version, Tractor commit (extract_tracts.py and extract_tracts_flare.py), hyprcoloc commit,
 env-MR-MEGA version.)

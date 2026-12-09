@@ -316,6 +316,19 @@ if [[ "${RUN_TRACTOR_PREP}" == true ]]; then
         done
         [[ -s "${HANDOFF_DIR}/local_ancestry/flare_index_map.tsv" ]] || MISSING_ANC+=("${HANDOFF_DIR}/local_ancestry/flare_index_map.tsv")
     fi
+    # ... and Tractor's extraction script for that method in the lai env (placed by hand: docs/HPC_SITE.md), which
+    # step 0b's 22 tasks run; without this check they all fail at run time and the steps after them are cancelled
+    if [[ -n "${LAI_METHOD}" ]]; then
+        LAI_X=extract_tracts.py; [[ "${LAI_METHOD}" == flare ]] && LAI_X=extract_tracts_flare.py
+        LAI_PREFIX="$(awk -F'\t' 'NR > 1 && $1 == "lai" {print $2; exit}' "${REPO}/envs.tsv")"
+        if [[ "${LAI_PREFIX}" == *'${GWAS_ENVS_DIR}'* && -z "${GWAS_ENVS_DIR:-}" ]]; then
+            MISSING_ANC+=("Tractor's ${LAI_X} in the lai env: GWAS_ENVS_DIR is not set, so the lai env (${LAI_PREFIX}) cannot be found (docs/HPC_SITE.md)")
+        else
+            LAI_PREFIX="${LAI_PREFIX//'${GWAS_ENVS_DIR}'/${GWAS_ENVS_DIR%/}}"
+            [[ -f "${LAI_PREFIX}/bin/${LAI_X}" ]] \
+                || MISSING_ANC+=("${LAI_PREFIX}/bin/${LAI_X} (Tractor's extraction script for lai_method ${LAI_METHOD}: copy scripts/${LAI_X} from Tractor commit 2860728 there, as docs/HPC_SITE.md says)")
+        fi
+    fi
 else
     for stratum in "${STRATA[@]}"; do
         anc_f="${REPO}/data/tractor/${stratum}/ancestries.txt"

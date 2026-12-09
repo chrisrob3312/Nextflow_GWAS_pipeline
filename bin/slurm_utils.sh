@@ -196,16 +196,39 @@ bundle_strata() {
 
 # bundle_lai_method: which caller made the bundle's local ancestry, from its manifest's '# lai_method' line
 # (9 Dec 2026): rfmix2 (RFMix v2, the default since then: local_ancestry/rfmix2/chr<N>.msp.tsv) or flare
-# (local_ancestry/flare/chr<N>.anc.vcf.gz + flare_index_map.tsv). No such line = flare (a bundle made before).
-# Fails, naming the value, on anything else, and when the manifest is missing.
+# (local_ancestry/flare/chr<N>.anc.vcf.gz + flare_index_map.tsv). Read exactly as bin/check_handoff_bundle.sh reads it:
+#   '# lai_method' rfmix2|flare          -> that caller (the contract);
+#   no '# lai_method', '# local_ancestry' -> the harmonization branch's interim key (rfmix2, flare or rfmix2,flare):
+#                                            rfmix2 when it names rfmix2 (the default), else flare;
+#   neither line                          -> flare (a bundle made before 9 Dec 2026), unless local_ancestry/rfmix2/
+#                                            exists, which is refused: such a bundle is RFMix v2's and lacks the line.
+# Fails, naming the value and the fix, on anything else, and when the manifest is missing.
 bundle_lai_method() {
-    local m="${HANDOFF_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/data/handoff}/manifest.tsv" v
+    local h="${HANDOFF_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/data/handoff}" m v old
+    m="${h}/manifest.tsv"
     [[ -s "$m" ]] || { echo "ERROR: ${m} (the bundle's manifest, which says its lai_method) is missing or empty" >&2; return 1; }
     v="$(awk -F'\t' '$1 == "# lai_method" {print $2; exit}' "$m")"
-    case "${v:-flare}" in
-        rfmix2|flare) echo "${v:-flare}" ;;
-        *) echo "ERROR: ${m}: '# lai_method' is '${v}', not rfmix2 or flare" >&2; return 1 ;;
-    esac
+    old="$(awk -F'\t' '$1 == "# local_ancestry" {print $2; exit}' "$m")"
+    if [[ -n "$v" ]]; then
+        case "$v" in
+            rfmix2|flare) ;;
+            *) echo "ERROR: ${m}: '# lai_method' is '${v}', not rfmix2 or flare. It names the ONE caller whose local ancestry the bundle carries; re-make the manifest upstream with make_handoff_manifest.sh --lai-method rfmix2 (the default) or --lai-method flare" >&2; return 1 ;;
+        esac
+        if [[ -n "$old" && ",${old}," != *",${v},"* ]]; then
+            echo "ERROR: ${m}: '# lai_method ${v}' disagrees with '# local_ancestry ${old}'; re-make the manifest upstream so that the two agree (or drop the '# local_ancestry' line)" >&2; return 1
+        fi
+        echo "$v"
+    elif [[ -n "$old" ]]; then
+        case "$old" in
+            rfmix2|rfmix2,flare|flare,rfmix2) echo rfmix2 ;;
+            flare) echo flare ;;
+            *) echo "ERROR: ${m}: no '# lai_method' line, and '# local_ancestry' is '${old}', not rfmix2, flare or rfmix2,flare; add the header line '# lai_method<TAB>rfmix2' (or flare) to the manifest" >&2; return 1 ;;
+        esac
+    elif [[ -d "${h}/local_ancestry/rfmix2" ]]; then
+        echo "ERROR: ${m} has no '# lai_method' line, so the bundle would be read as a FLARE bundle (made before 9 Dec 2026), but ${h}/local_ancestry/rfmix2/ exists: re-make the manifest upstream with make_handoff_manifest.sh --lai-method rfmix2, which writes the header line '# lai_method<TAB>rfmix2'" >&2; return 1
+    else
+        echo flare
+    fi
 }
 
 # bundle_lai_index_map: the bundle's ancestry numbering as "anc_index<TAB>label" rows (with that header), for
