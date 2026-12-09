@@ -27,6 +27,16 @@ clinical file is read or needed. Do not mix these files with real phenotypes.
 - The rates are **observed** shares, after censoring. A large Monte Carlo population drawn from the same model
   (`--calib-n`, 200,000) sets the hazards so the expected shares equal the targets. The cohort's own shares
   then differ from the targets by sampling error only. The tests check that they fall within 3 SE.
+- Sampling error can take a cohort outside the owner's ranges. At N = 2,000 the SE of the MRD share is about
+  0.01, so 25-27 % is only about ±1 SE; at N = 200 most draws fall outside it.
+  - A realised relapse or MRD share outside `--relapse-range` (0.14,0.18) or `--mrd-range` (0.25,0.27) is
+    **warned about** on the console and listed in params.json (`realised_outside_owner_range`). It is not refused.
+  - `--mrd-exact` makes exactly round(0.26 × N) samples MRD positive (the highest liabilities), so the MRD
+    share always matches.
+  - For relapse, re-run with another `--seed` if every cohort must fall in the range. (Open question for the
+    owner: should the generator refuse instead?)
+- `--death-in-remission` and `--second-malignancy` are **first-event** shares (`EFS_TYPE`). A death in
+  remission after a second malignancy counts as a second malignancy for EFS, and as a death for OS.
 - Deaths come mostly after relapse. With the defaults, 2 of the 10 % are deaths in remission and the other
   8 % are deaths after a relapse.
 - MRD positive raises the relapse hazard (`--mrd-hr`, default 3).
@@ -36,8 +46,12 @@ clinical file is read or needed. Do not mix these files with real phenotypes.
 - Times are in **days from diagnosis**, the handoff contract's unit. Events start after the end of induction
   (`eoi_day`): day 29, or day 46 for `SJ_TXV` (`--eoi-days`, the same days as `EOI_PROTOCOL_DAY` in
   `config/gwas_settings.txt`). The pipeline's `TIME_ORIGIN=eoi` landmark therefore leaves nobody out.
-- Follow-up is Uniform(2, 10) years from diagnosis (`--fu-min`, `--fu-max`). Anyone without an event by then
-  is censored.
+- Diagnosis date: uniform within the study's enrolment period (`--study-periods`). It ends 2 years (`--fu-min`)
+  before the data freeze (`--data-freeze`, default 2026-12-01) at the latest. With the defaults this only cuts
+  REDIAL, whose diagnoses then run to about December 2024.
+- Follow-up is Uniform(2, 10) years from diagnosis (`--fu-min`, `--fu-max`), cut at the data freeze. Nobody is
+  followed past the freeze, so `enrolment_period` and the follow-up agree. Anyone without an event by then is
+  censored.
 - Relapse uses a Weibull hazard with shape 0.8 (`--relapse-shape`), so the risk is highest early.
 - Death in remission and second malignancy use constant hazards.
 - Death after relapse comes at the relapse time plus an exponential time.
@@ -68,8 +82,8 @@ clinical file is read or needed. Do not mix these files with real phenotypes.
   - It has no effect on any outcome.
 - `study`: one of the contract's four study groups. The default shares are `COG_P9900` 0.25,
   `COG_AALL0232_0331` 0.35, `SJ_TXV` 0.10 and `REDIAL` 0.30 (`--studies`).
-- `enrolment_period`: a 5-year bin (`--period-breaks`) of a diagnosis year drawn uniformly within the study's
-  enrolment period. The periods come from `--study-periods`, default `config/study_periods.tsv`.
+- `enrolment_period`: a 5-year bin (`--period-breaks`) of the diagnosis date above. The periods come from
+  `--study-periods`, default `config/study_periods.tsv` (months honoured: AALL0232/0331 stops in January 2011).
 - Covariates written only in the handoff copy, as filler for the contract: `wbc_dx_log10` ~ N(1.0, 0.6) and
   `cyto_risk` (favorable 35 %, neutral 45 %, unfavorable 20 %). Neither has any effect on an outcome.
 
@@ -162,9 +176,16 @@ and the commit in plain text.
   - missing columns;
   - a rate outside (0, 1);
   - an OS target below the deaths in remission;
-  - a group named in `--group-relapse-hr` that is not in the cohort.
-- Nothing is written unless every output is. Each file goes to a temporary name first and is moved into place
-  at the end.
+  - a group named in `--group-relapse-hr` that is not in the cohort;
+  - a data freeze that leaves a study no diagnosis window;
+  - an output path that is a directory.
+- All or nothing: the folder ends with either the complete new set of seven files or exactly what it held
+  before.
+  - Every file is written into a staging folder `<out>.partial.<pid>/` first, then moved into place.
+  - An earlier output of the same name is set aside first. If any move fails, the new files are removed and
+    the earlier ones put back.
+  - A job killed outright (a Slurm time limit, SIGKILL) can leave `<out>.partial.<pid>/` behind. Delete it;
+    it is never read.
 
 ## How to run
 
@@ -196,3 +217,8 @@ sbatch --partition=<partition> --account=<account> --mail-user=<you@site> \
 - The tests are `Rscript tests/test_synthetic_clinical.R .`, which `tests/test_chassis.sh` also runs. They
   use a toy cohort of 2,000 IDs in 3 groups, with families, one `-inf` kinship row and one block that is not
   positive definite.
+  - A second toy cohort of 3,000 sib pairs and 1,000 cousin trios checks the polygenic covariance: the QT
+    correlation of relatives is h2 × 2 × kinship.
+  - Moves that fail part-way are simulated to check the all-or-nothing write.
+  - They need data.table, optparse, survival and Matrix (all in the gwas-r env). jsonlite is optional: without
+    it the params.json checks print `skip`.

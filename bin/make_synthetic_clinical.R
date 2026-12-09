@@ -16,8 +16,12 @@
 #
 # Model (time measured from the end of induction, EOI = the study's protocol day, --eoi-days; every output time is in DAYS
 # FROM DIAGNOSIS, the handoff contract's unit, so the pipeline's TIME_ORIGIN=eoi landmark leaves nobody out):
-#   follow-up      C ~ Uniform(--fu-min, --fu-max) years from diagnosis (administrative censoring)
+#   diagnosis      a date uniform in the study's enrolment period (--study-periods), ending --fu-min years before
+#                  --data-freeze at the latest
+#   follow-up      C = min(Uniform(--fu-min, --fu-max), data freeze - diagnosis) years from diagnosis (administrative
+#                  censoring; nobody is followed past the freeze)
 #   MRD            liability = sqrt(h2) u_mrd + sqrt(1 - h2) e,  MRD_POS = liability > qnorm(1 - --mrd-pos)
+#                  (--mrd-exact: the round(--mrd-pos N) highest liabilities)
 #   relapse        Weibull(shape --relapse-shape), log-hazard log(lambda_R) + log(--mrd-hr) MRD_POS
 #                  + sqrt(h2) u_rel + log(group HR, --group-relapse-hr, off by default)
 #   death in remission  exponential(lambda_D)        second malignancy  exponential(lambda_S)
@@ -32,7 +36,7 @@
 # Usage:
 #   Rscript bin/make_synthetic_clinical.R --samples cohort.fam --groups cohort_strata_major.tsv \
 #       --kinship cohort.kin0 --seed 20261209 --out results/synthetic/benchmark
-# Writes (all or nothing: each to a temporary file first, moved into place only when every one is written):
+# Writes (all or nothing: commit_outputs below; a failed move puts back what was there before):
 #   <out>.phenotypes.tsv          FID IID OS_TIME OS_EVENT EFS_TIME EFS_EVENT EFS_TYPE RELAPSE_TIME RELAPSE_EVENT
 #                                 MRD_PCT MRD_BELOW_LOD MRD_POS QT
 #   <out>.covariates.tsv          IID sex age_at_diagnosis study enrolment_period GRAFANC_GROUP
@@ -233,10 +237,14 @@ event_times <- function(lam, eta_R, E, C, shapes) {
     list(TR = TR, TD = TD, TS = TS, TPR = TPR)
 }
 event_shares <- function(tt, C) {
+    # D is death in remission as the FIRST event (the meaning --death-in-remission documents and EFS_TYPE
+    # reports): a death in remission after a second malignancy is an EFS second malignancy, not a D. OS counts
+    # every death, in remission (first event or not) or after relapse.
     rel <- tt$TR < pmin(tt$TD, C)
-    dir <- tt$TD < pmin(tt$TR, C)
+    died_rem <- tt$TD < pmin(tt$TR, C)
+    dir <- tt$TD < pmin(tt$TR, tt$TS, C)
     smn <- tt$TS < pmin(tt$TR, tt$TD, C)
-    os <- dir | (rel & tt$TR + tt$TPR < C)
+    os <- died_rem | (rel & tt$TR + tt$TPR < C)
     c(R = mean(rel), D = mean(dir), S = mean(smn), OS = mean(os))
 }
 calibrate <- function(target, eta_R, E, C, shapes, notes) {
@@ -320,7 +328,70 @@ to_json <- function(x, ind = "") {
     if (length(x) == 1) return(json_scalar(x))
     paste0("[", paste(vapply(x, json_scalar, ""), collapse = ", "), "]")
 }
-mrd_level4 <- function(pct) as.integer(ifelse(pct < 0.01, 1L, ifelse(pct < 0.1, 2L, ifelse(pct < 1, 3L, 4L))))
+dec_year <- function(s, end = FALSE) {
+    # "YYYY", "YYYY-MM" or "YYYY-MM-DD" -> decimal year; end = TRUE gives the end of that year or month (the
+    # study_periods.tsv ends are inclusive)
+    s <- trimws(as.character(s))
+    y <- suppressWarnings(as.integer(substr(s, 1, 4)))
+    m <- suppressWarnings(ifelse(nchar(s) >= 7, as.integer(substr(s, 6, 7)), NA_integer_))
+    d <- suppressWarnings(ifelse(nchar(s) >= 10, as.integer(substr(s, 9, 10)), NA_integer_))
+    out <- ifelse(is.na(m), y + end, y + (m - 1 + end) / 12)
+    ifelse(!is.na(d) & !is.na(m), y + (m - 1) / 12 + (d - 1 + end) / (12 * 30.4375), out)
+}
+parse_range <- function(s, what) {
+    v <- suppressWarnings(as.numeric(trimws(strsplit(s, ",", fixed = TRUE)[[1]])))
+    if (length(v) != 2 || anyNA(v) || v[1] < 0 || v[2] > 1 || v[1] > v[2]) refuse(what, ": expected LOW,HIGH with 0 <= LOW <= HIGH <= 1 (got '", s, "')")
+    v
+}
+mrd_level4 <- function(pct)as.integer(ifelse(pct < 0.01, 1L, ifelse(pct < 0.1, 2L, ifelse(pct < 1, 3L, 4L))))
+
+# ---------------------------------------------------------------------------- all-or-nothing write
+# Every output is written into one staging directory beside the outputs (<out>.partial.<pid>/), then moved into
+# place. Before anything is written, each final path is checked (a directory there, or an unwritable folder, is
+# refused). Any earlier output of the same name is first moved into the staging directory; if any move fails,
+# the files already moved in are removed and the earlier ones put back, so the folder holds either the complete
+# new set or exactly what it held before. The staging directory is removed on every exit R sees. A process killed
+# outright (SIGKILL, a Slurm time limit) can leave <out>.partial.<pid>/ behind: it is never read and can be
+# deleted; the final names are never half-written.
+# SYNTH_CLINICAL_TEST_FAIL_MOVE=<k> (tests only) makes the k-th move into place fail, to exercise the rollback.
+commit_outputs <- function(final, out, writers) {
+    odir <- dirname(out)
+    dir.create(odir, recursive = TRUE, showWarnings = FALSE)
+    if (!dir.exists(odir)) refuse("cannot create the output folder ", odir)
+    if (file.access(odir, 2) != 0) refuse("the output folder ", odir, " is not writable")
+    isdir <- dir.exists(final)
+    if (any(isdir)) refuse("an output path is a directory: ", paste(final[isdir], collapse = ", "), "; nothing written")
+    stage <- paste0(out, ".partial.", Sys.getpid())
+    unlink(stage, recursive = TRUE)
+    if (!dir.create(stage, showWarnings = FALSE)) refuse("cannot create the staging folder ", stage)
+    on.exit(unlink(stage, recursive = TRUE), add = TRUE)
+    tmp <- setNames(file.path(stage, basename(final)), names(final))
+    for (k in names(final)) writers[[k]](tmp[[k]])
+    fail_at <- suppressWarnings(as.integer(Sys.getenv("SYNTH_CLINICAL_TEST_FAIL_MOVE", "0")))
+    backed <- character(0); moved <- character(0); i <- 0L; why <- NULL
+    for (k in names(final)) {
+        i <- i + 1L
+        if (file.exists(final[[k]])) {
+            bk <- file.path(stage, paste0(basename(final[[k]]), ".previous"))
+            if (!file.rename(final[[k]], bk)) { why <- paste0("could not set aside the earlier ", final[[k]]); break }
+            backed[[k]] <- bk
+        }
+        if (identical(i, fail_at) || !file.rename(tmp[[k]], final[[k]])) { why <- paste0("could not move ", tmp[[k]], " to ", final[[k]]); break }
+        moved <- c(moved, k)
+    }
+    if (!is.null(why)) {
+        for (k in moved) unlink(final[[k]])
+        lost <- character(0)
+        for (k in names(backed)) if (!file.rename(backed[[k]], final[[k]])) lost <- c(lost, final[[k]])
+        if (length(lost)) {
+            on.exit(NULL)       # keep the staging folder: it holds the earlier outputs that could not be put back
+            refuse(why, "; the new outputs were removed, but these earlier outputs could not be put back and are in ", stage, ": ",
+                   paste(lost, collapse = ", "))
+        }
+        refuse(why, "; nothing changed: the new outputs were removed and any earlier ones put back")
+    }
+    invisible(TRUE)
+}
 
 # ---------------------------------------------------------------------------- main
 main <- function(argv) {
@@ -338,15 +409,20 @@ main <- function(argv) {
         make_option("--out", type = "character", help = "output prefix"),
         make_option("--os-events", type = "double", default = 0.10, help = "share with an observed death [default: %default]"),
         make_option("--relapse", type = "double", default = 0.16, help = "share with an observed relapse (owner range 0.14-0.18) [default: %default]"),
+        make_option("--relapse-range", type = "character", default = "0.14,0.18", help = "owner's range for the realised relapse share: a run outside it is WARNED about (not refused) [default: %default]"),
         make_option("--death-in-remission", type = "double", default = 0.02, help = "share whose first event is death in remission [default: %default]"),
         make_option("--second-malignancy", type = "double", default = 0.01, help = "share whose first event is a second malignancy [default: %default]"),
         make_option("--mrd-pos", type = "double", default = 0.26, help = "share end-of-induction MRD >= 0.01 %% (owner 0.25-0.27) [default: %default]"),
+        make_option("--mrd-exact", action = "store_true", default = FALSE, help = "MRD_POS on exactly round(--mrd-pos x N) samples (the highest liabilities) instead of a threshold draw, so the realised share is the target up to rounding"),
+        make_option("--mrd-range", type = "character", default = "0.25,0.27", help = "owner's range for the realised MRD-positive share: a run outside it is WARNED about (not refused) [default: %default]"),
         make_option("--mrd-log10-mean", type = "double", default = -1.0, help = "MRD positives: mean of log10(MRD %%), truncated normal on [-2, 2] [default: %default]"),
         make_option("--mrd-log10-sd", type = "double", default = 0.8, help = "MRD positives: sd of log10(MRD %%) [default: %default]"),
         make_option("--mrd-hr", type = "double", default = 3, help = "relapse hazard ratio, MRD positive vs negative [default: %default]"),
         make_option("--relapse-shape", type = "double", default = 0.8, help = "Weibull shape of the relapse time (< 1: hazard falling with time) [default: %default]"),
         make_option("--fu-min", type = "double", default = 2, help = "follow-up from diagnosis, Uniform lower end, years [default: %default]"),
         make_option("--fu-max", type = "double", default = 10, help = "follow-up from diagnosis, Uniform upper end, years [default: %default]"),
+        make_option("--data-freeze", type = "character", default = "2026-12-01",
+                    help = "data freeze (YYYY-MM-DD): follow-up ends here at the latest, and diagnoses are drawn no later than --fu-min years before it [default: %default]"),
         make_option("--eoi-days", type = "character", default = "COG_P9900=29,COG_AALL0232_0331=29,SJ_TXV=46,REDIAL=29",
                     help = "end of induction (eoi_day), days from diagnosis, by study: the protocol day (EOI_PROTOCOL_DAY of config/gwas_settings.txt); events start after it [default: %default]"),
         make_option("--eoi-day", type = "double", default = 29, help = "eoi_day of a study --eoi-days does not name [default: %default]"),
@@ -429,9 +505,31 @@ main <- function(argv) {
         if (length(bad)) refuse("--group-relapse-hr names group(s) not in the cohort: ", paste(bad, collapse = ", "),
                                 " (groups: ", paste(sort(unique(na.omit(grp))), collapse = ", "), ")")
     }
+    rng_rel <- parse_range(opt$relapse_range, "--relapse-range"); rng_mrd <- parse_range(opt$mrd_range, "--mrd-range")
     eoid <- parse_named(opt$eoi_days, "--eoi-days")
     eoi_of <- function(st) { v <- rep(opt$eoi_day, length(st)); m <- match(st, names(eoid)); v[!is.na(m)] <- eoid[m[!is.na(m)]]; unname(v) }
     if (opt$fu_min * 365.25 <= max(eoi_of(names(studies)))) refuse("--fu-min must be after the end of induction (--eoi-days / --eoi-day)")
+    # diagnosis window per study: its enrolment period, ended --fu-min years before the data freeze so that everyone
+    # has at least --fu-min years of follow-up and nobody is followed past the freeze
+    freeze_d <- suppressWarnings(as.Date(opt$data_freeze))
+    if (is.na(freeze_d)) refuse("--data-freeze must be a date YYYY-MM-DD (got '", opt$data_freeze, "')")
+    freeze <- dec_year(format(freeze_d, "%Y-%m-%d"))
+    ps0 <- per[match(names(studies), per$study_group)]
+    win <- data.table(study = names(studies), w0 = dec_year(ps0$enrol_start), end = dec_year(ps0$enrol_end, end = TRUE))
+    if (anyNA(win$w0) || anyNA(win$end)) refuse("--study-periods ", opt$study_periods, ": enrol_start / enrol_end must be YYYY or YYYY-MM")
+    win[, w1 := pmin(end, freeze - opt$fu_min)]
+    if (any(win$w1 <= win$w0)) refuse("--data-freeze ", opt$data_freeze, " minus --fu-min ", opt$fu_min, " years is before the enrolment start of: ",
+                                     paste(win[w1 <= w0, study], collapse = ", "))
+    if (any(win$w1 < win$end)) note("diagnosis dates end ", opt$fu_min, " years before the data freeze ", opt$data_freeze, " for: ",
+                                    paste(sprintf("%s (enrolment to %.2f, drawn to %.2f)", win[w1 < end, study], win[w1 < end, end], win[w1 < end, w1]), collapse = ", "))
+    draw_followup <- function(st) {
+        # diagnosis date uniform in the study's window; follow-up Uniform(fu_min, fu_max) years, cut at the freeze;
+        # returned as C in years from EOI
+        m <- match(st, win$study)
+        dx <- win$w0[m] + runif(length(st)) * (win$w1[m] - win$w0[m])
+        fu <- runif(length(st), opt$fu_min, opt$fu_max)
+        list(dx = dx, capped = fu > freeze - dx, C = pmin(fu, freeze - dx) - eoi_of(st) / 365.25)
+    }
     group_loghr <- function(g) { v <- rep(0, length(g)); if (length(ghr)) { m <- match(g, names(ghr)); v[!is.na(m)] <- log(ghr[m[!is.na(m)]]) }; v }
 
     # ---- calibration on a Monte Carlo population (its own stream)
@@ -444,7 +542,7 @@ main <- function(argv) {
     g_p <- grp[sample.int(n, Np, replace = TRUE)]            # the cohort's own group mix
     eta_p <- log(opt$mrd_hr) * mrd_p + sqrt(h) * rnorm(Np) + group_loghr(g_p)
     st_p <- names(studies)[sample.int(length(studies), Np, replace = TRUE, prob = studies / sum(studies))]
-    C_p <- runif(Np, opt$fu_min, opt$fu_max) - eoi_of(st_p) / 365.25
+    C_p <- draw_followup(st_p)$C
     E_p <- list(R = rexp(Np), D = rexp(Np), S = rexp(Np), PR = rexp(Np))
     shapes <- list(R = opt$relapse_shape)
     target <- c(R = opt$relapse, D = opt$death_in_remission, S = opt$second_malignancy, OS = opt$os_events)
@@ -465,7 +563,9 @@ main <- function(argv) {
     u_rel <- draw_polygenic(ids, rel, clusters, notes)
     u_qt <- draw_polygenic(ids, rel, clusters, notes)
     if (length(notes$nearpd)) for (s in unique(notes$nearpd)) note("note: ", s)
-    MRD_POS <- as.integer(sqrt(h) * u_mrd + sqrt(1 - h) * rnorm(n) > qnorm(1 - opt$mrd_pos))
+    lia_mrd <- sqrt(h) * u_mrd + sqrt(1 - h) * rnorm(n)
+    MRD_POS <- if (opt$mrd_exact) as.integer(rank(-lia_mrd, ties.method = "first") <= round(opt$mrd_pos * n))
+               else as.integer(lia_mrd > qnorm(1 - opt$mrd_pos))
     log10_pos <- rtrunc_norm(n, opt$mrd_log10_mean, opt$mrd_log10_sd, -2, 2)
     log10_neg <- runif(n, -4, -2)
     MRD_PCT <- ifelse(MRD_POS == 1, 10^log10_pos, 10^log10_neg)
@@ -475,7 +575,9 @@ main <- function(argv) {
     age <- round(draw_age(n, opt$age_shape, opt$age_scale, opt$age_min, opt$age_max), 2)
     study <- names(studies)[sample.int(length(studies), n, replace = TRUE, prob = studies / sum(studies))]
     eoi <- eoi_of(study)
-    C <- runif(n, opt$fu_min, opt$fu_max) - eoi / 365.25
+    fp <- draw_followup(study)
+    C <- fp$C
+    note(sprintf("follow-up cut at the data freeze %s for %d sample(s) (%.1f %%)", opt$data_freeze, sum(fp$capped), 100 * mean(fp$capped)))
     E <- list(R = rexp(n), D = rexp(n), S = rexp(n), PR = rexp(n))
     eta <- log(opt$mrd_hr) * MRD_POS + sqrt(h) * u_rel + group_loghr(grp)
     tt <- event_times(lam, eta, E, C, shapes)
@@ -491,11 +593,7 @@ main <- function(argv) {
     efs_t <- pmin(efs_first, C)
     efs_type <- ifelse(efs_event == 0, "none", ifelse(efs_first == tt$TR, "relapse", ifelse(efs_first == tt$TD, "death_in_remission", "second_malignancy")))
     days <- function(t_eoi) round(eoi + t_eoi * 365.25, 2)
-    yr <- function(v) as.integer(substr(v, 1, 4))
-    ps <- per[match(study, per$study_group)]
-    y0 <- yr(ps$enrol_start); y1 <- yr(ps$enrol_end)
-    if (anyNA(c(y0, y1))) refuse("--study-periods ", opt$study_periods, ": enrol_start / enrol_end must start with a year")
-    dx_year <- y0 + floor(runif(n) * (y1 - y0 + 1))
+    dx_year <- floor(fp$dx)
     lab <- c(sprintf("%d-%d", head(breaks, -1), tail(breaks, -1) - 1), sprintf("%d+", tail(breaks, 1)))
     bin <- findInterval(dx_year, breaks)
     enrol <- ifelse(bin == 0, sprintf("before_%d", breaks[1]), lab[pmax(bin, 1)])
@@ -553,6 +651,14 @@ main <- function(argv) {
                  realised[["os_events"]], opt$os_events, realised[["relapse"]], opt$relapse, realised[["death_in_remission"]], opt$death_in_remission,
                  realised[["second_malignancy"]], opt$second_malignancy, realised[["efs_events"]], realised[["mrd_pos"]], opt$mrd_pos))
 
+    out_of_range <- character(0)
+    for (rr in list(list("relapse", realised[["relapse"]], rng_rel, "--relapse-range"), list("MRD positive", realised[["mrd_pos"]], rng_mrd, "--mrd-range")))
+        if (rr[[2]] < rr[[3]][1] || rr[[2]] > rr[[3]][2]) {
+            out_of_range <- c(out_of_range, sprintf("realised %s share %.4f is outside the owner's range %s-%s (%s): within sampling error of the target, but re-draw with another --seed if every cohort must fall in the range%s",
+                                                    rr[[1]], rr[[2]], rr[[3]][1], rr[[3]][2], rr[[4]], if (rr[[1]] == "MRD positive" && !opt$mrd_exact) ", or use --mrd-exact" else ""))
+            note("WARNING: ", tail(out_of_range, 1))
+        }
+
     # ---- params
     md5 <- function(f) if (!is.null(f) && file.exists(f)) unname(tools::md5sum(f)) else NULL
     inputs <- list(samples = list(path = opt$samples, md5 = md5(opt$samples), read_as = S$how),
@@ -571,7 +677,9 @@ main <- function(argv) {
         group_ids_not_in_samples = extra_group, kinship = kin_info,
         families = list(n_clusters = length(clusters), n_samples = sum(lengths(clusters)),
                         largest = if (length(clusters)) max(lengths(clusters)) else 0L),
-        notes = unique(notes$nearpd),
+        notes = unique(notes$nearpd), realised_outside_owner_range = out_of_range,
+        diagnosis_windows = lapply(split(win, by = "study"), function(w) list(from = w$w0, to = w$w1, enrolment_end = w$end)),
+        data_freeze = opt$data_freeze, follow_up_cut_at_freeze = sum(fp$capped),
         n_eff_formula = "N^2 / sum_ij R_ij, R = 1 on the diagonal, 2*kinship off it (negatives floored at 0); LAI-sims-accuracy scripts/cohort-power-summary.py:19,121",
         units = "times in days from diagnosis; events start after eoi_day")
 
@@ -587,25 +695,19 @@ main <- function(argv) {
     cnt_head <- c(paste0("# ", SYNTHETIC_BANNER), paste0("# seed ", opt$seed, "; commit ", commit, "; n_tests ", format(opt$n_tests, scientific = FALSE),
                   if (opt$suppress_small) paste0("; counts 1-", opt$small_max, " blanked (--suppress-small)") else ""))
 
-    # ---- write: every file to a temporary name, then all moved into place
+    # ---- write: all or nothing (commit_outputs)
     out <- opt$out
-    dir.create(dirname(out), recursive = TRUE, showWarnings = FALSE)
     final <- c(phenotypes = ".phenotypes.tsv", covariates = ".covariates.tsv", handoff = ".handoff_phenotypes.tsv",
                handoff_cov = ".handoff_covariates.txt", counts = ".counts_by_group.tsv", params = ".params.json", readme = ".README.txt")
     final <- setNames(paste0(out, final), names(final))
-    tmp <- setNames(paste0(final, ".tmp", Sys.getpid()), names(final))
-    ok <- FALSE
-    on.exit(if (!ok) unlink(tmp), add = TRUE)
-    fwrite(ph, tmp[["phenotypes"]], sep = "\t", na = "NA", quote = FALSE)
-    fwrite(cv, tmp[["covariates"]], sep = "\t", na = "NA", quote = FALSE)
-    fwrite(ho, tmp[["handoff"]], sep = "\t", na = "NA", quote = FALSE)
-    writeLines(c("sex", "age_at_diagnosis", "wbc_dx_log10", "cyto_risk"), tmp[["handoff_cov"]])
-    writeLines(cnt_head, tmp[["counts"]])
-    fwrite(cnt, tmp[["counts"]], sep = "\t", na = "NA", quote = FALSE, append = TRUE, col.names = TRUE)
-    writeLines(to_json(params), tmp[["params"]])
-    writeLines(readme, tmp[["readme"]])
-    for (k in names(final)) if (!file.rename(tmp[[k]], final[[k]])) refuse("could not move ", tmp[[k]], " to ", final[[k]])
-    ok <- TRUE
+    commit_outputs(final, out, list(
+        phenotypes = function(f) fwrite(ph, f, sep = "\t", na = "NA", quote = FALSE),
+        covariates = function(f) fwrite(cv, f, sep = "\t", na = "NA", quote = FALSE),
+        handoff = function(f) fwrite(ho, f, sep = "\t", na = "NA", quote = FALSE),
+        handoff_cov = function(f) writeLines(c("sex", "age_at_diagnosis", "wbc_dx_log10", "cyto_risk"), f),
+        counts = function(f) { writeLines(cnt_head, f); fwrite(cnt, f, sep = "\t", na = "NA", quote = FALSE, append = TRUE, col.names = TRUE) },
+        params = function(f) writeLines(to_json(params), f),
+        readme = function(f) writeLines(readme, f)))
     note("wrote ", paste(basename(final), collapse = ", "), " (", SYNTHETIC_BANNER, ")")
     invisible(list(phenotypes = ph, covariates = cv, counts = cnt, params = params))
 }

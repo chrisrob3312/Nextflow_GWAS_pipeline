@@ -1,6 +1,7 @@
 #!/usr/bin/env Rscript
-# Checks for bin/make_synthetic_clinical.R (needs data.table, optparse, survival, jsonlite; Matrix for the
-# non-positive-definite family). Prints "ok <what>" or "FAIL <what>" per check, then "passed N, failed M", and
+# Checks for bin/make_synthetic_clinical.R (needs data.table, optparse, survival; Matrix for the
+# non-positive-definite family; jsonlite only for the params.json checks, which print "skip" without it, since
+# the gwas-r env does not list jsonlite). Prints "ok <what>" or "FAIL <what>" per check, then "passed N, failed M", and
 # exits 1 if any failed. Run by tests/test_chassis.sh:  Rscript tests/test_synthetic_clinical.R <repo>
 args <- commandArgs(trailingOnly = TRUE)
 repo <- normalizePath(if (length(args) > 0) args[1] else ".")
@@ -11,8 +12,14 @@ passed <- 0L; failed <- 0L
 check <- function(what, cond) {
     if (isTRUE(cond)) { cat("ok  ", what, "\n"); passed <<- passed + 1L } else { cat("FAIL", what, "\n"); failed <<- failed + 1L }
 }
-run <- function(...) {
-    out <- suppressWarnings(system2("Rscript", c(shQuote(GEN), vapply(c(...), shQuote, "")), stdout = TRUE, stderr = TRUE))
+skipped <- 0L
+has_json <- requireNamespace("jsonlite", quietly = TRUE)
+check_json <- function(what, cond) {     # cond is evaluated only when jsonlite is there (lazy argument)
+    if (!has_json) { cat("skip", what, "(jsonlite not installed)\n"); skipped <<- skipped + 1L; return(invisible()) }
+    check(what, cond)
+}
+run <- function(..., env = character(0)) {
+    out <- suppressWarnings(system2("Rscript", c(shQuote(GEN), vapply(c(...), shQuote, "")), stdout = TRUE, stderr = TRUE, env = env))
     list(rc = if (is.null(attr(out, "status"))) 0L else attr(out, "status"), out = paste(out, collapse = "\n"))
 }
 read_counts <- function(f) fread(f, skip = "GRAFANC_GROUP", sep = "\t", colClasses = list(character = "GRAFANC_GROUP"))
@@ -49,14 +56,16 @@ if (r$rc != 0) cat(r$out, "\n")
 outs <- c("phenotypes.tsv", "covariates.tsv", "handoff_phenotypes.tsv", "handoff_covariates.txt", "counts_by_group.tsv", "params.json", "README.txt")
 check("all seven outputs written", all(file.exists(p("a", paste0("run.", outs)))))
 check("no temporary file left", length(list.files(p("a"), pattern = "\\.tmp")) == 0)
-ph <- fread(p("a", "run.phenotypes.tsv")); cv <- fread(p("a", "run.covariates.tsv")); prm <- jsonlite::fromJSON(p("a", "run.params.json"))
+ph <- fread(p("a", "run.phenotypes.tsv")); cv <- fread(p("a", "run.covariates.tsv")); prm <- if (has_json) jsonlite::fromJSON(p("a", "run.params.json")) else NULL
 check("phenotypes header as documented", identical(names(ph), c("FID", "IID", "OS_TIME", "OS_EVENT", "EFS_TIME", "EFS_EVENT", "EFS_TYPE", "RELAPSE_TIME",
                                                               "RELAPSE_EVENT", "MRD_PCT", "MRD_BELOW_LOD", "MRD_POS", "QT")))
 check("covariates header as documented", identical(names(cv), c("IID", "sex", "age_at_diagnosis", "study", "enrolment_period", "GRAFANC_GROUP")))
 check("rows in --samples order", identical(ph$IID, ids) && identical(cv$IID, ids))
-check("README and params say SYNTHETIC - NOT CLINICAL DATA, with the seed and the commit",
-      readLines(p("a", "run.README.txt"))[1] == "SYNTHETIC - NOT CLINICAL DATA" && prm$banner == "SYNTHETIC - NOT CLINICAL DATA" &&
-      prm$seed == 20261209 && nzchar(prm$commit) && any(grepl("^seed: 20261209$", readLines(p("a", "run.README.txt")))))
+check("README says SYNTHETIC - NOT CLINICAL DATA, with the seed and the commit",
+      readLines(p("a", "run.README.txt"))[1] == "SYNTHETIC - NOT CLINICAL DATA" && any(grepl("^seed: 20261209$", readLines(p("a", "run.README.txt")))) &&
+      any(grepl("^commit: [0-9a-f]{40}|^commit: unknown", readLines(p("a", "run.README.txt")))))
+check_json("params.json says SYNTHETIC - NOT CLINICAL DATA, with the seed and the commit",
+      prm$banner == "SYNTHETIC - NOT CLINICAL DATA" && prm$seed == 20261209 && nzchar(prm$commit))
 check("counts table starts with the SYNTHETIC banner", readLines(p("a", "run.counts_by_group.tsv"), 1) == "# SYNTHETIC - NOT CLINICAL DATA")
 
 # realised rates within 3 SE of the targets
@@ -69,7 +78,7 @@ check(sprintf("death in remission (first event) %.4f within 3 SE of 0.02", mean(
 check(sprintf("second malignancy (first event) %.4f within 3 SE of 0.01", mean(ph$EFS_TYPE == "second_malignancy")),
       within_se(mean(ph$EFS_TYPE == "second_malignancy"), 0.01, n))
 check(sprintf("EFS share %.4f within 3 SE of about 0.19", mean(ph$EFS_EVENT)), within_se(mean(ph$EFS_EVENT), 0.19, n))
-check("the calibration population hits the targets (|diff| < 0.001)",
+check_json("the calibration population hits the targets (|diff| < 0.001; D = death in remission as the first event)",
       abs(prm$calibration_population_shares$R - 0.16) < 1e-3 && abs(prm$calibration_population_shares$OS - 0.10) < 1e-3 &&
       abs(prm$calibration_population_shares$D - 0.02) < 1e-3 && abs(prm$calibration_population_shares$S - 0.01) < 1e-3)
 
@@ -94,6 +103,14 @@ sh_after <- mean(ph[OS_EVENT == 1, RELAPSE_EVENT == 1])
 check(sprintf("most deaths come after relapse (%.2f; expected about 0.8)", sh_after), sh_after > 0.65)
 check("all times after eoi_day 29 and within 10 years", all(ph$OS_TIME > 29 & ph$OS_TIME <= 10 * 365.25 + 0.01))
 check("follow-up (censoring) 2-10 years", all(ph[OS_EVENT == 0, OS_TIME >= 2 * 365.25 - 0.01]))
+# follow-up ends at the data freeze (default 2026-12-01): a diagnosis in period P (from year y0) is followed at most
+# (freeze - y0) years; REDIAL diagnoses stop 2 years (--fu-min) before the freeze
+freeze <- 2026 + 334 / 365.25
+y0 <- as.integer(substr(cv$enrolment_period, 1, 4))
+check("nobody is followed past the data freeze (follow-up <= freeze - first year of the enrolment period)",
+      all(ph$OS_TIME / 365.25 <= freeze - y0 + 1e-6) && any(cv$enrolment_period == "2020+"))
+check("COG_AALL0232_0331 diagnoses end with its enrolment (2011-01): none in 2015 or later", !any(cv[study == "COG_AALL0232_0331", enrolment_period %in% c("2015-2019", "2020+")]))
+check_json("REDIAL diagnoses drawn up to 2 years before the freeze", abs(prm$diagnosis_windows$REDIAL$to - (freeze - 2)) < 0.01 && prm$follow_up_cut_at_freeze > 0)
 
 # MRD raises relapse
 fit <- coxph(Surv(RELAPSE_TIME, RELAPSE_EVENT) ~ MRD_POS, data = ph)
@@ -105,9 +122,11 @@ check(sprintf("--h2-poly 0: coxph HR %.2f within 3 SE of 3 (log scale)", exp(coe
 
 # kinship: -inf reported, pair outside the cohort ignored, non-PD block fixed and logged
 check("-inf reported on the console", grepl("WARNING: 1 kinship row\\(s\\) with a KINSHIP that is not a finite number \\(-inf\\)", r$out))
-check("-inf recorded in params.json and the README", prm$kinship$nonfinite_rows == 1 && any(grepl("non-finite KINSHIP.*: 1$", readLines(p("a", "run.README.txt")))))
+check("-inf recorded in the README", any(grepl("non-finite KINSHIP.*: 1$", readLines(p("a", "run.README.txt")))))
+check_json("-inf recorded in params.json", prm$kinship$nonfinite_rows == 1)
 check("a kinship row naming a sample outside --samples: reported and ignored", grepl("1 kinship row\\(s\\) name a sample not in --samples", r$out))
-check("the non-positive-definite family is fixed with nearPD and logged", length(prm$notes) >= 1 && any(grepl("nearest PD", prm$notes)) && grepl("nearest PD used", r$out))
+check("the non-positive-definite family is fixed with nearPD and logged", grepl("nearest PD used", r$out))
+check_json("the nearPD fix is recorded in params.json", length(prm$notes) >= 1 && any(grepl("nearest PD", prm$notes)))
 
 # N_eff and pairs
 ct <- read_counts(p("a", "run.counts_by_group.tsv"))
@@ -178,6 +197,55 @@ fwrite(data.table(sample_id = ids, stratum = grp), p("handoff_strata.tsv"), sep 
 r7 <- run("--samples", p("toy.fam"), "--groups", p("handoff_strata.tsv"), "--seed", "1", "--calib-n", "20000", "--out", p("g", "run"))
 check("handoff strata.tsv (sample_id, stratum) is read", r7$rc == 0 && grepl("handoff ancestry/strata.tsv", r7$out))
 
+# --mrd-exact and the owner's ranges
+rx <- run("--samples", p("toy.fam"), "--groups", p("strata.tsv"), "--seed", "9", "--mrd-exact", "--calib-n", "20000", "--out", p("x", "run"))
+check("--mrd-exact: exactly round(0.26 N) = 520 MRD positives", rx$rc == 0 && sum(fread(p("x", "run.phenotypes.tsv"))$MRD_POS) == 520)
+ry <- run("--samples", p("toy.fam"), "--groups", p("strata.tsv"), "--seed", "9", "--mrd-range", "0.40,0.50", "--relapse-range", "0.30,0.40",
+          "--calib-n", "20000", "--out", p("y", "run"))
+check("a realised share outside the owner's range is warned about (not refused)", ry$rc == 0 &&
+      grepl("WARNING: realised MRD positive share .* outside the owner's range 0.4-0.5", ry$out) && grepl("WARNING: realised relapse share .* outside", ry$out))
+check_json("... and recorded in params.json", length(jsonlite::fromJSON(p("y", "run.params.json"))$realised_outside_owner_range) == 2)
+
+# polygenic background: covariance 2 * kinship (sibs 0.25 -> correlation h2 * 0.5, first cousins 0.0625 -> h2 * 0.125)
+np <- 3000; nc <- 1000
+pid <- c(sprintf("P%05d", seq_len(2 * np)), sprintf("C%05d", seq_len(3 * nc)))
+writeLines(c("IID", pid), p("pg_ids.tsv"))
+fwrite(data.table(sample = pid, graf_anc = "EUR"), p("pg_strata.tsv"), sep = "\t")
+sib <- data.table(IID1 = pid[seq(1, 2 * np, 2)], IID2 = pid[seq(2, 2 * np, 2)], KINSHIP = 0.25)
+cz <- pid[2 * np + seq_len(3 * nc)]; i3 <- seq(1, 3 * nc, 3)
+cou <- data.table(IID1 = cz[c(i3, i3, i3 + 1)], IID2 = cz[c(i3 + 1, i3 + 2, i3 + 2)], KINSHIP = 0.0625)
+fwrite(rbind(sib, cou), p("pg.kin0"), sep = "\t")
+rp <- run("--samples", p("pg_ids.tsv"), "--groups", p("pg_strata.tsv"), "--kinship", p("pg.kin0"), "--h2-poly", "0.9", "--seed", "77",
+          "--calib-n", "20000", "--out", p("pg", "run"))
+qt <- setNames(fread(p("pg", "run.phenotypes.tsv"))$QT, pid)
+pair_cor <- function(a, b) cor(c(qt[a], qt[b]), c(qt[b], qt[a]))     # symmetric (pairs are unordered)
+r_sib <- pair_cor(sib$IID1, sib$IID2); r_cou <- pair_cor(cou$IID1, cou$IID2)
+check(sprintf("polygenic: sib QT correlation %.3f = h2 x 2 x 0.25 = 0.45 (+-0.05)", r_sib), rp$rc == 0 && abs(r_sib - 0.45) < 0.05)
+check(sprintf("polygenic: first-cousin QT correlation %.3f = h2 x 2 x 0.0625 = 0.1125 (+-0.05)", r_cou), abs(r_cou - 0.1125) < 0.05)
+check(sprintf("polygenic: QT variance %.3f is 1 (+-0.05)", var(qt)), abs(var(qt) - 1) < 0.05)
+check("polygenic: no nearPD needed for sibs and cousins (2 x kinship is positive definite)", !grepl("nearest PD used", rp$out))
+
+# all or nothing: no output is half-written, and a failed move puts back what was there
+dir.create(p("w1")); dir.create(p("w1", "run.counts_by_group.tsv"))
+rw1 <- run("--samples", p("toy.fam"), "--groups", p("strata.tsv"), "--seed", "1", "--calib-n", "20000", "--out", p("w1", "run"))
+check("an output path that is a directory: refused before anything is written",
+      rw1$rc == 1 && grepl("an output path is a directory", rw1$out) && identical(list.files(p("w1"), all.files = TRUE, no.. = TRUE), "run.counts_by_group.tsv"))
+rw2 <- run("--samples", p("toy.fam"), "--groups", p("strata.tsv"), "--seed", "1", "--calib-n", "20000", "--out", p("w2", "run"),
+           env = "SYNTH_CLINICAL_TEST_FAIL_MOVE=4")
+check("a move that fails part-way (4th of 7) in an empty folder: nothing left, no staging folder",
+      rw2$rc == 1 && grepl("nothing changed", rw2$out) && length(list.files(p("w2"), all.files = TRUE, no.. = TRUE)) == 0)
+dir.create(p("w3")); invisible(file.copy(p("a", paste0("run.", outs)), p("w3")))
+md_before <- tools::md5sum(p("w3", paste0("run.", outs)))
+rw3 <- run("--samples", p("toy.fam"), "--groups", p("strata.tsv"), "--seed", "2", "--calib-n", "20000", "--out", p("w3", "run"),
+           env = "SYNTH_CLINICAL_TEST_FAIL_MOVE=5")
+check("a move that fails part-way over an earlier output: every earlier file put back unchanged, nothing else left",
+      rw3$rc == 1 && identical(unname(tools::md5sum(p("w3", paste0("run.", outs)))), unname(md_before)) &&
+      setequal(list.files(p("w3"), all.files = TRUE, no.. = TRUE), paste0("run.", outs)))
+rw4 <- run("--samples", p("toy.fam"), "--groups", p("strata.tsv"), "--seed", "2", "--calib-n", "20000", "--out", p("w3", "run"))
+check("the same re-run without the failure replaces all seven", rw4$rc == 0 &&
+      all(unname(tools::md5sum(p("w3", paste0("run.", c("phenotypes.tsv", "counts_by_group.tsv"))))) != unname(md_before[c(1, 5)])) &&
+      setequal(list.files(p("w3"), all.files = TRUE, no.. = TRUE), paste0("run.", outs)))
+
 # refusals: non-zero, a clear message, and nothing written
 refused <- function(what, r, pattern, outdir, rc = 1L) {
     check(paste0("refused: ", what), r$rc == rc && grepl(pattern, r$out) && length(list.files(outdir)) == 0)
@@ -204,6 +272,8 @@ refused("OS target below the deaths in remission", run("--samples", p("toy.fam")
         "below the death-in-remission share", p("r8"))
 refused("--group-relapse-hr naming a group not in the cohort", run("--samples", p("toy.fam"), "--groups", p("strata.tsv"), "--seed", "1",
         "--group-relapse-hr", "Latino=2", "--out", p("r9", "run")), "not in the cohort: Latino", p("r9"))
+refused("a data freeze before a study's enrolment (+ --fu-min)", run("--samples", p("toy.fam"), "--groups", p("strata.tsv"), "--seed", "1",
+        "--data-freeze", "2003-06-01", "--out", p("r12", "run")), "is before the enrolment start of: .*COG_AALL0232_0331", p("r12"))
 refused("a rate outside (0, 1)", run("--samples", p("toy.fam"), "--groups", p("strata.tsv"), "--seed", "1", "--relapse", "1.2", "--out", p("r10", "run")),
         "--relapse must be between 0 and 1", p("r10"))
 dir.create(p("r11")); writeLines("keep", p("r11", "run.phenotypes.tsv"))
@@ -211,5 +281,5 @@ r11 <- run("--samples", p("dup.tsv"), "--groups", p("strata.tsv"), "--seed", "1"
 check("a refusal leaves an earlier output untouched", r11$rc == 1 && identical(readLines(p("r11", "run.phenotypes.tsv")), "keep"))
 
 unlink(d, recursive = TRUE)
-cat(sprintf("passed %d, failed %d\n", passed, failed))
+cat(sprintf("passed %d, failed %d, skipped %d\n", passed, failed, skipped))
 quit(status = if (failed == 0) 0 else 1)
