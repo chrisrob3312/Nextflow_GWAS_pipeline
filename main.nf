@@ -486,7 +486,9 @@ workflow {
     if (params.functional_annotation) {
         // The FULL per-variant summary statistics (ID CHR POS alleles P N) of every GWAS: the per-stratum tables
         // and, with run_tractor, the Tractor-GENESIS tables. Not the MR-MEGA output (no per-variant alleles; its P
-        // is a multi-df test) and not ch_gwas_filtered (suggestive variants only: gene tests need every variant)
+        // is a multi-df test) and not ch_gwas_filtered (suggestive variants only: gene tests need every variant).
+        // Which P column MAGMA takes from a Tractor table is an OPEN OWNER DECISION (params.magma_p_col): with
+        // run_tractor and 'magma' on, the launch stops until it is set (lib/FollowupInputs.groovy functionalAnnotMissing)
         ch_annot_inputs = ch_gwas_results.mix(params.run_tractor ? ch_tractor_results : Channel.empty())
 
         FUNCTIONAL_ANNOT(

@@ -26,10 +26,13 @@ process MAGMA_ANNOTATE {
     script:
     prefix = task.ext.prefix ?: "${meta.id ?: meta.trait}.${meta.trait}"
     def n_arg = n_given ? "--n ${n_given}" : ''
+    // The P column of a Tractor-GENESIS / POOLED table is an OPEN OWNER DECISION (params.magma_p_col): without it
+    // magma_inputs.R refuses such a table, naming the decision; a standard single-P table keeps its own P
+    def p_arg = params.magma_p_col ? "--p-col '${params.magma_p_col}'" : ''
     """
     # SNP location (SNP CHR BP), P value (SNP P [N]) and the sample-size argument (ncol=N from the table's N
     # column, else N=<n_given>; no default: bin/magma_inputs.R stops, saying what to set, when there is neither)
-    magma_inputs.R --sumstats ${sumstats} --out ${prefix} ${n_arg}
+    magma_inputs.R --sumstats ${sumstats} --out ${prefix} ${n_arg} ${p_arg}
 
     magma --annotate window=${window} \\
           --snp-loc ${prefix}.snploc.txt \\

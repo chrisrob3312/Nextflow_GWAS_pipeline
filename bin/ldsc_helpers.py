@@ -44,7 +44,10 @@ def die(msg):
 
 def open_text(path):
     if path.endswith(".gz") or path.endswith(".bgz"):
-        return io.TextIOWrapper(gzip.open(path, "rb"))
+        # io.BufferedReader in between: Python 2.7's GzipFile has no read1() of its own (it inherits
+        # BufferedIOBase.read1, which raises UnsupportedOperation) and its TextIOWrapper calls read1(), so a
+        # bare TextIOWrapper(gzip.open(...)) fails on the first line of every .gz table in the LDSC container
+        return io.TextIOWrapper(io.BufferedReader(gzip.open(path, "rb")))
     return io.open(path, "r")
 
 

@@ -8,6 +8,10 @@
     GWAS (main.nf: the per-stratum GWAS, plus the Tractor-GENESIS tables when run_tractor):
     never the MR-MEGA output (no per-variant alleles / single-df P) nor the suggestive-only
     filtered file. Every tool's own output is published as written (unfiltered).
+    OPEN OWNER DECISION: the P column MAGMA takes from a Tractor-GENESIS / POOLED table
+    (params.magma_p_col; P_JOINT is the multi-df joint test, uncorrected for binary traits).
+    With run_tractor and 'magma' on, the launch check asks for it; magma_inputs.R refuses
+    such a table without it. Standard single-P tables keep their own P.
     FUMA, LAVA, FLAMES and cell-type enrichment are not bundled: listing them in
     annotation_tools raises an error.
     A missing reference stops the run at launch with ONE message that lists every missing
@@ -43,7 +47,7 @@ workflow FUNCTIONAL_ANNOT {
 
     def missing = FollowupInputs.functionalAnnotMissing(tools, params)
     if (missing) {
-        error "functional_annotation = true with annotation_tools = '${tools.join(',')}', but these references are not set:\n" +
+        error "functional_annotation = true with annotation_tools = '${tools.join(',')}', but these parameters are not set:\n" +
               missing.join('\n') +
               "\nSet them, or remove the tool from annotation_tools, or set functional_annotation = false."
     }

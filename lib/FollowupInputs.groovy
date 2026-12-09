@@ -19,6 +19,10 @@ class FollowupInputs {
         if ('magma' in tools) {
             if (!p.magma_annotation) missing << "  --magma_annotation  : MAGMA gene location file (NCBI<build>.gene.loc, build matching genome_build = ${build}), from the MAGMA website"
             if (!p.magma_reference)  missing << "  --magma_reference   : PLINK LD reference for MAGMA: <prefix>.bed/.bim/.fam, or a directory of them named <ANCESTRY>.bed, ancestry-matched to each GWAS"
+            // run_tractor sends the Tractor-GENESIS tables to MAGMA too: which of their P columns the gene test takes is
+            // an OPEN OWNER DECISION (P_JOINT is the multi-df joint test, uncorrected for binary traits; P_TOTAL the
+            // total-dose test), so it is asked for at launch instead of defaulting to P_JOINT
+            if (p.run_tractor && !p.magma_p_col) missing << "  --magma_p_col       : OPEN OWNER DECISION: the P column MAGMA takes from the Tractor-GENESIS tables (run_tractor = true), e.g. 'P_TOTAL' or 'P_JOINT'; not chosen by the pipeline (or remove 'magma' from annotation_tools, or set run_tractor = false)"
         }
         if ('annovar' in tools) {
             if (!p.annovar_db)        missing << "  --annovar_db        : ANNOVAR humandb directory holding ${build == 'GRCh37' ? 'hg19' : 'hg38'}_<protocol>.txt for every annovar_protocols entry (annotate_variation.pl -downdb)"
@@ -67,6 +71,22 @@ class FollowupInputs {
         if ('P_TOTAL' in h.cols) out << 'P_TOTAL'
         if ('P_JOINT' in h.cols && pJointUsable) out << 'P_JOINT'
         return out ?: [null]
+    }
+
+    /*
+     * The P column GWAS_FILTER (bin/filter_gwas_results.py, no --p-col) selects its rows on for a Tractor table:
+     * P_JOINT, or P_TOTAL when the "## P_JOINT=" line says Fisher's combination or not tested. A regional-plot
+     * entry on any other column must not take its loci from that file (a locus significant only on P_TOTAL would
+     * be missed): VISUALIZATION gives such an entry no GWAS_FILTER file, so its loci come from the full table.
+     * null when the table has neither column (the filter's own default applies, as for the plots).
+     */
+    static String filterPColumn(Object f) {
+        def h = tableHeader(f)
+        def tags = h.meta.collect { it.replaceFirst(/^##\s*/, '') }
+        boolean pJointUsable = !tags.any { it.startsWith('P_JOINT=Fisher') || it.startsWith('P_JOINT=not tested') }
+        if ('P_JOINT' in h.cols && pJointUsable) return 'P_JOINT'
+        if (!pJointUsable && 'P_TOTAL' in h.cols) return 'P_TOTAL'
+        return null
     }
 
     /* The file-name tag of a plot entry: the analysis, then the P column when one is set. */

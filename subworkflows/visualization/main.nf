@@ -63,10 +63,19 @@ workflow VISUALIZATION {
             [meta, ss, lam, sig]
         }
 
-    // One plot entry per P column of a Tractor table; a standard GWAS keeps its meta and default column
+    // One plot entry per P column of a Tractor table; a standard GWAS keeps its meta and default column.
+    // The GWAS_FILTER file selected its rows on ONE column (FollowupInputs.filterPColumn: P_JOINT, or P_TOTAL on a
+    // Fisher / untested table): only the entry on that column takes its loci from it. Any other column's entry
+    // (P_TOTAL beside P_JOINT) gets none, so create_regional_plots.R finds its loci in the full table on that
+    // column; otherwise a locus significant on P_TOTAL but not suggestive on P_JOINT would never be plotted.
     ch_plot_entries = ch_paired.flatMap { meta, ss, lam, sig ->
         if (!meta.tractor_group) return [[meta, ss, lam, sig]]
-        FollowupInputs.tractorPlotColumns(ss).collect { pc -> [meta + [p_col: pc, plot_set: 'tractor'], ss, lam, sig] }
+        def fcol = FollowupInputs.filterPColumn(ss)
+        FollowupInputs.tractorPlotColumns(ss).collect { pc ->
+            def own_sig = (pc == null || pc == fcol) ? sig : []
+            if (sig && pc != null && pc != fcol) log.info "VISUALIZATION: ${FollowupInputs.plotTag(meta + [p_col: pc])}: GWAS_FILTER selected on ${fcol ?: 'its default P column'}, not ${pc}: the regional plots take their ${pc} loci from the full table"
+            [meta + [p_col: pc, plot_set: 'tractor'], ss, lam, own_sig]
+        }
     }
 
     MANHATTAN_PLOT(ch_plot_entries.map { meta, ss, lam, sig -> [meta, ss, lam] })

@@ -100,8 +100,16 @@ if command -v Rscript >/dev/null 2>&1 && Rscript -e 'quit(status = !requireNames
     [[ $rc -eq 0 && "$(cat "${T}/mg_bolt.magma_n.txt")" == "N=1234" ]] && ok "no N column, --n 1234: N=1234" || bad "magma --n: rc=$rc $out"
     out="$(cd "$T" && Rscript "$MI" --sumstats tractor2.tsv.gz --out mg_t2 2>&1)"; rc=$?
     [[ $rc -ne 0 ]] && has "$out" "holds 2 strata" && ok "a table with 2 strata: refused (MAGMA takes one P per SNP)" || bad "magma strata: rc=$rc $out"
+    rm -f "${T}"/mg_t1.*
     out="$(cd "$T" && Rscript "$MI" --sumstats tractor1.tsv.gz --out mg_t1 2>&1)"; rc=$?
-    [[ $rc -eq 0 ]] && has "$out" "P column P_JOINT" && [[ "$(cat "${T}/mg_t1.magma_n.txt")" == "ncol=N" ]] && ok "one-stratum Tractor table: P_JOINT, ncol=N" || bad "magma tractor1: rc=$rc $out"
+    [[ $rc -ne 0 && ! -e "${T}/mg_t1.pval.txt" ]] && has "$out" "open owner decision" && has "$out" "params.magma_p_col" \
+        && ok "one-stratum Tractor table, no magma_p_col: refused (exit $rc), naming the open decision; no silent P_JOINT" || bad "magma tractor1 no p_col: rc=$rc $out"
+    out="$(cd "$T" && Rscript "$MI" --sumstats tractor1.tsv.gz --out mg_t1 --p-col P_TOTAL 2>&1)"; rc=$?
+    [[ $rc -eq 0 && "$(sed -n 2p "${T}/mg_t1.pval.txt")" == $'rs1\t0.03\t300' ]] && has "$out" "P column P_TOTAL" && [[ "$(cat "${T}/mg_t1.magma_n.txt")" == "ncol=N" ]] \
+        && ok "one-stratum Tractor table with --p-col P_TOTAL (the owner's column): P_TOTAL per SNP, ncol=N" || bad "magma tractor1 P_TOTAL: rc=$rc $out"
+    out="$(cd "$T" && Rscript "$MI" --sumstats regenie.tsv --out mg_reg2 --p-col P_TOTAL 2>&1)"; rc=$?
+    [[ $rc -eq 0 && "$(sed -n 2p "${T}/mg_reg2.pval.txt" | cut -f1)" == rs10 ]] && has "$out" "single-P table: its own P column used" \
+        && ok "magma_p_col set, a standard REGENIE table: its own P (LOG10P) kept, and said so" || bad "magma reg p_col: rc=$rc $out"
 else
     echo "  (R with data.table not available: magma_inputs.R checks skipped)"
 fi
@@ -111,6 +119,8 @@ REF="${W}/magmaref"; rm -rf "${REF:?}"; mkdir -p "${REF}/one/g1000" "${REF}/many
 a="$("$PB" "${REF}/one" AFR 2>&1)"; b="$("$PB" "${REF}/many" AFR 2>&1)"; c="$("$PB" "${REF}/many" LATINO 2>&1)"; rc=$?; d="$("$PB" "${W}/toy" EUR 2>&1)"; rd=$?
 [[ "$a" == "${REF}/one/g1000/g1000_eur" && "$b" == "${REF}/many/g1000/AFR" && $rc -ne 0 && $rd -ne 0 ]] && has "$c" "none is named 'LATINO.bed'" && has "$d" "no .bed file" \
     && ok "MAGMA LD reference: the one .bed (inside a staged directory too), else <ancestry>.bed; none matching or none at all refused" || bad "pick bfile: $a | $b | $c | $d"
+grep -q "params.magma_p_col ? \"--p-col" "${REPO}/modules/local/magma_annotate/main.nf" && grep -q 'magma_p_col *= null' "${REPO}/nextflow.config" \
+    && ok "MAGMA_ANNOTATE passes params.magma_p_col as --p-col (declared null in nextflow.config: no default column)" || bad "magma_p_col wiring"
 G="${REPO}/modules/local/magma_gene/main.nf"
 ! grep -q 'n_samples' "$G" && ! grep -q 'params.gwas_n' "${REPO}/subworkflows/functional/main.nf" && grep -q 'NSPEC' "$G" \
     && ok "MAGMA_GENE: no N from params.gwas_n (default 1000); the N argument comes from magma_inputs.R" || bad "magma gene N"
@@ -134,6 +144,32 @@ out="$(python3 "$H" munge-prep --input "${T}/tractor2.tsv.gz" --output "${T}/t2.
 out="$(python3 "$H" munge-prep --input "${T}/bolt.tsv" --output "${T}/b.munge.tsv" --args-out "${T}/b.args" 2>&1)"; rc=$?
 o2="$(python3 "$H" munge-prep --input "${T}/bolt.tsv" --output "${T}/b.munge.tsv" --args-out "${T}/b.args" --n 5000 2>&1)"; rc2=$?
 [[ $rc -ne 0 && $rc2 -eq 0 ]] && has "$out" "params.ldsc_n" && has "$(cat "${T}/b.args")" "--N 5000" && ok "no N column: refused without ldsc_n, --N 5000 with it" || bad "munge N: rc=$rc/$rc2 $out"
+# Python 2.7 (the LDSC container): GzipFile has no read1 of its own, and io.TextIOWrapper calls read1. Emulated
+# under Python 3 by making GzipFile.read1 raise as 2.7's does; then with a real python2.7 when there is one
+printf '## covariates=sex\nCHROM\tGENPOS\tID\tALLELE0\tALLELE1\tA1FREQ\tINFO\tN\tTEST\tBETA\tSE\tCHISQ\tLOG10P\n1\t100\trs10\tC\tT\t0.2\t0.95\t900\tADD\t0.1\t0.05\t4\t2\n' | gzip > "${T}/reg.tsv.gz"
+out="$(python3 -I - "$B" "${T}/reg.tsv.gz" <<'EOF' 2>&1
+import gzip, io, sys
+sys.path.insert(0, sys.argv[1])
+import ldsc_helpers as L
+def read1(self, *a):
+    raise io.UnsupportedOperation("read1")
+gzip.GzipFile.read1 = read1
+meta, cols = L.read_header(sys.argv[2])
+print("HDR", len(meta), cols[0], cols[-1])
+EOF
+)"; rc=$?
+[[ $rc -eq 0 ]] && has "$out" "HDR 1 CHROM LOG10P" && ok "a .gz table read without GzipFile.read1 (Python 2.7's GzipFile): header found, '##' line counted" || bad "gz without read1: rc=$rc $out"
+PY2="${LDSC_PY2:-$(command -v python2.7 || command -v python2 || true)}"
+if [[ -n "$PY2" && -x "$PY2" ]]; then
+    out="$("$PY2" "$H" munge-prep --input "${T}/reg.tsv.gz" --output "${T}/reg2.munge.tsv" --args-out "${T}/reg2.args" 2>&1)"; rc=$?
+    [[ $rc -eq 0 && "$(sed -n 2p "${T}/reg2.munge.tsv" | cut -f1-5)" == $'rs10\tT\tC\t0.01\t0.1' ]] \
+        && ok "Python 2.7 ($("$PY2" --version 2>&1)): munge-prep on a gzipped REGENIE table" || bad "py2 munge gz: rc=$rc $out"
+    printf 'Genetic Correlation: -0.1234 (0.0567)\nZ-score: -2.176\nP: 2.95e-02\n' > "${T}/p2.rg.log"
+    out="$("$PY2" "$H" parse-rg --log "${T}/p2.rg.log" --trait mrd --anc1 EUR --anc2 AFR --output "${T}/x2.rg.tsv" 2>&1)"; rc=$?
+    [[ $rc -eq 0 && "$(sed -n 2p "${T}/x2.rg.tsv" | cut -f4)" == "-0.1234" ]] && ok "Python 2.7: parse-rg" || bad "py2 parse-rg: rc=$rc $out"
+else
+    echo "  (no python2.7 - set LDSC_PY2=/path/python2.7: the real Python 2.7 munge-prep check skipped; emulated above)"
+fi
 MU="${REPO}/modules/local/ldsc_munge/main.nf"
 ! grep -q '/opt/ldsc/w_hm3.snplist' "$MU" && grep -q 'params.ldsc_merge_alleles' "$MU" && grep -q 'emit: log' "$MU" \
     && ok "LDSC_MUNGE: HapMap3 list from params.ldsc_merge_alleles (no /opt path), munge log published" || bad "munge module"
@@ -187,6 +223,33 @@ else
 fi
 
 # ============================================================================
+section "Regional plots on P_TOTAL of a Tractor table: loci not taken from a file filtered on P_JOINT"
+if python3 -c 'import pandas' >/dev/null 2>&1 && command -v Rscript >/dev/null 2>&1 \
+   && Rscript -e 'quit(status = !all(sapply(c("data.table","argparse"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
+    # 2000 null rows; locus A (chr1:1500000) P_JOINT = P_TOTAL = 1e-6; locus B (chr2:1200000) P_JOINT = 1e-3, P_TOTAL = 1e-10
+    awk 'BEGIN { OFS = "\t"; srand(7)
+        print "CHR", "POS", "ID", "REF", "ALT", "N", "STAT_JOINT", "DF_JOINT", "P_JOINT", "BETA_EUR", "P_EUR", "BETA_TOTAL", "SE_TOTAL", "P_TOTAL"
+        for (i = 1; i <= 2000; i++) { c = (i <= 1000) ? 1 : 2; pos = (i <= 1000 ? i : i - 1000) * 3000
+            pj = 0.01 + 0.98 * rand(); pt = 0.01 + 0.98 * rand()
+            if (c == 1 && pos == 1500000) { pj = 1e-6; pt = 1e-6 }
+            if (c == 2 && pos == 1200000) { pj = 1e-3; pt = 1e-10 }
+            print c, pos, "v" i, "A", "G", 500, 1, 2, pj, 0.1, pj, 0.1, 0.05, pt } }' | gzip > "${T}/trA.tsv.gz"
+    python3 -I "${B}/filter_gwas_results.py" --input "${T}/trA.tsv.gz" --output "${T}/trA.filtered.tsv.gz" --significant "${T}/trA.sig.tsv" >/dev/null 2>&1
+    nf="$(zcat "${T}/trA.filtered.tsv.gz" | grep -v "^##" | tail -n +2 | wc -l)"
+    rm -rf "${T}/regT" "${T}/regJ"
+    out="$(Rscript "${B}/create_regional_plots.R" --sumstats "${T}/trA.tsv.gz" --loci "${T}/trA.filtered.tsv.gz" --p-col P_TOTAL --output-dir "${T}/regT" --ancestry AAC 2>&1)"; rc=$?
+    [[ $rc -eq 0 && "$nf" -eq 1 ]] && has "$out" "Loci: 1" && has "$out" "was filtered on P_JOINT not P_TOTAL" && ls "${T}"/regT/AAC.chr2_1200000.regional.* >/dev/null 2>&1 \
+        && [[ "$(awk -F'\t' 'NR > 1 && $1 == 2' "${T}/regT/AAC.loci.tsv" | wc -l)" -eq 1 ]] \
+        && ok "--p-col P_TOTAL with a GWAS_FILTER file filtered on P_JOINT: that file not used; the genome-wide P_TOTAL locus chr2:1200000 (P_JOINT 1e-3, so not in the file) plotted and listed" \
+        || bad "regional P_TOTAL: rc=$rc filtered_rows=$nf $out | $(ls "${T}/regT" 2>&1)"
+    out="$(Rscript "${B}/create_regional_plots.R" --sumstats "${T}/trA.tsv.gz" --loci "${T}/trA.filtered.tsv.gz" --p-col P_JOINT --output-dir "${T}/regJ" --ancestry AAC 2>&1)"; rc=$?
+    [[ $rc -eq 0 ]] && has "$out" "Loci: 1" && ! has "$out" "was filtered on" && ls "${T}"/regJ/AAC.chr1_1500000.regional.* >/dev/null 2>&1 \
+        && ok "--p-col P_JOINT, the column the file was filtered on: its loci used (chr1:1500000)" || bad "regional P_JOINT: rc=$rc $out"
+else
+    echo "  (pandas or R with data.table/argparse not available: Tractor regional-plot check skipped)"
+fi
+
+# ============================================================================
 section "Wiring: annotation input, Tractor plots, launch check (main.nf, subworkflows)"
 MN="${REPO}/main.nf"
 grep -q 'ch_annot_inputs = ch_gwas_results.mix(params.run_tractor ? ch_tractor_results : Channel.empty())' "$MN" \
@@ -198,11 +261,13 @@ has "$v" "VISUALIZATION(ch_gwas_results,params.run_tractor?ch_tractor_results:Ch
 VS="${REPO}/subworkflows/visualization/main.nf"
 grep -q 'ch_significant.groupTuple(by: 0)' "$VS" && grep -q 'if (row\[1\] == null)' "$VS" && grep -q 'tractorPlotColumns' "$VS" \
     && ok "regional plots: GWAS_FILTER files joined to their own table by meta; one with no table is logged and dropped (no empty sumstats)" || bad "visualization join"
+grep -q 'def fcol = FollowupInputs.filterPColumn(ss)' "$VS" && grep -q 'def own_sig = (pc == null || pc == fcol) ? sig : \[\]' "$VS" \
+    && ok "regional plots: only the Tractor entry on the column GWAS_FILTER selected on gets its file; the P_TOTAL entry finds its loci in the full table" || bad "visualization per-column loci"
 
 # ============================================================================
 section "Groovy (lib/FollowupInputs.groovy): the launch message and the Tractor plot columns"
 GJ="${GROOVY_JAR:-}"
-[[ -z "$GJ" ]] && GJ="$(ls "${HOME}"/.groovy/*.jar /usr/share/groovy/lib/groovy-[0-9]*.jar /usr/share/java/groovy*.jar 2>/dev/null | head -1)"
+[[ -z "$GJ" ]] && GJ="$(ls "${HOME}"/.groovy/*.jar /usr/share/groovy/lib/groovy-[0-9]*.jar /usr/share/java/groovy*.jar /opt/gradle-*/lib/groovy-[0-9]*.jar 2>/dev/null | head -1)"
 if command -v java >/dev/null 2>&1 && [[ -n "$GJ" && -f "$GJ" ]]; then
     cat > "${W}/fi_test.groovy" <<EOF
 def gcl = new GroovyClassLoader(this.class.classLoader)
@@ -214,17 +279,29 @@ println "NONE=" + FI.functionalAnnotMissing(['magma', 'annovar'], [magma_annotat
 println "MISMATCH=" + FI.functionalAnnotMissing(['annovar'], [annovar_db: 'd', annovar_protocols: 'refGene,x', annovar_operations: 'g']).join('|')
 println "COLS1=" + FI.tractorPlotColumns('${T}/tractor1.tsv.gz')
 println "COLS_REG=" + FI.tractorPlotColumns('${T}/regenie.tsv')
+println "FCOL1=" + FI.filterPColumn('${T}/tractor1.tsv.gz')
+println "FCOL_REG=" + FI.filterPColumn('${T}/regenie.tsv')
+def full = [magma_annotation: 'g', magma_reference: 'r']
+println "TRACTOR_NOPCOL=" + FI.functionalAnnotMissing(['magma'], full + [run_tractor: true]).join('|')
+println "TRACTOR_PCOL=" + FI.functionalAnnotMissing(['magma'], full + [run_tractor: true, magma_p_col: 'P_TOTAL']).size()
+println "NOTRACTOR=" + FI.functionalAnnotMissing(['magma'], full + [run_tractor: false]).size()
+println "ANNOVAR_ONLY_TRACTOR=" + FI.functionalAnnotMissing(['annovar'], [annovar_db: 'd', annovar_protocols: 'refGene', annovar_operations: 'g', run_tractor: true]).size()
 EOF
     printf '## P_JOINT=Fisher combination of the strata\nCHR\tPOS\tID\tP_JOINT\tP_TOTAL\n1\t1\ta\t0.1\t0.2\n' > "${T}/pooled.tsv"
     printf '## P_JOINT=not tested (spagrm)\nCHR\tPOS\tID\tP_JOINT\tP_TOTAL\n1\t1\ta\tNA\t0.2\n' | gzip > "${T}/spagrm.tsv.gz"
     printf 'println "COLS_FISHER=" + new GroovyClassLoader().parseClass(new File("%s")).tractorPlotColumns("%s")\nprintln "COLS_SPAGRM=" + new GroovyClassLoader().parseClass(new File("%s")).tractorPlotColumns("%s")\n' \
         "${REPO}/lib/FollowupInputs.groovy" "${T}/pooled.tsv" "${REPO}/lib/FollowupInputs.groovy" "${T}/spagrm.tsv.gz" >> "${W}/fi_test.groovy"
+    printf 'println "FCOL_FISHER=" + new GroovyClassLoader().parseClass(new File("%s")).filterPColumn("%s")\n' "${REPO}/lib/FollowupInputs.groovy" "${T}/pooled.tsv" >> "${W}/fi_test.groovy"
     out="$(java -cp "$GJ" groovy.ui.GroovyMain "${W}/fi_test.groovy" 2>&1 | grep -v '^Picked up')"; rc=$?
     has "$out" "MISSING=5" && has "$out" "--magma_annotation" && has "$out" "--magma_reference" && has "$out" "--annovar_db" && has "$out" "--annovar_protocols" && has "$out" "--annovar_operations" && has "$out" "NONE=0" \
         && ok "default annotation_tools, no references: all 5 missing parameters in one message, each with the file it expects; none when all set" || bad "launch message: $out"
     has "$out" "MISMATCH=  --annovar_operations: has 1 entries but annovar_protocols has 2" && ok "2 protocols, 1 operation: caught at launch" || bad "launch mismatch: $out"
     has "$out" "COLS1=[P_TOTAL, P_JOINT]" && has "$out" "COLS_FISHER=[P_TOTAL]" && has "$out" "COLS_SPAGRM=[P_TOTAL]" && has "$out" "COLS_REG=[null]" \
         && ok "Tractor plot columns: P_TOTAL and P_JOINT; P_TOTAL only when P_JOINT is Fisher's or untested; a table with neither: the default" || bad "plot columns: $out"
+    has "$out" "FCOL1=P_JOINT" && has "$out" "FCOL_FISHER=P_TOTAL" && has "$out" "FCOL_REG=null" \
+        && ok "GWAS_FILTER's column: P_JOINT on a Tractor table, P_TOTAL on a Fisher one, none on a single-P table" || bad "filter column: $out"
+    has "$out" "TRACTOR_NOPCOL=  --magma_p_col       : OPEN OWNER DECISION" && has "$out" "TRACTOR_PCOL=0" && has "$out" "NOTRACTOR=0" && has "$out" "ANNOVAR_ONLY_TRACTOR=0" \
+        && ok "run_tractor with 'magma' and no magma_p_col: refused at launch naming the open decision; set, or run_tractor off, or ANNOVAR only: nothing asked" || bad "magma_p_col launch: $out"
 else
     echo "  (java or a Groovy jar not available - set GROOVY_JAR=/path/groovy-3.x.jar: lib/FollowupInputs.groovy checks skipped)"
 fi

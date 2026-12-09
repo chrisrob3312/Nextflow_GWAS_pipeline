@@ -39,6 +39,17 @@ cat("P column: ", p_col, if (isTRUE(attr(ss, "fisher_p_joint"))) " (P_JOINT in t
 # ---- loci ------------------------------------------------------------------
 loci <- NULL
 if (!is.null(args$loci) && file.exists(args$loci) && file.size(args$loci) > 0) {
+    # A GWAS_FILTER file records the column it selected on ("## filter=... rows with <col> <= ..."). Loci from a
+    # file filtered on another column would miss a locus significant only on this one (e.g. P_TOTAL when the file
+    # was filtered on P_JOINT): such a file is not used, and the loci come from the full sumstats on p_col
+    filt_line <- grep("^## *filter=", sumstats_meta(args$loci), value = TRUE)
+    filt_col <- if (length(filt_line)) sub("^.* rows with (\\S+) <=.*$", "\\1", filt_line[1]) else NA_character_
+    if (length(filt_line) && !identical(filt_col, filt_line[1]) && !identical(toupper(filt_col), toupper(p_col))) {
+        cat("Loci file", args$loci, "was filtered on", filt_col, "not", p_col, ": loci derived from the sumstats on", p_col, "\n")
+        args$loci <- NULL
+    }
+}
+if (!is.null(args$loci) && file.exists(args$loci) && file.size(args$loci) > 0) {
     # the GWAS_FILTER file has the sumstats' columns (and its "##" lines): read it with the same P column
     sig <- tryCatch(read_sumstats_std(args$loci, p_col = p_col), error = function(e) {
         cat("Loci file", args$loci, "not used (", conditionMessage(e), "): loci derived from the sumstats\n"); NULL })
