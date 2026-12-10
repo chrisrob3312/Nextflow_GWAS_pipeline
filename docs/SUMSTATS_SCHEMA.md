@@ -79,6 +79,36 @@ steps, all through `bin/sumstats_utils.R`; `bin/filter_gwas_results.py`, the loc
 GxG hit selection, the Nextflow region and MAGMA steps) reads the `## P_JOINT=` line: on this file it takes
 `P_TOTAL` and refuses an explicit `P_JOINT` (30 Nov 2026).
 
+`--se_source auto|p|model` (10 Dec 2026) picks the SE that weights the strata.
+- `auto` (the default, unchanged) uses `SE_P_*` when every stratum has it, and otherwise the model SE.
+- `p` requires `SE_P_*`.
+- `model` always uses the model SE, which is METAL's STDERR scheme and the common-practice route.
+
+The choice is stated in `## se_source=`.
+
+## The common-practice engine's tables (`bin/common_practice_gwas.sh`, 10 Dec 2026)
+
+The common-practice engine (SAIGE or SPACox per stratum; `docs/COMMON_PRACTICE_2X2.md`) writes
+`gwas_common_practice/<trait>/<stratum>.sumstats.gz`. It has exactly the standard-model columns above and no `P_JOINT`.
+
+- **Effects** are per ALT allele of `ID`.
+- **P_TOTAL** is the tool's saddlepoint p, and **P_TOTAL_NORMAL** is its normal-approximation p.
+- **For SPACox**, `BETA_TOTAL` is the one-step score estimate `Stat / Var`, with `SE_TOTAL = 1 / sqrt(Var)`.
+
+Its `## key=value` lines add:
+- `engine=common_practice`
+- `tool=`
+- `pcs=`
+- `relatedness=`
+- `p_source=`
+- `min_mac=`
+- `genotypes=`
+- `samples=`
+- `allele_mismatch=` (the tool rows dropped because their alleles match neither REF/ALT order)
+
+The tool's raw output stays next to the table, in `<stratum>/raw/`. The strata are pooled with
+`meta_analyze_strata.R --method fixed --se_source model`.
+
 ## The study term's tables (survival traits with `COX_STUDY_TERM`, 1 Dec 2026)
 
 The adapter writes, next to a stratum's results (`results/gwas/<trait>/<stratum>/chr<N>.*`), and STEP 2 gathers per trait

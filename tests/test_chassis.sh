@@ -3361,6 +3361,32 @@ fi
 python3 -m py_compile "${C}/bin/prepare_qtl_data.py" "${C}/tests/nf_script_extract.py" \
     && ok "bin/prepare_qtl_data.py and tests/nf_script_extract.py compile" || bad "py_compile of the coloc helpers failed"
 
+section "Common-practice engine and the 2 x 2 comparison (10 Dec 2026): SAIGE / SPACox per stratum, IVW across strata, compare_2x2.R"
+# tests/test_common_practice.sh with the real R and plink2 first on PATH (a fake SAIGE and a toy SPACox package stand in
+# for the tools); its ok / FAIL lines are relayed here, and a non-zero exit is a FAIL of its own.
+if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse", "survival"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1 \
+   && command -v plink2 >/dev/null 2>&1; then
+    RP="$(dirname "${REAL_RSCRIPT}"):$(dirname "$(command -v plink2)"):${PATH}"
+    relay() {   # relay <label> <command...>
+        local label="$1"; shift; local out rc line
+        out="$(env PATH="${RP}" "$@" 2>&1)"; rc=$?
+        while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            case "$line" in "ok "*) ok "${label}: ${line#ok }" ;; "FAIL "*) bad "${label}: ${line#FAIL }" ;; esac
+        done <<< "$out"
+        [[ $rc -eq 0 ]] || bad "${label} exited ${rc}: $(tail -3 <<< "$out")"
+    }
+    relay test_common_practice.sh bash "${C}/tests/test_common_practice.sh" "${C}" "${W}/common_practice"
+    out="$(env PATH="${RP}" Rscript -e 'for (f in commandArgs(TRUE)) invisible(parse(f)); cat("parsed\n")' \
+           "${C}"/bin/common_practice.R "${C}"/bin/run_spacox.R "${C}"/bin/compare_2x2.R "${C}"/bin/meta_analyze_strata.R \
+           "${C}"/tests/fakes_saige/step1_fitNULLGLMM.R "${C}"/tests/fakes_saige/step2_SPAtests.R "${C}"/tests/fakes_saige/toy_spacox.R 2>&1)"
+    has "$out" parsed && ok "the common-practice R scripts and the SAIGE / SPACox stand-ins parse" || bad "common-practice R parse: $out"
+else
+    bad "real R with data.table, optparse and survival, or plink2, not available: the common-practice suite cannot run"
+fi
+bash -n "${C}/bin/common_practice_gwas.sh" && bash -n "${C}/slurm/submit_common_practice.sh" && bash -n "${C}/tests/test_common_practice.sh" \
+    && ok "common_practice_gwas.sh, submit_common_practice.sh and test_common_practice.sh pass bash -n" || bad "bash -n of the common-practice scripts failed"
+
 section "PRS, heritability, coloc: a non-zero system() exit stops the script; STEP 5 says the report is not implemented (30 Nov 2026)"
 for f in calculate_prs_admixed.R estimate_heritability.R run_colocalization.R; do
     k="$(grep -c '^[^#]*run_checked(cmd\|^[^#]*run_checked([a-z0-9_]*_cmd\|^ *rc <- system(cmd, ignore' "${C}/bin/${f}")"
