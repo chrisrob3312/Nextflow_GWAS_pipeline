@@ -11,7 +11,8 @@
 #   gwas-r   library() on every R package the SLURM path loads (bin/check_r_libs.R); bcftools;
 #            hyprcoloc reported (installed by hand, needed only with RUN_COLOC=true)
 #   gwas-py  import pandas, numpy, scipy
-#   lai      java -version (FLARE needs Java 11 or later); the imports Tractor's scripts use; bcftools
+#   lai      java -version (FLARE needs Java 11 or later); the imports Tractor's scripts use; bcftools;
+#            Tractor's extract_tracts.py (rfmix2) and extract_tracts_flare.py (flare) reported, not failed
 #   mrmega   MR-MEGA on PATH
 #   and envs.tsv still matches envs/*.yml (bin/envs_tsv.sh --check)
 #
@@ -38,7 +39,7 @@ done
 R_PACKAGES=(GENESIS SeqArray SeqVarTools SNPRelate GWASTools coxme survival metafor
             data.table R.utils optparse argparse qqman ggplot2 Matrix coloc susieR GRAB)
 PY_GWAS=(pandas numpy scipy)
-PY_LAI=(numpy pandas argparse contextlib gzip logging re os)   # Tractor's extract_tracts_flare.py: stdlib only
+PY_LAI=(numpy pandas argparse contextlib gzip logging re os)   # Tractor's extract_tracts.py / extract_tracts_flare.py: stdlib only
 
 PY_CHECK='import importlib, sys
 bad = 0
@@ -114,6 +115,15 @@ lai_check() {
     tool_check java -version || rc=1
     tool_check bcftools || rc=1
     python3 -c "$PY_CHECK" "${PY_LAI[@]}" || rc=1
+    # Tractor's extraction scripts are placed in the env by hand (docs/HPC_SITE.md). Reported here, not failed: only
+    # RUN_TRACTOR_PREP=true runs them, and the launcher refuses such a launch when the bundle's method's script is
+    # missing (slurm/submit_full_pipeline.sh). extract_tracts.py is for lai_method rfmix2 (the default since 9 Dec
+    # 2026), extract_tracts_flare.py for flare.
+    local x p
+    for x in extract_tracts.py extract_tracts_flare.py; do
+        if p="$(command -v "$x")"; then echo "ok      $(printf '%-12s' "$x") ${p}"
+        else echo "WARNING: Tractor's ${x} is not in the lai env (${GWAS_ENV_PREFIX:-?}/bin): RUN_TRACTOR_PREP=true on a bundle with lai_method $([[ "$x" == extract_tracts.py ]] && echo "rfmix2 (the default)" || echo flare) needs it; copy scripts/${x} from Tractor commit 2860728 there (docs/HPC_SITE.md)"; fi
+    done
     return "$rc"
 }
 check_env lai lai_check || FAILED+=(lai)

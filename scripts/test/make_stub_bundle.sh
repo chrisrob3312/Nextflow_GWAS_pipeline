@@ -18,6 +18,13 @@
 #                         platform_frequency and differential_missingness), qc/sex_check.tsv and qc/platform_frequency.tsv
 #     STUB_SEX_CHECK=off  the sex check did not run (check_sex = false): its summary row off, no qc/sex_check.tsv
 #     STUB_PLATFORM_FREQ=off  no platform frequency check (its row off, no qc/platform_frequency.tsv)
+# Local ancestry and the server (9 Dec 2026):
+#   STUB_LAI_METHOD=rfmix2  RFMix v2's layout (local_ancestry/rfmix2/chr{N}.msp.tsv with codes AFR=0 AMR=1 EUR=2, one window
+#                           per chromosome, haplotype columns <IID>.0 <IID>.1 in .fam order; rfmix2_sample_map.txt) and
+#                           '# lai_method rfmix2'; =flare writes '# lai_method flare' with the FLARE files; unset (the
+#                           default) writes the FLARE files and no '# lai_method' line, as a bundle made before 9 Dec 2026
+#   STUB_SERVER=anvil       '# imputation_server anvil' (All of Us) instead of topmed
+#   STUB_NO_HDS=1           dosage VCFs without FORMAT/HDS (GT and DS only, as an All of Us return)
 #     STUB_REPORTS=1      reports/ as upstream Module 9 writes it, and '# reports yes' in the manifest
 # The sex check (phenotype sex 1 = male, 2 = female, as the stub's phenotype file codes it): S001, S003, S004 OK and
 # agreeing with the phenotype file; S002 PROBLEM (genotype male, reported female) and the phenotype says female; S005
@@ -54,13 +61,14 @@ mkdose() { local n=$1
     printf '##INFO=<ID=%s,Number=1,Type=Float,Description="%s recalibrated imputation quality (stub)">\n' "$QFIELD" "$QLABEL"
     printf '##FORMAT=<ID=GT,Number=1,Type=String,Description="Phased genotype">\n'
     printf '##FORMAT=<ID=DS,Number=1,Type=Float,Description="Estimated ALT dose">\n'
-    printf '##FORMAT=<ID=HDS,Number=2,Type=Float,Description="Estimated ALT dose on haplotype 1 and haplotype 2">\n'
+    [[ "${STUB_NO_HDS:-0}" == 1 ]] || printf '##FORMAT=<ID=HDS,Number=2,Type=Float,Description="Estimated ALT dose on haplotype 1 and haplotype 2">\n'
     printf '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT'; printf '\t%s' "${SAMPLES[@]}"; printf '\n'
-    awk -v c="chr$n" -v ns="${#SAMPLES[@]}" -v qf="$QFIELD" 'BEGIN { split("A G C T G A", al, " ")
+    awk -v c="chr$n" -v ns="${#SAMPLES[@]}" -v qf="$QFIELD" -v nohds="${STUB_NO_HDS:-0}" 'BEGIN { split("A G C T G A", al, " ")
       for (r = 1; r <= 3; r++) {
-        printf "%s\t%d\t%s:%d:%s:%s\t%s\t%s\t.\tPASS\tR2=0.9%d;%s=0.8%d\tGT:DS:HDS", c, r * 10000, c, r * 10000, al[2*r-1], al[2*r], al[2*r-1], al[2*r], r, qf, r
+        printf "%s\t%d\t%s:%d:%s:%s\t%s\t%s\t.\tPASS\tR2=0.9%d;%s=0.8%d\t%s", c, r * 10000, c, r * 10000, al[2*r-1], al[2*r], al[2*r-1], al[2*r], r, qf, r, (nohds == 1 ? "GT:DS" : "GT:DS:HDS")
         for (s = 1; s <= ns; s++) { h1 = ((s * 7 + r * 3) % 10) / 10; h2 = ((s * 3 + r * 5) % 10) / 10
-          printf "\t%d|%d:%.3f:%.3f,%.3f", (h1 >= 0.5), (h2 >= 0.5), h1 + h2, h1, h2 }
+          if (nohds == 1) printf "\t%d|%d:%.3f", (h1 >= 0.5), (h2 >= 0.5), h1 + h2
+          else printf "\t%d|%d:%.3f:%.3f,%.3f", (h1 >= 0.5), (h2 >= 0.5), h1 + h2, h1, h2 }
         printf "\n" } }'; } ; }
 for n in "${CHROMS[@]}"; do
   if command -v bcftools >/dev/null; then
@@ -89,10 +97,24 @@ else
 fi
 
 # local ancestry: panel file in first-appearance order EUR, AFR, AMR -> index map 0,1,2; labels sorted
-printf 'REF001\tEUR\nREF002\tAFR\nREF003\tEUR\nREF004\tAMR\nREF005\tAFR\n' > local_ancestry/flare_panels.txt
 printf 'AFR\nAMR\nEUR\n' > local_ancestry/ancestry_labels.txt
-printf 'anc_index\tlabel\n0\tEUR\n1\tAFR\n2\tAMR\n' > local_ancestry/flare_index_map.tsv
-for n in "${CHROMS[@]}"; do printf 'placeholder flare vcf chr%s\n' "$n" | gzip -c > "local_ancestry/flare/chr${n}.anc.vcf.gz"; printf 'csi' > "local_ancestry/flare/chr${n}.anc.vcf.gz.csi"; done
+LAI_METHOD="${STUB_LAI_METHOD:-}"
+if [[ "$LAI_METHOD" == rfmix2 ]]; then
+  # RFMix v2: the sample map given to rfmix, and per chromosome its msp (codes in RFMix's order AFR, AMR, EUR)
+  rmdir local_ancestry/flare; mkdir -p local_ancestry/rfmix2
+  printf 'REF001\tEUR\nREF002\tAFR\nREF003\tEUR\nREF004\tAMR\nREF005\tAFR\n' > local_ancestry/rfmix2_sample_map.txt
+  for n in "${CHROMS[@]}"; do
+    { printf '#Subpopulation order/codes: AFR=0\tAMR=1\tEUR=2\n'
+      printf '#chm\tspos\tepos\tsgpos\tegpos\tn snps'; for s in "${SAMPLES[@]}"; do printf '\t%s.0\t%s.1' "$s" "$s"; done; printf '\n'
+      printf 'chr%s\t10000\t30000\t0.00\t0.20\t3' "$n"; for i in "${!SAMPLES[@]}"; do printf '\t%d\t%d' $((i % 3)) $(((i + 1) % 3)); done; printf '\n'
+    } > "local_ancestry/rfmix2/chr${n}.msp.tsv"
+  done
+else
+  # FLARE: panel file in first-appearance order EUR, AFR, AMR -> index map 0,1,2; labels sorted
+  printf 'REF001\tEUR\nREF002\tAFR\nREF003\tEUR\nREF004\tAMR\nREF005\tAFR\n' > local_ancestry/flare_panels.txt
+  printf 'anc_index\tlabel\n0\tEUR\n1\tAFR\n2\tAMR\n' > local_ancestry/flare_index_map.tsv
+  for n in "${CHROMS[@]}"; do printf 'placeholder flare vcf chr%s\n' "$n" | gzip -c > "local_ancestry/flare/chr${n}.anc.vcf.gz"; printf 'csi' > "local_ancestry/flare/chr${n}.anc.vcf.gz.csi"; done
+fi
 
 # phenotypes: MRD (binary) and its level (1-4), EFS and OS (time, event; days from diagnosis), four
 # covariates (sex, age at diagnosis, log10 WBC at diagnosis, cytogenetic risk: categorical), then the
@@ -112,7 +134,7 @@ printf 'kept_iid\tremoved_iid\tkinship\treason\n' > qc/removed_duplicates.tsv   
   for i in "${!SAMPLES[@]}"; do printf '%s\t%s\t100000\t0.30\t0.30\t0.00\t0.%d\tgroup\tnone\n' "${SAMPLES[$i]}" "${groups[$i]}" "$i"; done; } > qc/heterozygosity_flags.tsv
 printf 'step\tn_in\tn_out\tn_removed\treason\n01_intake\t8\t8\t0\t-\n11_final_datasets\t8\t8\t0\t-\n' > qc/sample_accounting.tsv
 printf 'id\tverdict\tn\tmessage\nM6_callrate_95\tPASS\t8\tall samples >= 0.95\nM6_mrsqx_applied\tPASS\t6\tMagicalRsq-X applied after each pass\n' > qc/qc_assertions.tsv
-printf 'param\tvalue\nrun_lai\ttrue\nlai_methods\tflare\nimputation_quality_method\t%s\n' "$QMETHOD" > run_record/params.tsv
+printf 'param\tvalue\nrun_lai\ttrue\nlai_methods\t%s\nimputation_quality_method\t%s\n' "${LAI_METHOD:-flare}" "$QMETHOD" > run_record/params.tsv
 printf 'task_id\tname\tstatus\n1\tMODULE1:harmonize\tCOMPLETED\n' > run_record/trace.tsv
 
 # The QC tables of 1-2 Dec 2026 (STUB_QC_TABLES=1; the header above says what each sample stands for)
@@ -201,6 +223,7 @@ role() { case "$1" in
   structure/strata/*.pcair.pcs.tsv) echo stratum_pcs;; structure/cohort.pcair.pcs.tsv) echo cohort_pcs;; structure/cohort.pcrelate.*.rds) echo structure_rds;;
   ancestry/grafanc_raw.txt) echo grafanc_raw;; local_ancestry/flare/chr*.anc.vcf.gz) echo flare_anc;;
   local_ancestry/flare/chr*.anc.vcf.gz.csi) echo flare_anc_index;; local_ancestry/flare_panels.txt) echo flare_panels;;
+  local_ancestry/rfmix2/chr*.msp.tsv) echo rfmix2_msp;; local_ancestry/rfmix2_sample_map.txt) echo rfmix2_sample_map;;
   local_ancestry/ancestry_labels.txt) echo ancestry_labels;; local_ancestry/flare_index_map.tsv) echo flare_index_map;; phenotypes/phenotypes.tsv) echo phenotypes;;
   phenotypes/covariates.txt) echo covariates;; qc/removed_duplicates.tsv) echo removed_duplicates;;
   qc/sample_accounting.tsv) echo sample_accounting;; qc/qc_assertions.tsv) echo qc_assertions;;
@@ -208,7 +231,8 @@ role() { case "$1" in
   qc/sex_check.tsv) echo qc_sex_check;; qc/platform_frequency.tsv) echo qc_platform_frequency;; reports/*) echo report;;
   run_record/*) echo run_record;; *) echo other;; esac; }
 DIRS=(genotypes ancestry structure local_ancestry phenotypes qc run_record); [[ "$REPORTS" == yes ]] && DIRS+=(reports)
-{ printf '# run_id\tstub-run\n# upstream_git_sha\t0000000\n# imputation_server\ttopmed\n# duplicates_removed\tno\n# imputation_quality_method\t%s\n# build\thg38\n' "${STUB_MANIFEST_METHOD:-$QMETHOD}"
+{ printf '# run_id\tstub-run\n# upstream_git_sha\t0000000\n# imputation_server\t%s\n# duplicates_removed\tno\n# imputation_quality_method\t%s\n# build\thg38\n' "${STUB_SERVER:-topmed}" "${STUB_MANIFEST_METHOD:-$QMETHOD}"
+  [[ -n "$LAI_METHOD" ]] && printf '# lai_method\t%s\n' "$LAI_METHOD"
   [[ "$REPORTS" == yes ]] && printf '# reports\tyes\n'
   printf 'path\tsha256\tbytes\trole\n'
   find "${DIRS[@]}" -type f | LC_ALL=C sort | while read -r p; do

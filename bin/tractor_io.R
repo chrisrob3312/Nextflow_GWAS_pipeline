@@ -11,11 +11,12 @@ suppressPackageStartupMessages(library(data.table))
 # ---------------------------------------------------------------------------
 # Which file holds which ancestry
 # ---------------------------------------------------------------------------
-# Files named by ancestry LABEL are used as they are. Files named by a NUMBER (FLARE's anc0..ancK-1,
-# Tractor's extract_tracts*.py output, the Nextflow extraction module) are used only through an
-# index map that says which number is which label: the handoff bundle's
-# local_ancestry/flare_index_map.tsv (header anc_index<TAB>label). The position of an ancestry in
-# --ancestries is never taken to be its number: that list is alphabetical, FLARE numbers by the
+# Files named by ancestry LABEL are used as they are (bin/la_to_tractor.sh names them so, for RFMix v2
+# and FLARE alike). Files named by a NUMBER (Tractor's extract_tracts*.py output, anc0..ancK-1, the
+# Nextflow extraction module) are used only through an index map that says which number is which
+# label (header anc_index<TAB>label): for a FLARE bundle its local_ancestry/flare_index_map.tsv; for
+# an RFMix v2 bundle, the msp's own code line as bin/la_rfmix2_msp.py codes writes it. The position of an ancestry in
+# --ancestries is never taken to be its number: that list is alphabetical, the caller numbers by the
 # reference panel's order, and the two need not agree.
 TRACTOR_LABEL_PATTERNS <- list(
     hapcount = c("%s.hapcount.%s.txt.gz", "%s.%s.hapcount.txt.gz", "%s.hapcount.%s.tsv.gz"),
@@ -31,7 +32,7 @@ read_index_map <- function(path) {
     if (!file.exists(path)) stop("ancestry index map ", path, " does not exist")
     m <- fread(path, colClasses = "character")
     if (!all(c("anc_index", "label") %in% names(m))) {
-        stop(path, ": header must be anc_index<TAB>label (the handoff's local_ancestry/flare_index_map.tsv)")
+        stop(path, ": header must be anc_index<TAB>label (a FLARE bundle's local_ancestry/flare_index_map.tsv, or bin/la_rfmix2_msp.py codes on an RFMix v2 msp)")
     }
     if (anyDuplicated(m$label) || anyDuplicated(m$anc_index)) stop(path, ": a label or an index appears twice")
     setNames(m$anc_index, m$label)
@@ -65,7 +66,7 @@ resolve_tractor_file <- function(prefix, anc, kind, index_map = NULL) {
     if (length(numbered) > 0) {
         msg <- paste0(msg, ". Files numbered by position exist (", paste(basename(numbered), collapse = ", "),
                       "), but nothing says which number is which ancestry: rename them by label, or pass ",
-                      "--ancestry_index_map (the handoff's local_ancestry/flare_index_map.tsv)")
+                      "--ancestry_index_map (anc_index<TAB>label: a FLARE bundle's local_ancestry/flare_index_map.tsv, or bin/la_rfmix2_msp.py codes <chrN.msp.tsv> for RFMix v2)")
     }
     stop(msg)
 }

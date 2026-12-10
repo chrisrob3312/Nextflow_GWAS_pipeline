@@ -15,8 +15,18 @@
 #   --qc-dir DIR          also file the sample-ID verdict (handoff_sample_ids, PASS or FAIL) and its
 #                         sample-accounting row there, as bin/qc_assert.R does (default: $GWAS_QC_DIR when
 #                         set; otherwise nothing is filed). The bundle itself is never written.
-#   The dosage VCFs must carry per-haplotype dosages: every chromosome's header declares FORMAT/HDS with
-#   Number=2, and on a sample of records (first and last chromosome) |HDS1 + HDS2 - DS| <= 0.01.
+#   Per-haplotype dosages (FORMAT/HDS): from TOPMed or Michigan every chromosome's header declares FORMAT/HDS with
+#   Number=2, and on a sample of records (first and last chromosome) |HDS1 + HDS2 - DS| <= 0.01. From All of Us
+#   (imputation_server anvil) HDS is OPTIONAL (decided 9 Dec 2026): the service returns GT, DS and GP, not AP1/AP2,
+#   so a bundle without HDS is accepted with a line saying so in the ACCEPTED message; HDS that is there is checked
+#   as above, and for anvil a failed check is reported in the ACCEPTED line, never refused (report it, never fail on
+#   it). Nothing downstream reads HDS: the Tractor files come from the phased GT and the local ancestry.
+#   Local ancestry (9 Dec 2026): the manifest's '# lai_method' says which caller made it. rfmix2 (RFMix v2, the
+#   default): local_ancestry/rfmix2/chr{N}.msp.tsv (line 1 '#Subpopulation order/codes: LABEL=0<TAB>...', the same
+#   on every chromosome, its labels = ancestry_labels.txt; haplotype columns <IID>.0 <IID>.1 in .fam order; contig
+#   chr{N}), local_ancestry/rfmix2_sample_map.txt (sample<TAB>label, the map given to rfmix; its sorted labels =
+#   ancestry_labels.txt), local_ancestry/ancestry_labels.txt. flare, or no '# lai_method' line (a bundle made
+#   before 9 Dec 2026): the FLARE files as before.
 #   One sample key (M-06): VCF header sample IDs == .fam IID (same order) == phenotypes IID/sample_id; a
 #   mismatch is refused as "sample ID mismatch: <file> vs fam", naming PLINK's FID_IID export when that is
 #   the cause.
@@ -91,6 +101,25 @@ if [[ -s run_record/params.tsv ]]; then
   [[ -z "$RQ" || "$RQ" == "$QMETHOD" ]] || fail "manifest.tsv says imputation_quality_method=$QMETHOD but run_record/params.tsv records $RQ"
 fi
 [[ "$SERVER" =~ ^(topmed|michigan|anvil)$ ]] || fail "imputation_server '$SERVER' is not topmed|michigan|anvil"
+# which caller made the local ancestry (9 Dec 2026): '# lai_method' rfmix2 (the default) or flare. Read exactly as
+# bin/slurm_utils.sh bundle_lai_method reads it: no '# lai_method' but '# local_ancestry' (the harmonization branch's
+# interim key: rfmix2, flare or rfmix2,flare) -> rfmix2 when named (the default), else flare; neither line -> flare (a
+# bundle made before 9 Dec 2026), refused when local_ancestry/rfmix2/ exists (an RFMix v2 bundle without the line).
+LAI_DECL=$(hdr lai_method); LAI_OLD=$(hdr local_ancestry)
+if [[ -n "$LAI_DECL" ]]; then
+  [[ "$LAI_DECL" =~ ^(rfmix2|flare)$ ]] || fail "manifest.tsv '# lai_method' is '$LAI_DECL', not rfmix2 or flare. It names the ONE caller whose local ancestry the bundle carries; re-make the manifest upstream with make_handoff_manifest.sh --lai-method rfmix2 (the default) or --lai-method flare"
+  [[ -z "$LAI_OLD" || ",$LAI_OLD," == *",$LAI_DECL,"* ]] || fail "manifest.tsv '# lai_method $LAI_DECL' disagrees with '# local_ancestry $LAI_OLD'; re-make the manifest upstream so that the two agree (or drop the '# local_ancestry' line)"
+  LAI_METHOD="$LAI_DECL"
+elif [[ -n "$LAI_OLD" ]]; then
+  case "$LAI_OLD" in
+    rfmix2|rfmix2,flare|flare,rfmix2) LAI_METHOD=rfmix2 ;;
+    flare) LAI_METHOD=flare ;;
+    *) fail "manifest.tsv has no '# lai_method' line, and '# local_ancestry' is '$LAI_OLD', not rfmix2, flare or rfmix2,flare; add the header line '# lai_method<TAB>rfmix2' (or flare) to the manifest" ;;
+  esac
+else
+  LAI_METHOD=flare
+  [[ ! -d local_ancestry/rfmix2 ]] || fail "manifest.tsv has no '# lai_method' line, so this bundle is read as a FLARE bundle (made before 9 Dec 2026), but local_ancestry/rfmix2/ exists: re-make the manifest upstream with make_handoff_manifest.sh --lai-method rfmix2, which writes the header line '# lai_method<TAB>rfmix2'"
+fi
 [[ "$DUPS" =~ ^(yes|no)$ ]] || fail "duplicates_removed '$DUPS' is not yes|no"
 grep -q $'^path\tsha256\tbytes\trole$' manifest.tsv || fail "manifest.tsv column header must be: path sha256 bytes role"
 
@@ -108,8 +137,13 @@ for f in ancestry/ancestry_calls.tsv ancestry/grafanc_raw.txt ancestry/strata.ts
          phenotypes/phenotypes.tsv phenotypes/covariates.txt \
          qc/removed_duplicates.tsv qc/sample_accounting.tsv qc/qc_assertions.tsv run_record/params.tsv run_record/trace.tsv; do need "$f"; done
 for n in "${CHROMS[@]}"; do need "genotypes/chr${n}.phased.dose.vcf.gz"; need "genotypes/chr${n}.phased.dose.vcf.gz.csi"; done
-need local_ancestry/flare_panels.txt; need local_ancestry/ancestry_labels.txt; need local_ancestry/flare_index_map.tsv
-for n in "${CHROMS[@]}"; do need "local_ancestry/flare/chr${n}.anc.vcf.gz"; need "local_ancestry/flare/chr${n}.anc.vcf.gz.csi"; done
+if [[ "$LAI_METHOD" == rfmix2 ]]; then
+  need local_ancestry/rfmix2_sample_map.txt; need local_ancestry/ancestry_labels.txt
+  for n in "${CHROMS[@]}"; do need "local_ancestry/rfmix2/chr${n}.msp.tsv"; done
+else
+  need local_ancestry/flare_panels.txt; need local_ancestry/ancestry_labels.txt; need local_ancestry/flare_index_map.tsv
+  for n in "${CHROMS[@]}"; do need "local_ancestry/flare/chr${n}.anc.vcf.gz"; need "local_ancestry/flare/chr${n}.anc.vcf.gz.csi"; done
+fi
 # The QC tables of 1 Dec 2026 (harmonization ec81eec) come together: all three, required, listed and checked in section
 # 7; or none of them (a bundle made before 1 Dec 2026, accepted as before: the harmonization copy requires them)
 QC_TABLES=(qc/flags_samples.tsv qc/flags_variants.tsv qc/qc_summary.tsv); HAS_QC_TABLES=0; n_qt=0
@@ -261,6 +295,9 @@ if command -v bcftools >/dev/null; then
   # other method's INFO/$OTHER), and the per-haplotype dosages
   # FORMAT/HDS declared Number=2. The header is read once into a file, so a grep that stops early cannot
   # SIGPIPE bcftools into a false miss under pipefail.
+  # All of Us (imputation_server anvil): HDS is optional (owner, 9 Dec 2026: report it, never fail on it), so an
+  # HDS that is absent, mis-declared or disagrees with DS is a NOTE in the ACCEPTED line there (BAD_HDS), not a refusal
+  NO_HDS=(); BAD_HDS=(); SKIP_HDS=()
   for n in "${CHROMS[@]}"; do
     v="genotypes/chr${n}.phased.dose.vcf.gz"
     bcftools view -h "$v" > "$T/vcf_hdr" 2>/dev/null || fail "chr${n}.phased.dose.vcf.gz is not a readable VCF (bcftools view -h failed)"
@@ -269,9 +306,15 @@ if command -v bcftools >/dev/null; then
     if grep -q "^##INFO=<ID=${OTHER}[,>]" "$T/vcf_hdr"; then
       fail "chr${n}.phased.dose.vcf.gz declares INFO/${OTHER}, the score of another method; the manifest's imputation_quality_method=${QMETHOD} declares INFO/${SCORE}"
     fi
-    grep -q '^##FORMAT=<ID=HDS[,>]' "$T/vcf_hdr" || fail "chr${n}.phased.dose.vcf.gz has no FORMAT/HDS header line: the contract requires per-haplotype dosages (an All of Us return carries them as FORMAT/AP1,AP2, which upstream Module 6 writes as HDS)"
-    grep -qE '^##FORMAT=<ID=HDS,([^"]*,)?Number=2[,>]' "$T/vcf_hdr" \
-      || fail "chr${n}.phased.dose.vcf.gz declares FORMAT/HDS with Number=$(sed -nE 's/^##FORMAT=<ID=HDS,([^"]*,)?Number=([^,>]*).*/\2/p' "$T/vcf_hdr"), not Number=2 (two haplotype ALT dosages per sample)"
+    if ! grep -q '^##FORMAT=<ID=HDS[,>]' "$T/vcf_hdr"; then
+      [[ "$SERVER" == anvil ]] || fail "chr${n}.phased.dose.vcf.gz has no FORMAT/HDS header line: the contract requires per-haplotype dosages from TOPMed and Michigan (minimac4 writes them); only an All of Us bundle (imputation_server anvil) may go without"
+      NO_HDS+=("chr${n}"); continue
+    fi
+    if ! grep -qE '^##FORMAT=<ID=HDS,([^"]*,)?Number=2[,>]' "$T/vcf_hdr"; then
+      hds_num=$(sed -nE 's/^##FORMAT=<ID=HDS,([^"]*,)?Number=([^,>]*).*/\2/p' "$T/vcf_hdr")
+      [[ "$SERVER" == anvil ]] || fail "chr${n}.phased.dose.vcf.gz declares FORMAT/HDS with Number=${hds_num}, not Number=2 (two haplotype ALT dosages per sample)"
+      BAD_HDS+=("chr${n} declares Number=${hds_num}, not 2"); SKIP_HDS+=("chr${n}"); continue
+    fi
   done
   # First and last chromosome: the sample set and order, and HDS against DS on the first $HDS_RECORDS records
   # (enough to catch a wrong sample set, a wrong order or a broken conversion; the full check is a run-time job).
@@ -307,11 +350,27 @@ if command -v bcftools >/dev/null; then
         id_fail "chr${n}.phased.dose.vcf.gz" "$n_match" "$n_match of $NS .fam IIDs are VCF samples (e.g. VCF $(head -1 "$T/vcf_ids"), .fam $(head -1 "$T/fam_order"))"
       fi
     fi
+    # an All of Us chromosome without HDS (accepted above, reported in the ACCEPTED line) has no HDS to compare
+    [[ " ${NO_HDS[*]} ${SKIP_HDS[*]} " == *" chr${n} "* ]] && continue
     # the reader stops after $HDS_RECORDS records; '|| true' absorbs the writer's SIGPIPE, and a reader that saw no record fails
     read -r h_rec h_vals h_miss h_bad h_max h_first <<<"$( { bcftools query -f '%CHROM:%POS[\t%SAMPLE\t%DS\t%HDS]\n' "$v" 2>/dev/null || true; } | awk -v max="$HDS_RECORDS" "$HDS_AWK")"
     [[ "$h_rec" -gt 0 ]] || fail "chr${n}.phased.dose.vcf.gz: no record could be read for the FORMAT/HDS-against-FORMAT/DS check"
-    [[ "$h_bad" -eq 0 ]] || fail "chr${n}.phased.dose.vcf.gz: FORMAT/HDS disagrees with FORMAT/DS (|HDS1+HDS2-DS| must be <= 0.01) at $h_first; $h_bad bad of the sample values in the first $h_rec records"
+    if [[ "$h_bad" -ne 0 ]]; then
+      [[ "$SERVER" == anvil ]] || fail "chr${n}.phased.dose.vcf.gz: FORMAT/HDS disagrees with FORMAT/DS (|HDS1+HDS2-DS| must be <= 0.01) at $h_first; $h_bad bad of the sample values in the first $h_rec records"
+      BAD_HDS+=("chr${n} disagrees with DS at $h_bad sample value(s) of the first $h_rec records (first: $h_first)")
+    fi
   done
+  if [[ ${#BAD_HDS[@]} -gt 0 ]]; then
+    HDS_NOTE="; FORMAT/HDS: NOT USABLE on ${#BAD_HDS[@]} chromosome(s): $(IFS=';'; echo "${BAD_HDS[*]}")"
+    [[ ${#NO_HDS[@]} -eq 0 ]] || HDS_NOTE+="; absent on ${#NO_HDS[@]} chromosome(s) ($(IFS=,; echo "${NO_HDS[*]}"))"
+    HDS_NOTE+=" (optional for imputation_server anvil, so accepted; nothing downstream reads HDS: the Tractor files are made from phased GT)"
+  elif [[ ${#NO_HDS[@]} -eq 0 ]]; then
+    HDS_NOTE="; FORMAT/HDS: present, Number=2, agrees with DS"
+  elif [[ ${#NO_HDS[@]} -eq ${#CHROMS[@]} ]]; then
+    HDS_NOTE="; FORMAT/HDS: absent (All of Us returns GT, DS and GP; HDS is optional for imputation_server anvil, and the Tractor files are made from phased GT)"
+  else
+    HDS_NOTE="; FORMAT/HDS: absent on ${#NO_HDS[@]} of ${#CHROMS[@]} chromosome(s) ($(IFS=,; echo "${NO_HDS[*]}")), checked where present (optional for imputation_server anvil)"
+  fi
   qc_row handoff_sample_ids PASS "$NS" "VCF samples (chr${CHROMS[0]}, chr${CHROMS[-1]}) == .fam IID in order == phenotypes.tsv IID == sample_id"
   acct_row handoff_sample_ids "$NS" "$NS" "fam IIDs that are VCF samples and phenotype rows"
 else
@@ -347,14 +406,53 @@ while read -r cv || [[ -n "$cv" ]]; do
   [[ -z "$cv" ]] && continue
   awk -F'\t' -v c="$cv" 'NR==1{for(i=1;i<=NF;i++) if($i==c) f=1} END{exit !f}' phenotypes/phenotypes.tsv || fail "covariate '$cv' not in phenotypes.tsv"
 done < phenotypes/covariates.txt
-awk '{print $2}' local_ancestry/flare_panels.txt | LC_ALL=C sort -u > "$T/panel_labels"
 LC_ALL=C sort -c local_ancestry/ancestry_labels.txt 2>/dev/null || fail "ancestry_labels.txt is not in alphabetical order"
+if [[ "$LAI_METHOD" == rfmix2 ]]; then
+  # the sample map given to rfmix: sample<TAB>label, two fields per line; its labels = ancestry_labels.txt
+  awk -F'\t' 'NF != 2 || $1 == "" || $2 == "" {print NR; exit 1}' local_ancestry/rfmix2_sample_map.txt > "$T/sm_bad" \
+    || fail "rfmix2_sample_map.txt line $(cat "$T/sm_bad") is not sample<TAB>label"
+  cut -f2 local_ancestry/rfmix2_sample_map.txt | LC_ALL=C sort -u > "$T/panel_labels"
+  cmp -s "$T/panel_labels" local_ancestry/ancestry_labels.txt || fail "ancestry_labels.txt is not the sorted set of labels in rfmix2_sample_map.txt"
+  # each chromosome's msp: RFMix v2's code line, the same everywhere, naming exactly those labels; haplotype columns
+  # <IID>.0 <IID>.1 in .fam order (Tractor pairs them with the VCF's samples by position); windows on chr{N}
+  awk '{print $1 ".0"; print $1 ".1"}' "$T/fam_order" | paste -sd'\t' - > "$T/msp_haps"
+  # line 1 is read as bin/la_rfmix2_msp.py and bin/slurm_utils.sh read it: 'codes:' then any spaces or tabs, then
+  # LABEL=code entries split on spaces or tabs; chromosomes are compared by those entries, not by spelling
+  CODES_RE='^#Subpopulation order/codes:[[:blank:]]*'; FIRST_M=""
+  for n in "${CHROMS[@]}"; do
+    m="local_ancestry/rfmix2/chr${n}.msp.tsv"
+    l1=$(head -1 "$m"); l2=$(sed -n 2p "$m")
+    [[ "$l1" =~ $CODES_RE ]] || fail "$m: line 1 is not RFMix v2's '#Subpopulation order/codes: LABEL=0<TAB>...' line (line 1 is: '${l1:0:160}'); the msp must be RFMix v2's own output, its first line unchanged"
+    tr ' \t' '\n\n' <<< "${l1#"${BASH_REMATCH[0]}"}" | awk 'NF' > "$T/codes_n"
+    if [[ -z "$FIRST_M" ]]; then
+      FIRST_M="$m"; mv "$T/codes_n" "$T/codes"
+      awk -F= 'NF != 2 || $2 !~ /^[0-9]+$/ {exit 1}' "$T/codes" || fail "$m: line 1 entries are not LABEL=code"
+      cut -d= -f2 "$T/codes" | sort -n | awk '$1 != NR - 1 {exit 1}' || fail "$m: line 1 codes are not 0..K-1"
+      cut -d= -f1 "$T/codes" | LC_ALL=C sort -u | cmp -s - local_ancestry/ancestry_labels.txt \
+        || fail "$m: line 1 labels ($(cut -d= -f1 "$T/codes" | paste -sd, -)) are not those of ancestry_labels.txt ($(paste -sd, local_ancestry/ancestry_labels.txt))"
+    elif ! cmp -s "$T/codes_n" "$T/codes"; then
+      fail "$m: line 1 numbers the ancestries differently from chr${CHROMS[0]} ($(paste -sd' ' "$T/codes_n") vs $(paste -sd' ' "$T/codes")); one rfmix run per chromosome with one sample map gives one numbering"
+    fi
+    [[ "$(cut -f1-6 <<< "$l2")" == $'#chm\tspos\tepos\tsgpos\tegpos\tn snps' ]] || fail "$m: line 2 is not RFMix v2's '#chm spos epos sgpos egpos n snps <IID>.0 <IID>.1 ...' header"
+    cut -f7- <<< "$l2" | cmp -s - "$T/msp_haps" || fail "$m: the haplotype columns are not <IID>.0 <IID>.1 of the .fam IIDs in .fam order (first: $(cut -f7 <<< "$l2"), .fam: $(head -1 "$T/fam_order").0); Tractor pairs msp columns with the VCF's samples by position"
+    rc=0; awk -F'\t' -v c="chr${n}" '!/^#/ && $1 != c {print $1; bad = 1; exit 1} !/^#/ {r++} END {if (bad) exit 1; if (!r) exit 2}' "$m" > "$T/msp_bad" || rc=$?
+    [[ $rc -ne 2 ]] || fail "$m has no windows (no rows after its two header lines)"
+    [[ $rc -eq 0 ]] || fail "$m: window on contig '$(cat "$T/msp_bad")', not chr${n} (the dosage VCFs' contig; Tractor matches the two as strings)"
+  done
+  LAI_NOTE="; local ancestry: rfmix2, K=$(wc -l < "$T/codes") ($(paste -sd' ' "$T/codes"))"
+  [[ -n "$LAI_DECL" ]] || LAI_NOTE+=" (read from '# local_ancestry $LAI_OLD': no '# lai_method' line)"
+else
+awk '{print $2}' local_ancestry/flare_panels.txt | LC_ALL=C sort -u > "$T/panel_labels"
 cmp -s "$T/panel_labels" local_ancestry/ancestry_labels.txt || fail "ancestry_labels.txt is not the sorted set of labels in flare_panels.txt"
 head -1 local_ancestry/flare_index_map.tsv | grep -qP '^anc_index\tlabel(\t|$)' || fail "flare_index_map.tsv header must be anc_index<TAB>label"
 awk '{print $2}' local_ancestry/flare_panels.txt | awk '!seen[$0]++' > "$T/first_seen"
 awk -F'\t' 'NR>1{print $2}' local_ancestry/flare_index_map.tsv | cmp -s - "$T/first_seen" \
   || fail "flare_index_map.tsv labels are not in the panel file's order of first appearance (that is how FLARE numbers anc0..ancK-1)"
 awk -F'\t' 'NR>1 && $1 != NR-2 {exit 1}' local_ancestry/flare_index_map.tsv || fail "flare_index_map.tsv anc_index must be 0,1,2,... in row order"
+LAI_NOTE="; local ancestry: flare"
+if [[ -z "$LAI_DECL" && -n "$LAI_OLD" ]]; then LAI_NOTE+=" (read from '# local_ancestry $LAI_OLD': no '# lai_method' line)"
+elif [[ -z "$LAI_DECL" ]]; then LAI_NOTE+=" (no '# lai_method' line: a bundle made before 9 Dec 2026)"; fi
+fi
 head -1 qc/removed_duplicates.tsv | grep -qP '^kept_iid\tremoved_iid\tkinship\treason(\t|$)' || fail "removed_duplicates.tsv header must be kept_iid removed_iid kinship reason (header-only when nothing was removed)"
 NR_DUP=$(($(wc -l < qc/removed_duplicates.tsv) - 1))
 [[ "$DUPS" == "yes" || "$NR_DUP" -eq 0 ]] || fail "duplicates_removed=no but removed_duplicates.tsv lists $NR_DUP removals"
@@ -556,4 +654,4 @@ else
 fi
 NOTE=""; [[ -n "$LANDMARK" ]] && NOTE="; landmark: at or before $EOI ${LANDMARK}, no $EOI ${NO_EOI}"
 [[ ${#SKIPPED[@]} -eq 0 ]] || NOTE+="; SKIPPED: $(IFS='; '; echo "${SKIPPED[*]}")"
-echo "HANDOFF ACCEPTED: $B  ($NS samples, $NV GWAS-input variants (MAF >= 1 % and MAC >= 10 in a GrafAnc group), $NV_ALL unfiltered, chromosomes $CHROM_SPEC, server=$SERVER, duplicates_removed=$DUPS, score=INFO/$SCORE (imputation_quality_method=$QMETHOD)$QC_NOTE$REPORT_NOTE$NOTE)"
+echo "HANDOFF ACCEPTED: $B  ($NS samples, $NV GWAS-input variants (MAF >= 1 % and MAC >= 10 in a GrafAnc group), $NV_ALL unfiltered, chromosomes $CHROM_SPEC, server=$SERVER, duplicates_removed=$DUPS, score=INFO/$SCORE (imputation_quality_method=$QMETHOD)${HDS_NOTE:-}$LAI_NOTE$QC_NOTE$REPORT_NOTE$NOTE)"

@@ -194,6 +194,75 @@ bundle_strata() {
     awk -F'\t' 'NR > 1 && $2 != "" {print $2}' "$f" | sort -u | paste -sd, -
 }
 
+# bundle_lai_method: which caller made the bundle's local ancestry, from its manifest's '# lai_method' line
+# (9 Dec 2026): rfmix2 (RFMix v2, the default since then: local_ancestry/rfmix2/chr<N>.msp.tsv) or flare
+# (local_ancestry/flare/chr<N>.anc.vcf.gz + flare_index_map.tsv). Read exactly as bin/check_handoff_bundle.sh reads it:
+#   '# lai_method' rfmix2|flare          -> that caller (the contract);
+#   no '# lai_method', '# local_ancestry' -> the harmonization branch's interim key (rfmix2, flare or rfmix2,flare):
+#                                            rfmix2 when it names rfmix2 (the default), else flare;
+#   neither line                          -> flare (a bundle made before 9 Dec 2026), unless local_ancestry/rfmix2/
+#                                            exists, which is refused: such a bundle is RFMix v2's and lacks the line.
+# Fails, naming the value and the fix, on anything else, and when the manifest is missing.
+bundle_lai_method() {
+    local h="${HANDOFF_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/data/handoff}" m v old
+    m="${h}/manifest.tsv"
+    [[ -s "$m" ]] || { echo "ERROR: ${m} (the bundle's manifest, which says its lai_method) is missing or empty" >&2; return 1; }
+    v="$(awk -F'\t' '$1 == "# lai_method" {print $2; exit}' "$m")"
+    old="$(awk -F'\t' '$1 == "# local_ancestry" {print $2; exit}' "$m")"
+    if [[ -n "$v" ]]; then
+        case "$v" in
+            rfmix2|flare) ;;
+            *) echo "ERROR: ${m}: '# lai_method' is '${v}', not rfmix2 or flare. It names the ONE caller whose local ancestry the bundle carries; re-make the manifest upstream with make_handoff_manifest.sh --lai-method rfmix2 (the default) or --lai-method flare" >&2; return 1 ;;
+        esac
+        if [[ -n "$old" && ",${old}," != *",${v},"* ]]; then
+            echo "ERROR: ${m}: '# lai_method ${v}' disagrees with '# local_ancestry ${old}'; re-make the manifest upstream so that the two agree (or drop the '# local_ancestry' line)" >&2; return 1
+        fi
+        echo "$v"
+    elif [[ -n "$old" ]]; then
+        case "$old" in
+            rfmix2|rfmix2,flare|flare,rfmix2) echo rfmix2 ;;
+            flare) echo flare ;;
+            *) echo "ERROR: ${m}: no '# lai_method' line, and '# local_ancestry' is '${old}', not rfmix2, flare or rfmix2,flare; add the header line '# lai_method<TAB>rfmix2' (or flare) to the manifest" >&2; return 1 ;;
+        esac
+    elif [[ -d "${h}/local_ancestry/rfmix2" ]]; then
+        echo "ERROR: ${m} has no '# lai_method' line, so the bundle would be read as a FLARE bundle (made before 9 Dec 2026), but ${h}/local_ancestry/rfmix2/ exists: re-make the manifest upstream with make_handoff_manifest.sh --lai-method rfmix2, which writes the header line '# lai_method<TAB>rfmix2'" >&2; return 1
+    else
+        echo flare
+    fi
+}
+
+# bundle_lai_index_map: the bundle's ancestry numbering as "anc_index<TAB>label" rows (with that header), for
+# either method: flare -> local_ancestry/flare_index_map.tsv as it is; rfmix2 -> the code line of
+# local_ancestry/rfmix2/chr<first chromosome>.msp.tsv, '#Subpopulation order/codes: AFR=0<TAB>AMR=1 ...', read
+# here in awk as bin/la_rfmix2_msp.py codes reads it (codes 0..K-1, labels unique). The check of the bundle
+# (bin/check_handoff_bundle.sh) has made sure every chromosome's msp carries the same code line.
+bundle_lai_index_map() {
+    local h="${HANDOFF_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/data/handoff}" method f
+    method="$(bundle_lai_method)" || return 1
+    if [[ "$method" == flare ]]; then
+        f="${h}/local_ancestry/flare_index_map.tsv"
+        [[ -s "$f" ]] || { echo "ERROR: ${f} is missing (lai_method flare)" >&2; return 1; }
+        cat "$f"
+    else
+        local fs=("${h}"/local_ancestry/rfmix2/chr*.msp.tsv)
+        [[ -e "${fs[0]}" ]] || { echo "ERROR: no ${h}/local_ancestry/rfmix2/chr<N>.msp.tsv (lai_method rfmix2)" >&2; return 1; }
+        f="$(printf '%s\n' "${fs[@]}" | sort -V | head -1)"
+        awk -v f="$f" 'NR == 1 {
+            if (sub(/^#Subpopulation order\/codes:[ \t]*/, "") == 0) { print "ERROR: " f ": line 1 is not RFMix v2'"'"'s #Subpopulation order/codes: line" > "/dev/stderr"; bad = 1; exit 1 }
+            k = split($0, t, /[ \t]+/)
+            for (i = 1; i <= k; i++) {
+                if (t[i] == "") continue
+                if (split(t[i], kv, "=") != 2 || kv[2] !~ /^[0-9]+$/ || (kv[2] in lab) || (kv[1] in seen)) {
+                    print "ERROR: " f ": line 1 entry " t[i] " is not a unique LABEL=code" > "/dev/stderr"; bad = 1; exit 1 }
+                lab[kv[2]] = kv[1]; seen[kv[1]] = 1; n++ }
+            exit }
+            END { if (bad) exit 1
+                  if (n == 0) { print "ERROR: " f ": line 1 names no ancestry" > "/dev/stderr"; exit 1 }
+                  for (c = 0; c < n; c++) if (!(c in lab)) { print "ERROR: " f ": line 1 codes are not 0.." n - 1 > "/dev/stderr"; exit 1 }
+                  print "anc_index\tlabel"; for (c = 0; c < n; c++) print c "\t" lab[c] }' "$f"
+    fi
+}
+
 # The owner's sample exclusions (EXCLUDE_SAMPLES, 2 Dec 2026; docs/WORKFLOW.md section 10, "Step 0").
 # exclusion_rows FILE: one line per listed sample, "ID<TAB>reason<TAB>line number", in file order. The first word of a
 # line is the ID, the rest (after a tab or a space) its reason; '#' lines and blank lines are skipped; a first line whose

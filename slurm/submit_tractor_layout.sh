@@ -20,7 +20,8 @@
 #       stratum's columns (results/strata/<S>.samples.txt) of data/tractor/cohort/chr<N>.* into
 #       data/tractor/<S>/chr<N>.* for the ancestries in its ancestries.txt; with one ancestry, one
 #       ancdose file (the summed hard-call dose) and no hapcount (bin/la_tractor_layout.py split).
-# Strata: STRATA_LIST, else the bundle's strata.tsv. Labels: the bundle's flare_index_map.tsv.
+# Strata: STRATA_LIST, else the bundle's strata.tsv. Labels: the bundle's ancestry numbering, whichever caller made it
+# (bin/slurm_utils.sh bundle_lai_index_map: the msp code line for rfmix2, flare_index_map.tsv for flare).
 # DRY_RUN=1 prints what the first task would run and stops.
 # ============================================================================
 set -euo pipefail
@@ -37,9 +38,9 @@ if [[ "${DRY_RUN}" != 1 ]]; then
 fi
 
 HANDOFF_DIR="${HANDOFF_DIR:-${SCRIPT_DIR}/data/handoff}"
-MAP="${HANDOFF_DIR}/local_ancestry/flare_index_map.tsv"
-[[ -s "${MAP}" ]] || { echo "ERROR: ${MAP} is missing" >&2; exit 1; }
-LABELS="$(tail -n +2 "${MAP}" | cut -f2 | paste -sd, -)"
+INDEX_MAP="$(bundle_lai_index_map)" || exit 1
+LABELS="$(tail -n +2 <<< "${INDEX_MAP}" | cut -f2 | paste -sd, -)"
+[[ -n "${LABELS}" ]] || { echo "ERROR: the bundle's ancestry numbering names no label" >&2; exit 1; }
 STRATA_RUN="${STRATA_LIST:-$(bundle_strata)}" || exit 1
 IFS=',' read -ra STRATA <<< "${STRATA_RUN}"
 COH="${SCRIPT_DIR}/data/tractor/cohort"

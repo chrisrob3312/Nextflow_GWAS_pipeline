@@ -294,11 +294,41 @@ fi
 MISSING_ANC=()
 if [[ "${RUN_TRACTOR_PREP}" == true ]]; then
     # steps 0b-0d write each stratum's Tractor files and (when absent) its ancestries.txt; they
-    # need the bundle's FLARE output for every chromosome and its index map
-    for n in $(seq 1 22); do
-        [[ -s "${HANDOFF_DIR}/local_ancestry/flare/chr${n}.anc.vcf.gz" ]] || MISSING_ANC+=("${HANDOFF_DIR}/local_ancestry/flare/chr${n}.anc.vcf.gz")
-    done
-    [[ -s "${HANDOFF_DIR}/local_ancestry/flare_index_map.tsv" ]] || MISSING_ANC+=("${HANDOFF_DIR}/local_ancestry/flare_index_map.tsv")
+    # need the bundle's local ancestry for every chromosome, from the caller its manifest names
+    # ('# lai_method': rfmix2, the default since 9 Dec 2026, or flare; absent = flare)
+    LAI_METHOD=""
+    if [[ ! -s "${HANDOFF_DIR}/manifest.tsv" ]]; then
+        MISSING_ANC+=("${HANDOFF_DIR}/manifest.tsv (its '# lai_method' says which local-ancestry files the bundle carries)")
+    else
+        LAI_METHOD="$(bundle_lai_method)" || exit 2
+        echo "Local ancestry for Tractor: lai_method ${LAI_METHOD} (${HANDOFF_DIR}/manifest.tsv)"
+    fi
+    if [[ "${LAI_METHOD}" == rfmix2 ]]; then
+        for n in $(seq 1 22); do
+            for f in "${HANDOFF_DIR}/local_ancestry/rfmix2/chr${n}.msp.tsv" "${HANDOFF_DIR}/genotypes/chr${n}.phased.dose.vcf.gz"; do
+                [[ -s "$f" ]] || MISSING_ANC+=("$f")
+            done
+        done
+        [[ -s "${HANDOFF_DIR}/genotypes/cohort.hardcall.maf01.bim" ]] || MISSING_ANC+=("${HANDOFF_DIR}/genotypes/cohort.hardcall.maf01.bim")
+    elif [[ "${LAI_METHOD}" == flare ]]; then
+        for n in $(seq 1 22); do
+            [[ -s "${HANDOFF_DIR}/local_ancestry/flare/chr${n}.anc.vcf.gz" ]] || MISSING_ANC+=("${HANDOFF_DIR}/local_ancestry/flare/chr${n}.anc.vcf.gz")
+        done
+        [[ -s "${HANDOFF_DIR}/local_ancestry/flare_index_map.tsv" ]] || MISSING_ANC+=("${HANDOFF_DIR}/local_ancestry/flare_index_map.tsv")
+    fi
+    # ... and Tractor's extraction script for that method in the lai env (placed by hand: docs/HPC_SITE.md), which
+    # step 0b's 22 tasks run; without this check they all fail at run time and the steps after them are cancelled
+    if [[ -n "${LAI_METHOD}" ]]; then
+        LAI_X=extract_tracts.py; [[ "${LAI_METHOD}" == flare ]] && LAI_X=extract_tracts_flare.py
+        LAI_PREFIX="$(awk -F'\t' 'NR > 1 && $1 == "lai" {print $2; exit}' "${REPO}/envs.tsv")"
+        if [[ "${LAI_PREFIX}" == *'${GWAS_ENVS_DIR}'* && -z "${GWAS_ENVS_DIR:-}" ]]; then
+            MISSING_ANC+=("Tractor's ${LAI_X} in the lai env: GWAS_ENVS_DIR is not set, so the lai env (${LAI_PREFIX}) cannot be found (docs/HPC_SITE.md)")
+        else
+            LAI_PREFIX="${LAI_PREFIX//'${GWAS_ENVS_DIR}'/${GWAS_ENVS_DIR%/}}"
+            [[ -f "${LAI_PREFIX}/bin/${LAI_X}" ]] \
+                || MISSING_ANC+=("${LAI_PREFIX}/bin/${LAI_X} (Tractor's extraction script for lai_method ${LAI_METHOD}: copy scripts/${LAI_X} from Tractor commit 2860728 there, as docs/HPC_SITE.md says)")
+        fi
+    fi
 else
     for stratum in "${STRATA[@]}"; do
         anc_f="${REPO}/data/tractor/${stratum}/ancestries.txt"
@@ -894,14 +924,14 @@ fi
 # ============================================================================
 # STEPS 0b-0d: the Tractor files (CP-16)                                 RUN_TRACTOR_PREP
 # ============================================================================
-# 0b: FLARE -> the cohort's Tractor files, 22 tasks in the lai env; 0c: each stratum's ancestries
+# 0b: local ancestry (RFMix v2 or FLARE, as the bundle's manifest says) -> the cohort's Tractor files, 22 tasks in the lai env; 0c: each stratum's ancestries
 # (after 0b and step 0, which writes results/strata); 0d: each stratum x chromosome's files. The
 # GWAS waits on 0d as well as on step 0. Off: data/tractor/<S>/ is prepared beforehand.
 DEPEND_GWAS_IN="${DEPEND_PCAIR}"
 if [[ "${RUN_TRACTOR_PREP}" == true ]]; then
     echo ""
     echo "STEPS 0b-0d: Submitting the Tractor extraction and the per-stratum layout..."
-    submit "Tractor extraction (FLARE -> Tractor), 22 chromosomes" \
+    submit "Tractor extraction (local ancestry -> Tractor), 22 chromosomes" \
         --output="${LOG_DIR}/la_extract_%A_%a.out" --error="${LOG_DIR}/la_extract_%A_%a.err" \
         "${SCRIPT_DIR}/submit_la_extract.sh"
     J_EXTRACT="$JOB"

@@ -37,6 +37,7 @@ C="${W}/repo"
 rm -rf "${C:?}" "${W:?}/slurm" "${W:?}/envs" "${W:?}/scratch"; mkdir -p "$C"
 tar -C "$REPO" --exclude=./.git --exclude=./results --exclude=./logs --exclude=./data --exclude=./work -cf - . | tar -C "$C" -xf -
 REAL_RSCRIPT="$(command -v Rscript || true)"     # before the fakes go on PATH
+REAL_BCFTOOLS="$(command -v bcftools || true)"   # the lai stub hands real work to it (the RFMix v2 site restriction)
 export FAKE_SLURM_DIR="${W}/slurm"; mkdir -p "$FAKE_SLURM_DIR"
 export PATH="${C}/tests/fakes:${PATH}"
 export GWAS_ENVS_DIR="${W}/envs" GWAS_SCRATCH="${W}/scratch"
@@ -128,6 +129,14 @@ o=""; while [ $# -gt 0 ]; do [ "$1" = "-o" ] && o="$2"; shift; done
 exit 0
 EOF
 for e in gwas-r lai; do printf '#!/bin/sh\necho "bcftools 1.25 (stub)"\necho "Using htslib 1.25"\n' > "${W}/envs/${e}/bin/bcftools"; done
+# the lai stub answers --version itself and hands anything else (the RFMix v2 extraction's site restriction) to the
+# real bcftools when there is one; without one it fails, saying so
+{ printf '#!/bin/sh\n'
+  printf 'case "${1:-}" in --version|-v|"") echo "bcftools 1.25 (stub)"; echo "Using htslib 1.25"; exit 0 ;; esac\n'
+  printf '[ -n "%s" ] && exec "%s" "$@"\n' "${REAL_BCFTOOLS}" "${REAL_BCFTOOLS}"
+  printf 'echo "bcftools (lai stub): no real bcftools on this machine for: $*" >&2; exit 1\n'; } > "${W}/envs/lai/bin/bcftools"
+cp "${C}/tests/toy/fake_extract_tracts.py" "${W}/envs/lai/bin/extract_tracts.py"   # Tractor's RFMix v2 script, stood in for
+chmod +x "${W}/envs/lai/bin/extract_tracts.py"
 cp "${C}/tests/toy/fake_extract_tracts_flare.py" "${W}/envs/lai/bin/extract_tracts_flare.py"   # Tractor's script, stood in for
 chmod +x "${W}/envs/gwas-r/bin/Rscript" "${W}/envs/lai/bin/java" "${W}/envs/mrmega/bin/MR-MEGA" "${W}"/envs/*/bin/bcftools "${W}/envs/lai/bin/extract_tracts_flare.py"
 STRATA_DEFAULT=(EUR AAC LAT1 LAT2 OTHER)
@@ -225,6 +234,14 @@ has "$out" "GWAS_ENVS_DIR is not set" && ok "names GWAS_ENVS_DIR when it is need
 section "CP-01: bin/check_envs.sh (stub programs in the fake envs)"
 out="$(bash "${C}/bin/check_envs.sh" 2>&1)"; rc=$?
 [[ $rc -eq 0 ]] && has "$out" "check_envs: PASS" && ok "all present: exit 0, PASS" || bad "all present: rc=$rc $(tail -3 <<< "$out")"
+# Tractor's extraction scripts (placed by hand) are reported; a missing one is a WARNING, not a failure: the launcher
+# refuses a RUN_TRACTOR_PREP launch that needs it
+mv "${W}/envs/lai/bin/extract_tracts.py" "${W}/envs/lai/extract_tracts.py.away"
+out="$(bash "${C}/bin/check_envs.sh" 2>&1)"; rc=$?
+mv "${W}/envs/lai/extract_tracts.py.away" "${W}/envs/lai/bin/extract_tracts.py"
+[[ $rc -eq 0 ]] && has "$out" "check_envs: PASS" && has "$out" "WARNING: Tractor's extract_tracts.py is not in the lai env" && has "$out" "lai_method rfmix2 (the default) needs it" \
+    && grep -q "^ok      extract_tracts_flare.py ${W}/envs/lai/bin/extract_tracts_flare.py" <<< "$out" \
+    && ok "lai env without Tractor's extract_tracts.py: reported (WARNING naming the rfmix2 default), still PASS" || bad "extractor report: rc=$rc $(grep -i 'extract' <<< "$out")"
 out="$(FAKE_R_MISSING="coxme metafor" bash "${C}/bin/check_envs.sh" 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && ok "coxme and metafor missing: non-zero exit" || bad "coxme/metafor missing: rc=$rc"
 has "$out" "HARD FAIL: coxme" && has "$out" "HARD FAIL: metafor" && ok "coxme and metafor named as hard failures" || bad "messages: $out"
@@ -2901,6 +2918,7 @@ section "CP-16 (extraction): FLARE -> Tractor files, labelled through the index 
 TD="${W}/cp16a"; rm -rf "${TD:?}"; mkdir -p "${TD}/handoff/local_ancestry/flare"
 python3 -I "${C}/tests/toy/make_toy_flare.py" "${TD}/handoff/local_ancestry/flare/chr22.anc.vcf.gz" 120 80 EUR,AFR,AMR chr22 3 >/dev/null
 printf 'anc_index\tlabel\n0\tEUR\n1\tAFR\n2\tAMR\n' > "${TD}/handoff/local_ancestry/flare_index_map.tsv"
+printf '# run_id\tcp16a\npath\tsha256\tbytes\trole\n' > "${TD}/handoff/manifest.tsv"   # no '# lai_method': flare
 X="${C}/tests/toy/fake_extract_tracts_flare.py"
 out="$(bash "${C}/bin/la_flare_to_tractor.sh" "${TD}/handoff/local_ancestry/flare/chr22.anc.vcf.gz" "${TD}/handoff/local_ancestry/flare_index_map.tsv" "${TD}/out/chr22" "$X" 2>&1)"; rc=$?
 n=0; for lab in AFR AMR EUR; do for kind in hapcount dosage; do [[ -s "${TD}/out/chr22.${kind}.${lab}.txt.gz" ]] && n=$((n + 1)); done; done
@@ -2924,13 +2942,143 @@ out="$(cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" HANDOFF_DIR="${TD}/handoff" FA
 jid="$(head -1 <<< "$out")"
 grep -q "Completed chr22" "${C}/logs/lae_${jid}_22.out" 2>/dev/null && [[ -s "${C}/data/tractor/cohort/chr22.dosage.AMR.txt.gz" ]] && grep -q "activated lai\|lai" "${C}/logs/lae_${jid}_22.out" \
     && ok "slurm/submit_la_extract.sh: chromosome 22's task, in the lai env, writes data/tractor/cohort/chr22.*" || bad "la_extract array: $(tail -3 "${C}/logs/lae_${jid}_22.out" 2>&1)"
+grep -q "Local ancestry: lai_method flare (the bundle's manifest)" "${C}/logs/lae_${jid}_22.out" \
+    && ok "a manifest without '# lai_method' (made before 9 Dec 2026) is read as flare" || bad "lai_method absent: $(grep -i 'lai_method' "${C}/logs/lae_${jid}_22.out")"
+out="$(bash "${C}/bin/la_flare_to_tractor.sh" 2>&1)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "usage: la_flare_to_tractor.sh" && ok "bin/la_flare_to_tractor.sh (the old name) still works, as the flare form of bin/la_to_tractor.sh" || bad "old name: rc=$rc $out"
 rm -rf "${C:?}/data/tractor/cohort" "${C:?}/logs" "${C:?}/results"
+
+section "CP-16 (extraction, RFMix v2, the default since 9 Dec 2026): phased GT + msp -> Tractor files, labelled by the msp's own codes"
+# Codes in a non-alphabetical order (EUR=0 AFR=1 AMR=2), so a label taken from position or alphabet would show.
+# The toy VCF has GT and DS only: no FORMAT/HDS (as an All of Us return), which the extraction never reads.
+TD="${W}/cp16r"; rm -rf "${TD:?}"; mkdir -p "${TD}/handoff/local_ancestry/rfmix2" "${TD}/handoff/genotypes"
+RV="${TD}/handoff/genotypes/chr22.phased.dose.vcf.gz"; RM="${TD}/handoff/local_ancestry/rfmix2/chr22.msp.tsv"
+python3 -I "${C}/tests/toy/make_toy_rfmix2.py" "$RV" "$RM" 120 95 EUR,AFR,AMR chr22 3 >/dev/null
+printf '# run_id\tcp16r\n# lai_method\trfmix2\npath\tsha256\tbytes\trole\n' > "${TD}/handoff/manifest.tsv"
+XR="${C}/tests/toy/fake_extract_tracts.py"
+out="$(python3 "${C}/bin/la_rfmix2_msp.py" codes "$RM" 2>&1)"
+[[ "$out" == $'anc_index\tlabel\n0\tEUR\n1\tAFR\n2\tAMR' ]] && ok "la_rfmix2_msp.py codes: the index map from the msp's line 1 (EUR=0 AFR=1 AMR=2), not alphabetical" || bad "codes: $out"
+out="$(bash "${C}/bin/la_to_tractor.sh" rfmix2 "$RV" "$RM" "${TD}/out/chr22" --extractor "$XR" 2>&1)"; rc=$?
+n=0; for lab in AFR AMR EUR; do for kind in hapcount dosage; do [[ -s "${TD}/out/chr22.${kind}.${lab}.txt.gz" ]] && n=$((n + 1)); done; done
+[[ $rc -eq 0 && $n -eq 6 ]] && has "$out" "120 samples = the VCF's, in its order" && has "$out" "hapcounts sum to 2, 0 <= dosage <= hapcount everywhere; first 86 records agree with" \
+    && has "$out" "codes -> labels from the msp's line 1" && has "$out" "anc0 hapcount -> chr22.hapcount.EUR.txt.gz" \
+    && [[ "$(zcat "${TD}/out/chr22.dosage.AFR.txt.gz" | head -1 | cut -f1-6)" == $'CHROM\tPOS\tID\tREF\tALT\tS0001' ]] \
+    && has "$out" "Tractor files: 86 of 95 VCF records written; 9 dropped (outside RFMix's msp windows: 0 before the first window, 9 between windows), 1 past the last window kept with its calls" \
+    && ok "chr22 (95 sites, 10 windows): hapcount AND dosage for AFR, AMR, EUR; 86 rows (Tractor skips each inner window's last site, and says how many); every row checked against GT + the msp" || bad "rfmix2 extraction: rc=$rc n=$n $(tail -3 <<< "$out")"
+if [[ -n "${TRACTOR_SCRIPTS_DIR:-}" && -f "${TRACTOR_SCRIPTS_DIR}/extract_tracts.py" ]]; then
+    out="$(bash "${C}/bin/la_to_tractor.sh" rfmix2 "$RV" "$RM" "${TD}/real/chr22" --extractor "${TRACTOR_SCRIPTS_DIR}/extract_tracts.py" 2>&1)"; rc=$?
+    same=1; for lab in AFR AMR EUR; do for kind in hapcount dosage; do cmp -s <(zcat "${TD}/out/chr22.${kind}.${lab}.txt.gz") <(zcat "${TD}/real/chr22.${kind}.${lab}.txt.gz") || same=0; done; done
+    [[ $rc -eq 0 && $same -eq 1 ]] && ok "Tractor's own extract_tracts.py (TRACTOR_SCRIPTS_DIR): passes the same check and writes byte-identical files to the stand-in" || bad "real Tractor: rc=$rc same=$same $(tail -2 <<< "$out")"
+else
+    echo "  skip Tractor's own extract_tracts.py against the stand-in: set TRACTOR_SCRIPTS_DIR to a Tractor checkout's scripts/ to run it"
+fi
+# an imputed dosage VCF is denser than the SNPs RFMix ran on: sites before the first window and between windows are
+# not written by Tractor, and the wrapper must say how many (1 before + 9 epos SNPs + 9 sites just after them = 19 of 191)
+python3 -I "${C}/tests/toy/make_toy_rfmix2.py" "${TD}/dense.vcf.gz" "${TD}/dense.msp.tsv" 120 95 EUR,AFR,AMR chr22 3 dense=1 >/dev/null
+DROP_LINE="Tractor files: 172 of 191 VCF records written; 19 dropped (outside RFMix's msp windows: 1 before the first window, 18 between windows), 2 past the last window kept with its calls"
+out="$(bash "${C}/bin/la_to_tractor.sh" rfmix2 "${TD}/dense.vcf.gz" "${TD}/dense.msp.tsv" "${TD}/dn/chr22" --extractor "$XR" 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] && has "$out" "$DROP_LINE" && ! has "$out" "WARNING" \
+    && ok "a dosage VCF denser than the msp (191 records, 95 RFMix SNPs): the 19 records Tractor does not write are counted and placed (1 before the first window, 18 between windows)" || bad "dense rfmix2: rc=$rc $(tail -3 <<< "$out")"
+if [[ -n "${TRACTOR_SCRIPTS_DIR:-}" && -f "${TRACTOR_SCRIPTS_DIR}/extract_tracts.py" ]]; then
+    out="$(bash "${C}/bin/la_to_tractor.sh" rfmix2 "${TD}/dense.vcf.gz" "${TD}/dense.msp.tsv" "${TD}/dnr/chr22" --extractor "${TRACTOR_SCRIPTS_DIR}/extract_tracts.py" 2>&1)"; rc=$?
+    [[ $rc -eq 0 ]] && has "$out" "$DROP_LINE" && ! has "$out" "WARNING" \
+        && ok "the same dense VCF through Tractor's own extract_tracts.py: the same 19 records dropped, counted the same way" || bad "dense real Tractor: rc=$rc $(tail -3 <<< "$out")"
+fi
+# what Tractor would get silently wrong is refused before it runs
+awk 'BEGIN { FS = OFS = "\t" } NR == 2 { t = $7; $7 = $9; $9 = t; t = $8; $8 = $10; $10 = t } { print }' "$RM" > "${TD}/swapped.msp.tsv"
+out="$(bash "${C}/bin/la_to_tractor.sh" rfmix2 "$RV" "${TD}/swapped.msp.tsv" "${TD}/sw/chr22" --extractor "$XR" 2>&1)"; rc=$?
+[[ $rc -ne 0 && ! -e "${TD}/sw/chr22.hapcount.EUR.txt.gz" ]] && has "$out" "have the same samples in a different order (first difference at sample 1: msp S0002, VCF S0001)" \
+    && ok "msp samples in another order than the VCF's: refused before extraction (Tractor pairs them by position)" || bad "sample order: rc=$rc $(tail -2 <<< "$out")"
+sed '3,$s/^chr22\t/22\t/' "$RM" > "${TD}/contig.msp.tsv"
+out="$(bash "${C}/bin/la_to_tractor.sh" rfmix2 "$RV" "${TD}/contig.msp.tsv" "${TD}/ct/chr22" --extractor "$XR" 2>&1)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "spells the contig '22' and" && has "$out" "'chr22'" && ok "msp contig '22' against VCF 'chr22': refused (Tractor would give every site the last window's calls)" || bad "contig: rc=$rc $(tail -2 <<< "$out")"
+zcat "$RV" | awk 'BEGIN { FS = OFS = "\t" } !/^#/ { for (i = 10; i <= NF; i++) sub(/\|/, "/", $i) } { print }' | gzip -c > "${TD}/unphased.vcf.gz"
+out="$(bash "${C}/bin/la_to_tractor.sh" rfmix2 "${TD}/unphased.vcf.gz" "$RM" "${TD}/up/chr22" --extractor "$XR" 2>&1)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "not phased (a|b); Tractor needs phased genotypes" && ok "an unphased VCF: refused" || bad "unphased: rc=$rc $(tail -2 <<< "$out")"
+sed '1s/.*/#Subpopulation order\/codes: EUR=0\tAFR=2/' "$RM" > "${TD}/gap.msp.tsv"
+out="$(bash "${C}/bin/la_to_tractor.sh" rfmix2 "$RV" "${TD}/gap.msp.tsv" "${TD}/gp/chr22" --extractor "$XR" 2>&1)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "line 1 codes are [0, 2], not 0..1" && ok "an msp code line that is not 0..K-1: refused" || bad "code gap: rc=$rc $(tail -2 <<< "$out")"
+out="$(FAKE_EXTRACT_DOSAGE_ONLY=1 bash "${C}/bin/la_to_tractor.sh" rfmix2 "$RV" "$RM" "${TD}/d/chr22" --extractor "$XR" 2>&1)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "the extraction wrote no hapcount file for ancestry index 0 (EUR)" && ok "an extraction that writes dosage files only: refused" || bad "rfmix2 dosage only: rc=$rc"
+# the check itself catches files that do not follow the msp (here: AFR and AMR swapped after extraction)
+mkdir -p "${TD}/mix"; for kind in hapcount dosage; do cp "${TD}/out/chr22.${kind}.EUR.txt.gz" "${TD}/mix/chr22.${kind}.EUR.txt.gz"
+    cp "${TD}/out/chr22.${kind}.AFR.txt.gz" "${TD}/mix/chr22.${kind}.AMR.txt.gz"; cp "${TD}/out/chr22.${kind}.AMR.txt.gz" "${TD}/mix/chr22.${kind}.AFR.txt.gz"; done
+out="$(python3 "${C}/bin/la_tractor_check.py" --prefix "${TD}/mix/chr22" --labels EUR,AFR,AMR --vcf "$RV" --msp "$RM" 2>&1)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "hapcount / dosage differ from GT + the msp window's calls" && ok "la_tractor_check.py --msp: files labelled against the msp's codes are refused" || bad "check --msp: rc=$rc $out"
+if [[ -n "${REAL_BCFTOOLS}" ]]; then
+    # the maf01 site restriction: every other position, the .bim spelling the chromosome 22 (the VCF chr22)
+    zcat "$RV" | awk '!/^#/ { n++; if (n % 2) print "22\tchr22:" $2 ":A:G\t0\t" $2 "\tG\tA" }' > "${TD}/maf01.bim"
+    nb=$(wc -l < "${TD}/maf01.bim")
+    out="$(bash "${C}/bin/la_to_tractor.sh" rfmix2 "$RV" "$RM" "${TD}/st/chr22" --sites "${TD}/maf01.bim" --extractor "$XR" 2>&1)"; rc=$?
+    nr=$(( $(zcat "${TD}/st/chr22.hapcount.EUR.txt.gz" | wc -l) - 1 ))
+    off=$(zcat "${TD}/st/chr22.hapcount.EUR.txt.gz" | awk 'NR > 1 {print $2}' | { grep -cvxFf <(cut -f4 "${TD}/maf01.bim") || true; })
+    [[ $rc -eq 0 && $nr -gt 0 && $nr -le $nb && $off -eq 0 ]] && has "$out" "Restricted ${RV} to the ${nb} chr22 positions of ${TD}/maf01.bim" \
+        && ok "--sites (the bundle's maf01 .bim, chromosome spelt 22): only its positions are extracted (${nr} rows of ${nb} sites), and checked" || bad "--sites: rc=$rc nr=$nr nb=$nb off-list=$off $(tail -2 <<< "$out")"
+    awk 'BEGIN { OFS = "\t" } { $1 = "21"; print }' "${TD}/maf01.bim" > "${TD}/chr21.bim"
+    out="$(bash "${C}/bin/la_to_tractor.sh" rfmix2 "$RV" "$RM" "${TD}/s21/chr22" --sites "${TD}/chr21.bim" --extractor "$XR" 2>&1)"; rc=$?
+    [[ $rc -ne 0 ]] && has "$out" "has no site on chr22" && ok "--sites with no site on this chromosome: refused, not an empty extraction" || bad "--sites none: rc=$rc"
+    # the Slurm task reads the bundle's manifest (lai_method rfmix2) and runs in the lai env
+    cp "${TD}/maf01.bim" "${TD}/handoff/genotypes/cohort.hardcall.maf01.bim"
+    mkdir -p "${C}/logs"
+    out="$(cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" HANDOFF_DIR="${TD}/handoff" FAKE_SBATCH_RUN=1 sbatch --parsable --array=22 --output="${C}/logs/lar_%A_%a.out" slurm/submit_la_extract.sh 2>&1)"
+    jid="$(head -1 <<< "$out")"
+    grep -q "Completed chr22" "${C}/logs/lar_${jid}_22.out" && grep -q "Local ancestry: lai_method rfmix2 (the bundle's manifest)" "${C}/logs/lar_${jid}_22.out" \
+        && grep -q "first [0-9]* records agree with .* GT + .*chr22.msp.tsv windows" "${C}/logs/lar_${jid}_22.out" && [[ -s "${C}/data/tractor/cohort/chr22.dosage.AMR.txt.gz" ]] \
+        && ok "slurm/submit_la_extract.sh with '# lai_method rfmix2': the phased dosage VCF restricted to the maf01 .bim, the msp, extract_tracts.py, in the lai env" || bad "la_extract rfmix2: $(tail -4 "${C}/logs/lar_${jid}_22.out" 2>&1)"
+    out="$(cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" HANDOFF_DIR="${TD}/handoff" DRY_RUN=1 bash slurm/submit_la_extract.sh 2>&1)"
+    has "$out" "la_to_tractor.sh rfmix2 ${TD}/handoff/genotypes/chr1.phased.dose.vcf.gz ${TD}/handoff/local_ancestry/rfmix2/chr1.msp.tsv" && has "$out" "--sites ${TD}/handoff/genotypes/cohort.hardcall.maf01.bim" \
+        && ok "DRY_RUN=1: the rfmix2 command for chromosome 1" || bad "dry run rfmix2: $out"
+    rm -rf "${C:?}/data/tractor/cohort" "${C:?}/logs"
+else
+    echo "  skip --sites and the Slurm task with lai_method rfmix2: no real bcftools on this machine (the lai env carries one)"
+fi
+sed -i 's/^# lai_method\trfmix2$/# lai_method\trfmix/' "${TD}/handoff/manifest.tsv"
+out="$(cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" HANDOFF_DIR="${TD}/handoff" DRY_RUN=1 bash slurm/submit_la_extract.sh 2>&1)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "'# lai_method' is 'rfmix', not rfmix2 or flare" && ok "a manifest naming another method: the task refuses, naming the value" || bad "bad lai_method: rc=$rc $out"
+# bin/slurm_utils.sh bundle_lai_method reads the manifest as bin/check_handoff_bundle.sh does: '# local_ancestry' (the
+# harmonization branch's interim key) when '# lai_method' is absent, rfmix2 whenever named; no key at all on a bundle
+# with local_ancestry/rfmix2/ is refused, naming the line to add
+lm() { printf '# run_id\tcp16r\n%bpath\tsha256\tbytes\trole\n' "$1" > "${TD}/handoff/manifest.tsv"
+       (HANDOFF_DIR="${TD}/handoff"; source "${C}/bin/slurm_utils.sh"; bundle_lai_method) 2>&1; }
+o1="$(lm '# local_ancestry\trfmix2,flare\n')"; o2="$(lm '# local_ancestry\tflare\n')"; o3="$(lm '')"
+o4="$(lm '# lai_method\tflare\n# local_ancestry\trfmix2\n')"
+[[ "$o1" == rfmix2 && "$o2" == flare ]] && has "$o3" "has no '# lai_method' line, so the bundle would be read as a FLARE bundle" && has "$o3" "local_ancestry/rfmix2/ exists" \
+    && has "$o4" "'# lai_method flare' disagrees with '# local_ancestry rfmix2'" \
+    && ok "bundle_lai_method: '# local_ancestry rfmix2,flare' -> rfmix2, 'flare' -> flare; no key with local_ancestry/rfmix2/ present, or two keys that disagree: refused" || bad "bundle_lai_method keys: [$o1] [$o2] [$o3] [$o4]"
+rm -f "${TD}/handoff/manifest.tsv"
+out="$(cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" HANDOFF_DIR="${TD}/handoff" DRY_RUN=1 bash slurm/submit_la_extract.sh 2>&1)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "manifest.tsv (the bundle's manifest, which says its lai_method) is missing or empty" && ok "no manifest: the task refuses rather than guess the method" || bad "no manifest: rc=$rc $out"
+
+section "CP-16 (layout, RFMix v2): labels from the msp's code line; the GENESIS adapter runs on them without HDS"
+TD="${W}/cp16s"; rm -rf "${TD:?}"; mkdir -p "${TD}/handoff/local_ancestry/rfmix2" "${TD}/handoff/genotypes" "${C}/results/strata" "${C}/logs"
+printf 'S%04d\n' $(seq 1 60) > "${TD}/all.txt"; head -40 "${TD}/all.txt" > "${C}/results/strata/ADM.samples.txt"; tail -20 "${TD}/all.txt" > "${C}/results/strata/EUO.samples.txt"
+python3 -I "${C}/tests/toy/make_toy_rfmix2.py" "${TD}/handoff/genotypes/chr22.phased.dose.vcf.gz" "${TD}/handoff/local_ancestry/rfmix2/chr22.msp.tsv" "${TD}/all.txt" 60 EUR,AFR chr22 5 "pure=$(paste -sd, "${C}/results/strata/EUO.samples.txt")" >/dev/null
+printf '# run_id\tcp16s\n# lai_method\trfmix2\npath\tsha256\tbytes\trole\n' > "${TD}/handoff/manifest.tsv"
+bash "${C}/bin/la_to_tractor.sh" rfmix2 "${TD}/handoff/genotypes/chr22.phased.dose.vcf.gz" "${TD}/handoff/local_ancestry/rfmix2/chr22.msp.tsv" "${C}/data/tractor/cohort/chr22" --extractor "${C}/tests/toy/fake_extract_tracts.py" >/dev/null 2>&1
+lay() { (cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" HANDOFF_DIR="${TD}/handoff" STRATA_LIST=ADM,EUO FAKE_SBATCH_RUN=1 sbatch --parsable "$@" 2>&1 | head -1); }
+jid="$(lay --output="${C}/logs/lrs_%j.out" slurm/submit_tractor_layout.sh ancestries)"
+[[ "$(paste -sd, "${C}/data/tractor/ADM/ancestries.txt" 2>/dev/null)" == "AFR,EUR" && "$(paste -sd, "${C}/data/tractor/EUO/ancestries.txt" 2>/dev/null)" == "EUR" ]] \
+    && grep -q "Stratum EUO: haplotype shares EUR=1.000000 AFR=0.000000 -> EUR" "${C}/logs/lrs_${jid}.out" \
+    && ok "ancestries with lai_method rfmix2: labels EUR,AFR from the msp's codes; ADM gets AFR,EUR, the EUR-only stratum EUR" || bad "rfmix2 ancestries: $(tail -3 "${C}/logs/lrs_${jid}.out" 2>&1)"
+jid="$(lay --array=21 --output="${C}/logs/lrl_%A_%a.out" slurm/submit_tractor_layout.sh split)"
+[[ -s "${C}/data/tractor/ADM/chr22.hapcount.AFR.txt.gz" && -s "${C}/data/tractor/ADM/chr22.dosage.EUR.txt.gz" ]] && ok "split with lai_method rfmix2: ADM's chr22 hapcount + dosage files" || bad "rfmix2 split: $(tail -3 "${C}/logs/lrl_${jid}_21.out" 2>&1)"
+if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse", "survival", "Matrix"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
+    "${REAL_RSCRIPT}" "${C}/tests/toy/make_toy_tractor.R" "${TD}/ph" 60 20 EUR id_prefix=S >/dev/null
+    out="$(cd "$TD" && GWAS_QC_DIR="${TD}/qc" "${REAL_RSCRIPT}" "${C}/bin/tractor_genesis_adapter.R" --tractor_prefix "${C}/data/tractor/cohort/chr22" --phenotype ph.phenotypes.tsv \
+            --trait os --model survival --time_col os_time --event_col os_event --ancestries AFR,EUR --ref_ancestry EUR \
+            --covariates sex --stratum ALL --min_stratum_n 20 --chromosome 22 --mac_min 1 --output_prefix res/chr22 2>&1)"; rc=$?
+    hds="$(zcat "${TD}/handoff/genotypes/chr22.phased.dose.vcf.gz" | grep -c 'ID=HDS')"
+    [[ $rc -eq 0 && "$hds" -eq 0 ]] && [[ "$(grep -c '(named by label)' <<< "$out")" -eq 2 ]] \
+        && ok "the Tractor-GENESIS adapter runs on RFMix v2 files made from a VCF with no FORMAT/HDS (phased GT + local ancestry only)" || bad "adapter on rfmix2: rc=$rc hds=$hds $(grep -i 'named\|error' <<< "$out" | head -3)"
+fi
+rm -rf "${C:?}/data/tractor/cohort" "${C:?}/data/tractor/ADM" "${C:?}/data/tractor/EUO" "${C:?}/results" "${C:?}/logs" "${FAKE_SLURM_DIR:?}"/*
 
 section "CP-16 (layout): each stratum's Tractor files and ancestries.txt; k = 1 gets one ancdose file"
 TD="${W}/cp16b"; rm -rf "${TD:?}"; mkdir -p "${TD}/handoff/local_ancestry/flare" "${C}/results/strata" "${C}/logs"
 printf 'S%04d\n' $(seq 1 60) > "${TD}/all.txt"; head -40 "${TD}/all.txt" > "${C}/results/strata/ADM.samples.txt"; tail -20 "${TD}/all.txt" > "${C}/results/strata/EUO.samples.txt"
 python3 -I "${C}/tests/toy/make_toy_flare.py" "${TD}/handoff/local_ancestry/flare/chr22.anc.vcf.gz" "${TD}/all.txt" 60 EUR,AFR chr22 5 "pure=$(paste -sd, "${C}/results/strata/EUO.samples.txt")" >/dev/null
 printf 'anc_index\tlabel\n0\tEUR\n1\tAFR\n' > "${TD}/handoff/local_ancestry/flare_index_map.tsv"
+printf '# run_id\tcp16b\n# lai_method\tflare\npath\tsha256\tbytes\trole\n' > "${TD}/handoff/manifest.tsv"
 bash "${C}/bin/la_flare_to_tractor.sh" "${TD}/handoff/local_ancestry/flare/chr22.anc.vcf.gz" "${TD}/handoff/local_ancestry/flare_index_map.tsv" "${C}/data/tractor/cohort/chr22" "${C}/tests/toy/fake_extract_tracts_flare.py" >/dev/null 2>&1
 lay() { (cd "$C" && env "${SITE[@]}" GWAS_REPO="$C" HANDOFF_DIR="${TD}/handoff" STRATA_LIST=ADM,EUO FAKE_SBATCH_RUN=1 sbatch --parsable "$@" 2>&1 | head -1); }
 jid="$(lay --output="${C}/logs/lanc_%j.out" slurm/submit_tractor_layout.sh ancestries)"
@@ -2957,6 +3105,21 @@ has "$out" "STEPS 0b-0d: Submitting the Tractor extraction and the per-stratum l
     && grep -q 'Tractor layout: 4 strata x 22 chromosomes: sbatch .*--dependency=afterok:dry3 --array=0-87 ' <<< "$out" \
     && grep -q 'GWAS mrd (binary) / AFR, 22 chromosomes: sbatch .*--dependency=afterok:dry4:dry1:dry5 ' <<< "$out" && ! has "$out" "WARNING: missing" \
     && ok "RUN_TRACTOR_PREP=true: extraction, then ancestries (after it and step 0), then the 88-task layout; every GWAS array waits on the layout and step 0 (and, with BINARY_RELATEDNESS=auto, a binary one on step 1a)" || bad "prep wiring: $(grep 'Tractor\|GWAS mrd (binary) / AFR' <<< "$out")"
+# the launcher's pre-flight checks the lai env holds Tractor's script for the bundle's method (placed by hand)
+mv "${W}/envs/lai/bin/extract_tracts_flare.py" "${W}/envs/lai/extract_tracts_flare.py.away"
+out="$(cd /tmp && env "${SITE[@]}" RUN_TRACTOR_PREP=true "$L" --dry-run 2>&1)"
+mv "${W}/envs/lai/extract_tracts_flare.py.away" "${W}/envs/lai/bin/extract_tracts_flare.py"
+has "$out" "WARNING: missing ${W}/envs/lai/bin/extract_tracts_flare.py (Tractor's extraction script for lai_method flare" \
+    && ok "RUN_TRACTOR_PREP=true on a FLARE bundle with no extract_tracts_flare.py in the lai env: the pre-flight names it (a launch refuses)" || bad "extractor pre-flight flare: $(grep -i 'extract\|missing' <<< "$out" | head -3)"
+HX="${W}/cp16x/handoff"; mkdir "${W}/cp16x" && cp -r "${C}/data/handoff" "$HX"   # a work dir reused from an earlier run fails here, loudly
+sed -i '0,/^path\t/s//# lai_method\trfmix2\npath\t/' "${HX}/manifest.tsv"
+mv "${W}/envs/lai/bin/extract_tracts.py" "${W}/envs/lai/extract_tracts.py.away"
+out="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$HX" RUN_TRACTOR_PREP=true "$L" --dry-run 2>&1)"
+mv "${W}/envs/lai/extract_tracts.py.away" "${W}/envs/lai/bin/extract_tracts.py"
+out2="$(cd /tmp && env "${SITE[@]}" HANDOFF_DIR="$HX" RUN_TRACTOR_PREP=true "$L" --dry-run 2>&1)"
+has "$out" "Local ancestry for Tractor: lai_method rfmix2" && has "$out" "WARNING: missing ${W}/envs/lai/bin/extract_tracts.py (Tractor's extraction script for lai_method rfmix2" \
+    && ! has "$out2" "extract_tracts.py (Tractor's extraction script" \
+    && ok "RUN_TRACTOR_PREP=true on an rfmix2 bundle: the pre-flight names a missing extract_tracts.py, and is silent about it once it is there" || bad "extractor pre-flight rfmix2: $(grep -i 'extract\|lai_method' <<< "$out" | head -3)"
 rm -rf "${C:?}/data/tractor/cohort" "${C:?}/data/tractor/ADM" "${C:?}/data/tractor/EUO" "${C:?}/results" "${C:?}/logs" "${FAKE_SLURM_DIR:?}"/*
 
 section "Nextflow: the adapter module skips a stratum below MIN_STRATUM_N as the SLURM path does; it chooses the unrelated sets as the SLURM path does (RL-4)"
