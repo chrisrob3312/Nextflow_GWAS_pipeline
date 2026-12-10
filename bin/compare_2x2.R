@@ -10,7 +10,7 @@
 #   Rscript compare_2x2.R \
 #       --sets naive:common=DIR1,naive:ours=DIR2,ours:common=DIR3,ours:ours=DIR4 \
 #       [--traits mrd,efs] [--strata AFR,AMR,EUR,META] [--p_col P_TOTAL] [--beta_col BETA_TOTAL] \
-#       [--window 500000] --out_prefix OUT/compare_2x2
+#       [--window 500000] [--testable_col TESTABLE_TOTAL] --out_prefix OUT/compare_2x2
 #
 # Writes
 #   OUT.per_set.tsv   per trait x stratum x set: variants, lambda, loci at 5e-8 and at 1e-6, the top variant
@@ -18,7 +18,8 @@
 #   OUT.pairs.tsv     per trait x stratum x pair of sets (6 pairs): what differs (harmonization / engine / both),
 #                     shared variants, allele flips, lead-locus overlap and Jaccard, effect-size slope (OLS of
 #                     B on A) and correlation at all shared variants and at those with P < 1e-6 in either,
-#                     sign agreement, lambda of each
+#                     sign agreement, lambda of each. The OLS slope is pulled toward 0 by the sampling noise of A's
+#                     estimates (regression dilution), so a slope below 1 is attenuation, not "B's effects are smaller".
 #   OUT.md            the same in plain language
 #   OUT.<trait>.<stratum>.png  Manhattan plots (top row) and QQ plots (bottom row) of the sets side by side
 #
@@ -27,6 +28,9 @@
 # total-dose test, P_TOTAL / BETA_TOTAL: the one test both engines run; the common-practice tables have no P_JOINT).
 # Refuses, naming it, a set directory that does not exist, a trait or stratum named on the command line that a set
 # does not have, and a table without the compared columns.
+# Rows: a variant its engine marked untestable (--testable_col = 0, when the table has the column) is left out of
+# lambda, loci and pairs, as our engine's own summaries do; a P of 0 (underflow at a top hit) is kept, set to the
+# smallest double, and counted (per_set n_p_zero).
 # ============================================================================
 suppressPackageStartupMessages({
     library(data.table)
@@ -42,6 +46,7 @@ opt <- parse_args(OptionParser(option_list = list(
     make_option("--window", type = "integer", default = 500000L, help = "clumping / locus-matching distance, bp"),
     make_option("--suggestive", type = "double", default = 1e-6),
     make_option("--genome_wide", type = "double", default = 5e-8),
+    make_option("--testable_col", type = "character", default = "TESTABLE_TOTAL", help = "rows with 0 here are left out; 'none' keeps all"),
     make_option("--no_plots", action = "store_true", default = FALSE),
     make_option("--out_prefix", type = "character")
 )))
@@ -91,10 +96,14 @@ read_set <- function(path, label) {
     need <- c("CHR", "POS", "REF", "ALT", opt$p_col, opt$beta_col)
     miss <- setdiff(need, names(x))
     if (length(miss)) refuse("set ", label, ": ", path, " has no column ", paste(miss, collapse = ", "))
+    if (opt$testable_col != "none" && opt$testable_col %in% names(x)) x <- x[is.na(get(opt$testable_col)) | get(opt$testable_col) != 0]
     x <- x[, .(CHR = chr_num(CHR),
                POS = as.integer(POS), REF = toupper(REF), ALT = toupper(ALT),
                P = as.numeric(get(opt$p_col)), BETA = as.numeric(get(opt$beta_col)))]
-    x <- x[!is.na(CHR) & !is.na(POS) & !is.na(P) & P > 0 & P <= 1]
+    x <- x[!is.na(CHR) & !is.na(POS) & !is.na(P) & P >= 0 & P <= 1]
+    n0 <- sum(x$P == 0)
+    if (n0) { message("compare_2x2: set ", label, ": ", path, ": ", n0, " row(s) with P = 0 kept at P = ", .Machine$double.xmin); x[P == 0, P := .Machine$double.xmin] }
+    last_n_p_zero <<- n0
     x[, KEY := paste(CHR, POS, sep = ":")]
     # one row per position (a multi-allelic site keeps its smallest P)
     setorder(x, P)
@@ -148,7 +157,7 @@ for (t in traits) {
             lab <- sets$label[i]
             if (!file.exists(f)) {
                 per_set[[length(per_set) + 1]] <- data.table(trait = t, stratum = s, set = lab, harmonization = sets$harm[i],
-                    engine = sets$engine[i], status = "no table", n_variants = NA_integer_, lambda = NA_real_,
+                    engine = sets$engine[i], status = "no table", n_variants = NA_integer_, n_p_zero = NA_integer_, lambda = NA_real_,
                     n_loci_gw = NA_integer_, n_loci_suggestive = NA_integer_, top_variant = NA_character_, top_p = NA_real_, file = f)
                 next
             }
@@ -156,7 +165,7 @@ for (t in traits) {
             dat[[lab]] <- x
             lgw <- clump(x, opt$genome_wide); lsg <- clump(x, opt$suggestive)
             per_set[[length(per_set) + 1]] <- data.table(trait = t, stratum = s, set = lab, harmonization = sets$harm[i],
-                engine = sets$engine[i], status = "ok", n_variants = nrow(x), lambda = if (nrow(x)) lambda_of(x$P) else NA_real_,
+                engine = sets$engine[i], status = "ok", n_variants = nrow(x), n_p_zero = last_n_p_zero, lambda = if (nrow(x)) lambda_of(x$P) else NA_real_,
                 n_loci_gw = nrow(lgw), n_loci_suggestive = nrow(lsg),
                 top_variant = if (nrow(x)) x$KEY[1] else NA_character_, top_p = if (nrow(x)) x$P[1] else NA_real_, file = f)
             if (nrow(lsg))
@@ -281,7 +290,7 @@ for (t in traits) {
                     as.integer(pp$loci_sugg_a[k]), as.integer(pp$loci_sugg_b[k]), as.integer(pp$loci_sugg_shared[k]),
                     fmt(pp$beta_slope_all[k]), fmt(pp$beta_r_all[k]),
                     if (is.na(pp$beta_sign_agree_all[k])) "NA" else sprintf("%.0f%%", 100 * pp$beta_sign_agree_all[k])))
-            md <- c(md, "", "A slope near 1 and a correlation near 1 mean the two sets estimate the same effects; a slope below 1 means set B's effects are smaller than set A's. \"both\" counts the loci of A that have a locus of B within the window.")
+            md <- c(md, "", "A correlation near 1 means the two sets rank and size the effects alike. The slope is an ordinary least-squares fit of B on A, so the noise in A's own estimates pulls it below 1 (regression dilution), most at variants with little signal and most between harmonizations, whose noise is not shared: read a slope below 1 as attenuation, not as B's effects being smaller, and prefer the slope among the variants with P < 1e-6 in either set (pairs.tsv). \"both\" counts the loci of A that have a locus of B within the window.")
         }
         png_f <- paste0(opt$out_prefix, ".", t, ".", s, ".png")
         if (png_f %in% plots) md <- c(md, "", paste0("Manhattan and QQ plots side by side: `", basename(png_f), "`"))

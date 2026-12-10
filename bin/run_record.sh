@@ -158,6 +158,8 @@ RR_SWITCHES=(
     "CP_GENO|@job|PLINK 1 hard calls the common-practice engine reads (default HANDOFF_DIR/genotypes/cohort.hardcall.maf01; the naive merge-first route's post-imputation set for the naive arm of the 2 x 2)|any"
     "CP_DOSAGE_VCF||common-practice engine: per-chromosome dosage VCF template with {chr} (FORMAT/DS) for the association tests; empty = the hard calls of CP_GENO|any"
     "CP_COVARIATES|sex,age_at_diagnosis|common-practice engine: covariates besides the within-stratum PCs (numeric phenotype columns)|names0"
+    "CP_FACTOR_COVARIATES||common-practice engine: categorical covariates as 0/1 indicators against the reference level, column:reference_level or column:@largest (our FACTOR_COVARIATES syntax, e.g. cyto_risk:favorable); empty = none|factors"
+    "CP_COX_STRATA||common-practice engine, time-to-event: column the SPACox null model is stratified on (as our COX_STUDY_TERM=strata on study_group); empty = none. SAIGE has no strata: give the column to CP_FACTOR_COVARIATES for binary / quantitative traits|names0"
     "CP_N_PCS|5|common-practice engine: PCs computed within each stratum (plink2 --pca on LD-pruned SNPs) and added to CP_COVARIATES|int1"
     "CP_MIN_MAC|20|common-practice engine: minor allele count from which SAIGE / SPACox test a variant (SAIGE's --minMAC)|int1"
     "CP_KING_CUTOFF|0.0884|common-practice engine, time-to-event: one of each pair above this KING kinship removed before SPACox (plink2 --king-cutoff; SPACox assumes unrelated people)|num"

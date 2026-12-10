@@ -23,15 +23,17 @@ unset FAKE_SAIGE_HIT FAKE_SAIGE_BADALLELE CP_PRUNE_MAF
 Rscript "${REPO}/tests/toy/make_toy_plink.R" "${TD}/toy" 300 2200 duplicate >/dev/null 2>&1 || { bad "make_toy_plink.R failed"; echo "common_practice passed ${pass}, failed $((failn))"; exit 1; }
 # strata: AAA = every third sample (T001, T004, ...) and T_DUP (T001's duplicate); BBB = the rest
 awk 'BEGIN { OFS = "\t"; print "sample_id", "stratum" } { i++; s = ($2 == "T_DUP" || (i - 1) % 3 == 0) ? "AAA" : "BBB"; print $2, s }' "${TD}/toy.fam" > "${TD}/strata.tsv"
-# a survival trait with a planted effect: hazard x exp(0.9) per ALT allele (A) of chr5:30000:G:A; eoi_day 0.05,
-# three AAA samples (T004, T007, T010) end before it
-plink2 --bfile "${TD}/toy" --snp chr5:30000:G:A --export A --out "${TD}/hit" >/dev/null 2>&1
+# a survival trait with two planted effects: hazard x exp(0.9) per ALT allele (A) of chr5:30000:G:A (in AAA the counted
+# REF G is the minor allele) and of chr6:50000:G:A (ALT frequency 0.23 in AAA: the counted REF G is the MAJOR allele,
+# so SPACox recodes it and the wrapper must turn the sign back); eoi_day 0.05, three AAA samples (T004, T007, T010) end before it
+plink2 --bfile "${TD}/toy" --snps chr5:30000:G:A,chr6:50000:G:A --export A --out "${TD}/hit" >/dev/null 2>&1
 Rscript -e '
 suppressPackageStartupMessages(library(data.table)); a <- commandArgs(TRUE)
-ph <- fread(a[1]); r <- fread(a[2]); g <- 2 - r[[7]][match(ph$IID, r$IID)]           # the column counts REF G
-stopifnot(grepl("_G$", names(r)[7]))
+ph <- fread(a[1]); r <- fread(a[2])
+stopifnot(grepl("^chr5:30000:G:A_G$", names(r)[7]), grepl("^chr6:50000:G:A_G$", names(r)[8]))  # the columns count REF G
+g <- 2 - r[[7]][match(ph$IID, r$IID)]; g2 <- 2 - r[[8]][match(ph$IID, r$IID)]
 set.seed(7); n <- nrow(ph)
-t_ev <- rexp(n, 0.2 * exp(0.9 * ifelse(is.na(g), 0, g))); t_c <- runif(n, 2, 12)
+t_ev <- rexp(n, 0.2 * exp(0.9 * ifelse(is.na(g), 0, g) + 0.9 * ifelse(is.na(g2), 0, g2))); t_c <- runif(n, 2, 12)
 ph[, os_time := round(pmin(t_ev, t_c), 4) + 0.06]; ph[, os_event := as.integer(t_ev <= t_c)]
 ph[, eoi_day := 0.05]; ph[IID %in% c("T004", "T007", "T010"), os_time := 0.04]
 fwrite(ph, a[3], sep = "\t", quote = FALSE, na = "NA")' "${TD}/toy.phenotypes.tsv" "${TD}/hit.raw" "${TD}/surv.tsv" \
@@ -113,13 +115,47 @@ if [[ -s "${B}/AAA.sumstats.gz" ]]; then
 fi
 
 # ---- time-to-event trait, SPACox (toy package) -------------------------------------------------------------------
-S="${TD}/surv"
-out="$(R_LIBS="${TD}/lib" cp_run --pheno "${TD}/surv.tsv" --trait os --model survival --time_col os_time --event_col os_event \
+S="${TD}/surv"; REC="${TD}/spacox_record.txt"; rm -f "$REC"
+out="$(TOY_SPACOX_RECORD="$REC" R_LIBS="${TD}/lib" cp_run --pheno "${TD}/surv.tsv" --trait os --model survival --time_col os_time --event_col os_event \
        --time_origin eoi --eoi_col eoi_day --stratum AAA --out_dir "$S" --chroms 4-6)"; rc=$?
 if [[ $rc -eq 0 && -s "${S}/AAA.sumstats.gz" ]]; then
     top="$(zbody "${S}/AAA.sumstats.gz" | sed -n 2p | cut -f4,10)"
     awk -v b="${top#*$'\t'}" 'BEGIN { exit !(b > 0.3) }' && [[ "${top%%$'\t'*}" == chr5:30000:G:A ]] \
         && ok "SPACox: the planted variant is the top row with a positive effect per ALT allele (${top})" || bad "survival top: $top"
+    h2="$(zbody "${S}/AAA.sumstats.gz" | awk -F'\t' '$4 == "chr6:50000:G:A" { print $10, $12 }')"
+    awk -v x="$h2" 'BEGIN { split(x, a, " "); exit !(a[1] > 0.3 && a[2] < 0.01) }' \
+        && ok "SPACox: the planted variant whose counted allele is the MAJOR one (SPACox recodes it) keeps its positive effect per ALT (BETA P: ${h2})" || bad "survival major-allele hit: ${h2}"
+    # every row against an independent computation: the score of the ALT dose on the null model's martingale residuals
+    # (coxph with the same covariates, on the same samples) gives each row's sign; BETA = Stat / Var, SE = 1 / sqrt(Var)
+    # and P_TOTAL = p.value.spa of SPACox's raw output
+    chk="$(Rscript -e '
+suppressPackageStartupMessages({ library(data.table); library(survival) }); a <- commandArgs(TRUE)
+ss <- fread(cmd = paste("zcat", a[1], "| grep -v \"^##\""))
+ph <- fread(a[2]); ph[, IID := as.character(IID)]; k <- fread(a[3], header = FALSE)
+ph <- ph[IID %in% as.character(k$V2)]
+system2("plink2", c("--bfile", a[4], "--keep", a[3], "--chr", "4-6", "--export", "A", "--out", a[5]), stdout = FALSE, stderr = FALSE)
+g <- fread(paste0(a[5], ".raw")); g <- g[match(ph$IID, as.character(g$IID))]
+fit <- coxph(Surv(os_time, os_event) ~ sex + age_at_diagnosis + PC1 + PC2 + PC3, data = ph); R <- residuals(fit, type = "martingale")
+cols <- names(g)[-(1:6)]; id <- sub("_[^_]+$", "", cols); cnt <- sub("^.*_", "", cols); alt <- sapply(strsplit(id, ":"), `[`, 4)
+sc <- sapply(seq_along(cols), function(j) { x <- g[[cols[j]]]; x[is.na(x)] <- mean(x, na.rm = TRUE); if (cnt[j] != alt[j]) x <- 2 - x; sum((x - mean(x)) * R) })
+m <- merge(ss, data.table(ID = id, SC = sc), by = "ID")
+raw <- rbindlist(lapply(strsplit(a[6], ",")[[1]], fread)); m2 <- merge(m, raw[, .(ID = SNP, Stat, Var, p.value.spa)], by = "ID")
+cat("rows", nrow(m), "sign_off", sum(sign(m$BETA_TOTAL) != sign(m$SC) & abs(m$SC) > 1e-8),
+    "abs_ok", isTRUE(all.equal(abs(m2$BETA_TOTAL), abs(m2$Stat) / m2$Var, tolerance = 1e-6)),
+    "se_ok", isTRUE(all.equal(m2$SE_TOTAL, 1 / sqrt(m2$Var), tolerance = 1e-6)),
+    "p_ok", isTRUE(all.equal(m2$P_TOTAL, m2$p.value.spa, tolerance = 1e-6)), "\n")' \
+        "${S}/AAA.sumstats.gz" "${S}/AAA/work/tool.pheno.tsv" "${S}/AAA/work/s.keep" "${TD}/toy" "${TD}/surv_check" \
+        "$(ls "${S}"/AAA/raw/spacox.chr*.raw.tsv | paste -sd, -)" 2>&1)"
+    [[ "$chk" =~ ^rows\ ([0-9]+)\ sign_off\ 0\ abs_ok\ TRUE\ se_ok\ TRUE\ p_ok\ TRUE && ${BASH_REMATCH[1]} -gt 200 ]] \
+        && ok "SPACox, every row: the sign per ALT agrees with an independent score on the ALT dose; |BETA| = |Stat| / Var, SE = 1 / sqrt(Var), P_TOTAL = p.value.spa (${chk% *})" || bad "SPACox rows vs independent: $chk"
+    fl="$(grep '^formula' "$REC" | tail -1)"
+    for v in sex age_at_diagnosis PC1 PC2 PC3; do has "$fl" "$v" || fl="MISSING ${v}: ${fl}"; done
+    [[ "$fl" != MISSING* ]] && has "$fl" "Surv(" && ok "SPACox's null model: Surv(os_time, os_event) ~ sex + age_at_diagnosis + PC1..PC3 (what the toy package received)" || bad "SPACox formula: $fl"
+    gi="$(grep '^gids' "$REC" | tail -1 | cut -f2)"
+    n_null="$(awk -F'\t' '$1 == "n_null" { print $2 }' "${S}/AAA/run_counts.tsv")"
+    ngi="$(tr ',' '\n' <<< "$gi" | grep -c .)"; ndup="$(tr ',' '\n' <<< "$gi" | grep -cx 'T001\|T_DUP')"
+    [[ "$ngi" == 97 && "$n_null" == 97 && "$ndup" == 1 ]] \
+        && ok "time-to-event: SPACox is fitted on 97 samples (98 complete cases minus one of the duplicate pair T001 / T_DUP; exactly one of them is in)" || bad "SPACox samples: ${ngi} gids, n_null ${n_null}, T001/T_DUP present ${ndup}"
     rc_tab="$(cat "${S}/AAA/run_counts.tsv")"
     has "$rc_tab" "tool	spacox" && has "$rc_tab" "n_related_removed	1" && ok "time-to-event: one of the duplicate pair (T001 / T_DUP) removed before SPACox (KING > 0.0884)" || bad "king: $rc_tab"
     pr="$(cat "${S}/AAA/work/s.prepare.tsv")"
@@ -136,6 +172,76 @@ fi
 out="$(cp_run --pheno "${TD}/toy.phenotypes.tsv" --trait mrd --model binary --stratum AAA --out_dir "${TD}/small" --min_stratum_n 500)"; rc=$?
 [[ $rc -eq 0 && ! -e "${TD}/small/AAA.sumstats.gz" ]] && grep -q 'skipped_below_min_stratum_n' "${TD}/small/AAA/run_counts.tsv" \
     && ok "101 samples < --min_stratum_n 500: no table, run_counts.tsv says skipped_below_min_stratum_n, exit 0" || bad "min n: rc=$rc $(cat "${TD}/small/AAA/run_counts.tsv" 2>&1)"
+
+# ---- the validity floor, a rerun into the same directory, quantitative traits ------------------------------------
+V="${TD}/floor"
+out="$(cp_run --pheno "${TD}/toy.phenotypes.tsv" --trait mrd --model binary --stratum AAA --out_dir "$V" --chroms 21-22)"; rc=$?
+n1="$(zbody "${V}/AAA.sumstats.gz" 2>/dev/null | awk -F'\t' 'NR > 1 && $2 == 22 && $15 == 1' | wc -l)"
+out="$(cp_run --pheno "${TD}/toy.phenotypes.tsv" --trait mrd --model binary --stratum AAA --out_dir "$V" --chroms 22 --valid_events_min 1000000)"; rc2=$?
+n2="$(zbody "${V}/AAA.sumstats.gz" 2>/dev/null | awk -F'\t' 'NR > 1 && $15 == 1' | wc -l)"; nr="$(zbody "${V}/AAA.sumstats.gz" 2>/dev/null | tail -n +2 | wc -l)"
+[[ $rc -eq 0 && $rc2 -eq 0 && "$n1" -gt 0 && "$n2" == 0 && "$nr" -gt 0 ]] \
+    && ok "TESTABLE_TOTAL: ${n1} chr22 rows testable at the default floor, none when the expected events among carriers must reach 1e6" || bad "validity floor: rc=$rc/$rc2 testable ${n1} -> ${n2} of ${nr}"
+[[ ! -e "${V}/AAA/raw/saige_step2.chr21.txt" && -s "${V}/AAA/raw/saige_step2.chr22.txt" ]] \
+    && ok "a rerun into the same directory starts clean: no raw file of the earlier run's chr21 is left beside the new chr22" || bad "stale raw: $(ls "${V}/AAA/raw")"
+Q="${TD}/quant"
+out="$(cp_run --pheno "${TD}/toy.phenotypes.tsv" --trait wbc_dx_log10 --model quantitative --stratum AAA --out_dir "$Q" --chroms 22)"; rc=$?
+[[ $rc -eq 0 ]] && grep -qx -- '--invNormalize=TRUE' "${Q}/AAA/raw/saige_step1.fake_args" && grep -qx -- '--traitType=quantitative' "${Q}/AAA/raw/saige_step1.fake_args" \
+    && ok "quantitative trait: SAIGE step 1 with --traitType=quantitative --invNormalize=TRUE" || bad "quantitative: rc=$rc $(cat "${Q}/AAA/raw/saige_step1.fake_args" 2>&1) $(tail -3 <<< "$out")"
+grep -qx -- '--invNormalize=TRUE' "${B}/AAA/raw/saige_step1.fake_args" && bad "binary trait got --invNormalize" || ok "binary trait: no --invNormalize"
+
+# ---- categorical covariates and the Cox study strata (our engine's FACTOR_COVARIATES / COX_STUDY_TERM=strata) ----
+F="${TD}/factors"
+out="$(cp_run --pheno "${TD}/toy.phenotypes.tsv" --trait mrd --model binary --stratum AAA --out_dir "$F/bin" --chroms 22 --factor_covariates cyto_risk:favorable)"; rc=$?
+[[ $rc -eq 0 ]] && grep -qx -- '--covarColList=sex,age_at_diagnosis,cyto_risk_neutral,cyto_risk_unfavorable,PC1,PC2,PC3' "${F}/bin/AAA/raw/saige_step1.fake_args" \
+    && awk -F'\t' 'NR == 1 { for (i = 1; i <= NF; i++) h[$i] = i; next } { s += $h["cyto_risk_neutral"] + $h["cyto_risk_unfavorable"] } END { exit !(s > 0) }' "${F}/bin/AAA/work/tool.pheno.tsv" \
+    && ok "--factor_covariates cyto_risk:favorable: SAIGE gets cyto_risk_neutral and cyto_risk_unfavorable (0/1, favorable the reference)" || bad "factors binary: rc=$rc $(cat "${F}/bin/AAA/raw/saige_step1.fake_args" 2>&1) $(tail -3 <<< "$out")"
+out="$(cp_run --pheno "${TD}/toy.phenotypes.tsv" --trait mrd --model binary --stratum AAA --out_dir "$F/bad" --chroms 22 --covariates sex,cyto_risk)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "covariate cyto_risk is not numeric (give a categorical covariate with --factor_covariates cyto_risk:<reference level>)" \
+    && ok "a categorical column in --covariates: refused, naming --factor_covariates" || bad "categorical refusal: rc=$rc $out"
+out="$(cp_run --pheno "${TD}/toy.phenotypes.tsv" --trait mrd --model binary --stratum AAA --out_dir "$F/bad2" --chroms 22 --cox_strata protocol)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "--cox_strata is for a time-to-event trait" && ok "--cox_strata on a binary trait: refused (SAIGE has no strata)" || bad "cox_strata binary: rc=$rc $out"
+rm -f "$REC"
+out="$(TOY_SPACOX_RECORD="$REC" R_LIBS="${TD}/lib" cp_run --pheno "${TD}/surv.tsv" --trait os --model survival --time_col os_time --event_col os_event \
+       --stratum AAA --out_dir "$F/surv" --chroms 5 --factor_covariates cyto_risk:favorable --cox_strata protocol)"; rc=$?
+fl="$(grep '^formula' "$REC" 2>/dev/null | tail -1)"
+[[ $rc -eq 0 ]] && has "$fl" "cyto_risk_neutral" && has "$fl" "cyto_risk_unfavorable" && has "$fl" "strata(protocol)" && has "$fl" "PC3" \
+    && has "$(zcat "${F}/surv/AAA.sumstats.gz" | grep '^## covariates=')" "+ strata(protocol)" \
+    && ok "time-to-event: SPACox's null model takes the factor indicators and strata(protocol) (--cox_strata), recorded in ## covariates" || bad "factors survival: rc=$rc ${fl} $(tail -3 <<< "$out")"
+
+# ---- dosage VCFs (CP_DOSAGE_VCF): IID-only samples, IDs ".", contigs "21"/"22", more variants than the hard calls ----
+D="${TD}/dosage"; mkdir -p "$D/vcf"
+for t in bcftools tabix; do command -v "$t" >/dev/null || bad "${t} is not on PATH: the dosage-VCF checks below need it (bcftools also runs inside the fake SAIGE step 2)"; done
+for c in 21 22; do
+    plink2 --bfile "${TD}/toy" --chr "$c" --export vcf bgz vcf-dosage=DS id-paste=iid --out "$D/vcf/full.chr${c}" >/dev/null 2>&1
+    bcftools annotate -x ID -Oz -o "$D/vcf/toy.chr${c}.vcf.gz" "$D/vcf/full.chr${c}.vcf.gz" && tabix -f -p vcf "$D/vcf/toy.chr${c}.vcf.gz"
+done
+plink2 --bfile "${TD}/toy" --maf 0.3 --make-bed --out "$D/hard" >/dev/null 2>&1     # the hard-call set: fewer variants than the VCFs
+nv="$(for c in 21 22; do zcat "$D/vcf/toy.chr${c}.vcf.gz"; done | grep -vc '^#')"
+nh="$(awk '$1 == 21 || $1 == 22' "$D/hard.bim" | wc -l)"
+ctg="$(zcat "$D/vcf/toy.chr22.vcf.gz" | grep -v '^#' | head -1 | cut -f1,3)"; smp="$(zcat "$D/vcf/toy.chr22.vcf.gz" | grep -m1 '^#CHROM' | cut -f10)"
+[[ "$nv" -gt "$nh" && "$ctg" == "22	." && "$smp" == T001 ]] && ok "dosage VCFs staged: ${nv} variants (hard-call set ${nh}), contig 22, IDs '.', sample IDs without FID" || bad "staging: nv=$nv nh=$nh ctg=$ctg smp=$smp"
+dv_run() { bash "$G" --bfile "$D/hard" --strata_file "${TD}/strata.tsv" --covariates sex,age_at_diagnosis --n_pcs 3 --stratum AAA \
+           --chroms 21-22 --dosage_vcf "$D/vcf/toy.chr{chr}.vcf.gz" "$@" 2>&1; }
+out="$(R_LIBS="${TD}/lib" dv_run --pheno "${TD}/surv.tsv" --trait os --model survival --time_col os_time --event_col os_event --out_dir "$D/surv")"; rc=$?
+if [[ $rc -eq 0 && -s "$D/surv/AAA.sumstats.gz" ]]; then
+    nt="$(zbody "$D/surv/AAA.sumstats.gz" | tail -n +2 | wc -l)"; nid="$(zbody "$D/surv/AAA.sumstats.gz" | awk -F'\t' 'NR > 1 && $4 !~ /^chr2[12]:[0-9]+:[ACGT]+:[ACGT]+$/' | wc -l)"
+    nN="$(zbody "$D/surv/AAA.sumstats.gz" | awk -F'\t' 'NR > 1 { print $7 }' | sort -u | paste -sd, -)"
+    dn="$(awk -F'\t' '$1 == "n_null" { print $2 }' "$D/surv/AAA/run_counts.tsv")"
+    [[ "$nt" -gt "$nh" && "$nid" == 0 && "$nN" == "$dn" && "$dn" == 100 ]] && has "$(zcat "$D/surv/AAA.sumstats.gz" | grep '^## genotypes=')" "dosages (FORMAT/DS)" \
+        && ok "SPACox on dosage VCFs: ${nt} variants (more than the ${nh} hard calls), IDs chr:pos:ref:alt, N = the 100 samples SPACox analysed (101 minus one of the duplicate pair), from the VCF's own counts" || bad "dosage survival: nt=$nt nid=$nid N=$nN n_null=$dn"
+else
+    bad "SPACox on dosage VCFs: rc=$rc $(tail -4 <<< "$out")"
+fi
+out="$(FAKE_SAIGE_HIT=none dv_run --pheno "${TD}/toy.phenotypes.tsv" --trait mrd --model binary --out_dir "$D/bin")"; rc=$?
+if [[ $rc -eq 0 && -s "$D/bin/AAA.sumstats.gz" ]]; then
+    grep -qx -- '--chrom=22' "$D/bin/AAA/raw/saige_step2.chr22.txt.fake_args" && ok "SAIGE on dosage VCFs: --chrom=22, the VCF's own contig name (the .bim IDs say chr22)" || bad "SAIGE chrom: $(grep chrom "$D/bin/AAA/raw/saige_step2.chr22.txt.fake_args")"
+    nt="$(zbody "$D/bin/AAA.sumstats.gz" | tail -n +2 | wc -l)"
+    nbad="$(zbody "$D/bin/AAA.sumstats.gz" | awk -F'\t' 'NR > 1 { e = 0.05 * (($3 / 10000) % 7 - 3); d = $10 - e; if (d > 1e-9 || d < -1e-9 || $4 !~ /^chr2[12]:/) n++ } END { print n + 0 }')"
+    [[ "$nt" == "$nv" && "$nbad" == 0 ]] \
+        && ok "SAIGE on dosage VCFs: all ${nv} VCF variants, MarkerID '.' matched by position and alleles, every effect per ALT (a third written swapped)" || bad "dosage binary: ${nt} of ${nv} rows, ${nbad} wrong"
+else
+    bad "SAIGE on dosage VCFs: rc=$rc $(tail -4 <<< "$out")"
+fi
 
 # ---- the meta-analysis across strata ----------------------------------------------------------------------------
 M="${TD}/meta"; mkdir -p "$M/in" "$M/nosep"
@@ -217,6 +323,7 @@ if [[ $rc -eq 0 && -s "$C2/out/cmp.pairs.tsv" ]]; then
     chk="$(Rscript -e '
 suppressPackageStartupMessages(library(data.table)); a <- commandArgs(TRUE)
 ps <- fread(paste0(a[1], ".per_set.tsv")); pr <- fread(paste0(a[1], ".pairs.tsv")); x <- fread(a[2])
+x <- x[is.na(TESTABLE_TOTAL) | TESTABLE_TOTAL != 0]
 lam <- median(qchisq(x$P_TOTAL, 1, lower.tail = FALSE)) / qchisq(0.5, 1)
 r1 <- ps[stratum == "AAA" & set == "naive:common"]
 cat("lambda", isTRUE(abs(r1$lambda - lam) < 1e-9), "\n")
@@ -229,7 +336,7 @@ p4 <- pr[stratum == "AAA" & set_a == "naive:common" & set_b == "ours:ours"]
 cat("overlap", p4$loci_gw_a, p4$loci_gw_b, p4$loci_gw_shared, p4$loci_gw_only_b, p4$what_differs, "\n")
 cat("pairs", nrow(pr[stratum == "AAA"]), "\n")
 cat("meta", paste(ps[stratum == "META"]$status, collapse = ","), "\n")' "$C2/out/cmp" "${B}/AAA.sumstats.gz" 2>&1)"
-    has "$chk" "lambda TRUE" && ok "compare_2x2: lambda is the median chi-square of P_TOTAL over 0.455" || bad "c2 lambda: $chk"
+    has "$chk" "lambda TRUE" && ok "compare_2x2: lambda is the median chi-square of P_TOTAL over 0.455 (testable rows)" || bad "c2 lambda: $chk"
     has "$chk" "loci 1 1 1 2 | TRUE" && ok "compare_2x2: loci at 5e-8 per set (1, 1, 1, and 2 with the extra variant); the suggestive count includes them" || bad "c2 loci: $chk"
     has "$chk" "scaled 2 1 engine" && ok "compare_2x2: effects doubled -> slope 2, correlation 1; naive:common vs naive:ours differ in the engine" || bad "c2 scaled: $chk"
     has "$chk" "flip TRUE 1 1 1 harmonization" && ok "compare_2x2: the same variants written REF <-> ALT are matched and flipped (slope 1, r 1, all same direction)" || bad "c2 flip: $chk"
@@ -249,6 +356,12 @@ cat("meta", paste(ps[stratum == "META"]$status, collapse = ","), "\n")' "$C2/out
 else
     bad "compare_2x2: rc=$rc $(tail -4 <<< "$out")"
 fi
+# P = 0 (an underflowed top hit) is kept; a row its engine marked untestable is left out
+mkdir -p "$C2/z/mrd"
+zcat "${B}/AAA.sumstats.gz" | awk -F'\t' 'BEGIN { OFS = "\t" } /^##/ || $1 == "STRATUM" { print; next } $4 == "chr3:20000:G:A" { $12 = 0 } $4 == "chr9:500000:G:A" { $12 = 1e-15; $15 = 0 } { print }' | gzip > "$C2/z/mrd/AAA.sumstats.gz"
+out="$(Rscript "$CMP" --sets "naive:common=$C2/nc,ours:ours=$C2/z" --strata AAA --out_prefix "$C2/outz/cmp" 2>&1)"; rc=$?
+zr="$(awk -F'\t' 'NR == 1 { for (i = 1; i <= NF; i++) h[$i] = i; next } $h["set"] == "ours:ours" { print $h["n_p_zero"], $h["n_loci_gw"], $h["top_variant"] }' "$C2/outz/cmp.per_set.tsv" 2>&1)"
+[[ $rc -eq 0 && "$zr" == "1 1 3:20000" ]] && ok "compare_2x2: a P of 0 is kept (counted in n_p_zero, still the top locus); an untestable row at P 1e-15 is not a locus" || bad "c2 P=0 / testable: rc=$rc ${zr} $(tail -2 <<< "$out")"
 out="$(Rscript "$CMP" --sets "$SETS" --strata AAA,META --out_prefix "$C2/out2/cmp" 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "set naive:ours, trait mrd: stratum META has no table ($C2/no/mrd/POOLED.ivw_descriptive.sumstats.gz)" \
     && ok "compare_2x2: a stratum named with --strata that a set lacks: refused, naming the set and the file" || bad "c2 strata refusal: rc=$rc $out"

@@ -184,8 +184,15 @@ workflow GWAS_WORKFLOW {
         // quantitative; meta.model or meta.binary) or SPACox (meta.model == 'survival', time_col / event_col), with
         // params.cp_covariates + params.cp_n_pcs PCs within the stratum; then per trait the fixed-effect IVW across
         // strata (meta_analyze_strata.R --se_source params.cp_meta_se). Same columns as our engine's tables.
+        // the SAIGE image has no SPACox: a survival trait needs params.cp_spacox_container (refused here, not per task)
+        ch_cp_input = ch_gwas_input.map { row ->
+            if (row[0].model == 'survival' && !params.cp_spacox_container)
+                error("gwas_tool 'common_practice': trait ${row[0].trait} is time-to-event, and the SAIGE image has no SPACox; " +
+                      "set params.cp_spacox_container to an image with R, survival, SPACox and plink2")
+            row
+        }
         COMMON_PRACTICE_GWAS(
-            ch_gwas_input,
+            ch_cp_input,
             params.cp_covariates,
             params.cp_n_pcs,
             time_col ?: '',

@@ -11,13 +11,20 @@
 #
 #   common_practice.R prepare  --pheno F --fam F --trait T --model binary|quantitative|survival
 #                              [--time_col C --event_col C --time_origin diagnosis|eoi --eoi_col C]
-#                              --covariates a,b [--strata_file F --stratum S] --out_prefix P
+#                              --covariates a,b [--factor_covariates col:ref|col:@largest,...] [--cox_strata C]
+#                              [--strata_file F --stratum S] --out_prefix P
 #       -> P.keep (FID IID: the stratum's genotyped samples with every column the model needs; complete cases),
 #          P.events.keep (the cases / events among them; binary and survival), P.pheno.tsv (IID, the outcome
-#          column(s), the covariates; survival time from the origin), P.prepare.tsv (counts)
+#          column(s), the covariates; survival time from the origin), P.covariates.txt (the covariate names the tools
+#          get: --covariates, then each factor's 0/1 indicator columns <col>_<level>), P.prepare.tsv (counts)
+#       --factor_covariates: categorical columns as 0/1 indicators against the reference level (the syntax of our
+#       engine's FACTOR_COVARIATES: cyto_risk:favorable; col:@largest = the level with the most analysed samples).
+#       --cox_strata (survival only): a column the Cox null model is stratified on (SPACox's formula + strata(C), as our
+#       engine's COX_STUDY_TERM=strata on study_group); kept in P.pheno.tsv as text.
 #   common_practice.R add_pcs  --pheno P.pheno.tsv --eigenvec F --n_pcs K --out F
 #       -> the tool's phenotype file: P.pheno.tsv + PC1..PCK from plink2 --pca (within the stratum)
-#   common_practice.R convert  --tool saige|spacox --raw F[,F...] [--orient F[,F...]] --counts F --counts_events F
+#   common_practice.R convert  --tool saige|spacox --raw F[,F...] [--orient F[,F...]] --counts F[,F...] --counts_events F[,F...]
+#                              [--id_prefix chr|none]
 #                              --stratum S --model M --n_events K --valid_mac_min 20 --valid_events_min 1
 #                              --meta key=value [--meta ...] --output OUT.sumstats.gz
 #       -> the standard table: STRATUM CHR POS ID REF ALT N MAC_STRATUM EAF BETA_TOTAL SE_TOTAL P_TOTAL P_TOTAL_NORMAL
@@ -26,7 +33,12 @@
 # Alleles: every effect is per ALT, the ALT of the variant ID chr:pos:ref:alt (the bundle's .bim IDs; the naive
 # route's IDs are set the same way). SAIGE's Allele2 and the counted allele of plink2 --export A are read from the
 # tools' own output and turned to ALT; a row whose alleles match neither orientation is dropped and counted
-# (## allele_mismatch=). Nothing is guessed from column order.
+# (## allele_mismatch=). Nothing is guessed from column order. With dosage VCFs (--dosage_vcf of the shell script) the
+# counts come from the same VCFs, their IDs set to <id_prefix><chr>:<pos>:<ref>:<alt>; a SAIGE MarkerID that is not
+# one of them (an rsID, ".") is matched by CHR, POS and its two alleles in either order (--id_prefix).
+# SPACox: it may code a variant on its minor allele, so the sign of its Stat is turned to the counted allele by comparing
+# its MAF with the counted allele's frequency on the same samples (FREQ_COUNTED of run_spacox.R); only at a frequency of
+# 0.5, where the two cannot be told apart, the sign of the wrapper's own score on the counted dose (STAT_COUNTED) decides.
 # ============================================================================
 suppressPackageStartupMessages(library(data.table))
 local({
@@ -89,15 +101,47 @@ if (mode == "prepare") {
         if (model == "binary" && any(!is.na(y) & !y %in% c(0, 1))) stop("prepare: binary trait ", trait, " must be 0/1")
         out <- data.table(IID = ph[[idc]], y = y); setnames(out, "y", trait); outcome <- trait
     }
+    fspec <- splitc(opt$factor_covariates)
+    fcols <- sub(":.*$", "", fspec); fref <- ifelse(grepl(":", fspec), sub("^[^:]*:", "", fspec), "@largest")
+    if (any(!nzchar(fcols) | !nzchar(fref))) stop("prepare: --factor_covariates takes col:reference_level or col:@largest (got ", opt$factor_covariates, ")")
+    covs <- setdiff(covs, fcols)            # a factor named in --covariates too is coded as a factor
     for (c in covs) {
         if (!c %in% names(ph)) stop("prepare: covariate ", c, " is not in the phenotype file")
         v <- suppressWarnings(as.numeric(ph[[c]]))
         if (any(is.na(v) & !is.na(ph[[c]]) & nzchar(ph[[c]]) & ph[[c]] != "NA"))
-            stop("prepare: covariate ", c, " is not numeric (the common-practice route takes numeric covariates; code a categorical one as 0/1 columns)")
+            stop("prepare: covariate ", c, " is not numeric (give a categorical covariate with --factor_covariates ", c, ":<reference level>)")
         out[, (c) := v]
+    }
+    na_txt <- function(v) { v[!is.na(v) & (!nzchar(v) | v == "NA")] <- NA; v }
+    for (c in fcols) {
+        if (!c %in% names(ph)) stop("prepare: factor covariate ", c, " is not in the phenotype file")
+        out[, (paste0(".f.", c)) := na_txt(ph[[c]])]
+    }
+    sc <- opt$cox_strata
+    if (!is.null(sc) && nzchar(sc)) {
+        if (model != "survival") stop("prepare: --cox_strata is for a survival trait only (give ", sc, " to a binary or quantitative trait with --factor_covariates)")
+        if (!sc %in% names(ph)) stop("prepare: --cox_strata column ", sc, " is not in the phenotype file")
+        if (sc %in% names(out)) stop("prepare: --cox_strata ", sc, " is also a covariate or outcome")
+        out[, (sc) := na_txt(ph[[sc]])]
     }
     cc <- complete.cases(out)
     cnt$complete_cases <- sum(cc); out <- out[cc]
+    # the factors as 0/1 indicators on the analysed samples (complete cases); the reference level gets none
+    ind_names <- character()
+    for (j in seq_along(fcols)) {
+        c <- fcols[j]; v <- out[[paste0(".f.", c)]]; tab <- sort(table(v), decreasing = TRUE)
+        ref <- if (fref[j] == "@largest") names(tab)[1] else fref[j]
+        if (!ref %in% names(tab)) stop("prepare: factor covariate ", c, ": reference level '", ref, "' is not among the analysed samples' levels (",
+                                       paste(names(tab), collapse = ", "), ")")
+        for (lv in setdiff(sort(names(tab)), ref)) {
+            nm <- make.names(paste0(c, "_", lv))
+            if (nm %in% names(out)) stop("prepare: factor covariate ", c, ": indicator column ", nm, " already exists")
+            out[, (nm) := as.integer(v == lv)]; ind_names <- c(ind_names, nm)
+        }
+        cnt[[paste0("factor_", c)]] <- paste0("reference ", ref, "; ", paste(sprintf("%s=%d", names(tab), as.integer(tab)), collapse = " "))
+        out[, (paste0(".f.", c)) := NULL]
+    }
+    writeLines(c(covs, ind_names), paste0(opt$out_prefix, ".covariates.txt"))
     fid <- fam$V1[match(out$IID, fam$V2)]
     fwrite(data.table(FID = fid, IID = out$IID), paste0(opt$out_prefix, ".keep"), sep = "\t", col.names = FALSE, quote = FALSE)
     if (model != "quantitative") {
@@ -136,44 +180,64 @@ if (mode == "convert") {
         if (length(p) < 4) stop("convert: variant IDs must be chr:pos:ref:alt (e.g. ", id[1], ")")
         list(REF = p[[3]], ALT = p[[4]])
     }
-    # the tool's raw output, oriented to ALT
-    if (tool == "saige") {
-        raw <- rbindlist(lapply(splitc(need("raw")), fread), fill = TRUE)
-        miss <- setdiff(c("CHR", "POS", "MarkerID", "Allele1", "Allele2", "BETA", "SE", "p.value"), names(raw))
-        if (length(miss)) stop("convert: SAIGE output lacks ", paste(miss, collapse = ", "))
-        r <- raw[, .(ID = as.character(MarkerID), A1 = Allele1, A2 = Allele2, BETA = as.numeric(BETA), SE = as.numeric(SE),
-                     P = as.numeric(p.value), P_NORMAL = if ("p.value.NA" %in% names(raw)) as.numeric(p.value.NA) else NA_real_)]
-        a <- split_id(r$ID); r[, `:=`(REF = a$REF, ALT = a$ALT)]
-        r[, orient := fifelse(A2 == ALT & A1 == REF, 1L, fifelse(A2 == REF & A1 == ALT, -1L, NA_integer_))]
-    } else if (tool == "spacox") {
-        raw <- rbindlist(lapply(splitc(need("raw")), fread), fill = TRUE)
-        orient <- rbindlist(lapply(splitc(need("orient")), fread), fill = TRUE)
-        miss <- setdiff(c("SNP", "p.value.spa", "p.value.norm", "Stat", "Var"), names(raw))
-        if (length(miss)) stop("convert: SPACox output lacks ", paste(miss, collapse = ", "))
-        r <- raw[, .(ID = as.character(SNP), Stat = as.numeric(Stat), Var = as.numeric(Var), P = as.numeric(p.value.spa), P_NORMAL = as.numeric(p.value.norm))]
-        r <- merge(r, orient[, .(ID = as.character(ID), COUNTED, STAT_COUNTED)], by = "ID", all.x = TRUE, sort = FALSE)
-        a <- split_id(r$ID); r[, `:=`(REF = a$REF, ALT = a$ALT)]
-        # SPACox reports the score on its own coding of the genotype (it may count the minor allele); the wrapper's
-        # score on the COUNTED allele gives the sign, the magnitude is SPACox's: one-step BETA = Stat / Var, SE = 1 / sqrt(Var)
-        r[, orient := fifelse(!is.na(COUNTED) & COUNTED == ALT, 1L, fifelse(!is.na(COUNTED) & COUNTED == REF, -1L, NA_integer_))]
-        r[, BETA := sign(STAT_COUNTED) * abs(Stat) / Var]
-        r[, SE := 1 / sqrt(Var)]
-    } else stop("convert: --tool must be saige or spacox")
-    n_raw <- nrow(r); n_mis <- sum(is.na(r$orient))
-    if (n_mis > 0) cat("convert: ", n_mis, " row(s) whose alleles match neither REF/ALT of their ID: dropped\n", sep = "")
-    r <- r[!is.na(orient)]
-    r[, BETA := BETA * orient]
     # genotype counts on the analysed samples (plink2 --geno-counts), oriented to the ID's ALT
-    gc <- function(f) {
-        g <- fread(f); setnames(g, sub("^#", "", names(g)))
+    gc <- function(fs) {
+        g <- rbindlist(lapply(splitc(fs), function(f) { x <- fread(f); setnames(x, sub("^#", "", names(x))); x }), fill = TRUE)
         need_cols <- c("ID", "REF", "ALT", "HOM_REF_CT", "HET_REF_ALT_CTS", "TWO_ALT_GENO_CTS")
-        if (!all(need_cols %in% names(g))) stop("convert: ", f, " is not plink2 --geno-counts output (needs ", paste(need_cols, collapse = " "), ")")
+        if (!all(need_cols %in% names(g))) stop("convert: ", fs, " is not plink2 --geno-counts output (needs ", paste(need_cols, collapse = " "), ")")
+        g <- g[!duplicated(ID)]
         a <- split_id(g$ID)
         same <- g$ALT == a$ALT
         g[, .(ID, HOM_REF = fifelse(same, as.numeric(HOM_REF_CT), as.numeric(TWO_ALT_GENO_CTS)), HET = as.numeric(HET_REF_ALT_CTS),
               HOM_ALT = fifelse(same, as.numeric(TWO_ALT_GENO_CTS), as.numeric(HOM_REF_CT)))]
     }
     ca <- gc(need("counts"))
+    # the tool's raw output, oriented to ALT
+    if (tool == "saige") {
+        raw <- rbindlist(lapply(splitc(need("raw")), fread, colClasses = list(character = c("MarkerID", "Allele1", "Allele2", "CHR"))), fill = TRUE)
+        miss <- setdiff(c("CHR", "POS", "MarkerID", "Allele1", "Allele2", "BETA", "SE", "p.value"), names(raw))
+        if (length(miss)) stop("convert: SAIGE output lacks ", paste(miss, collapse = ", "))
+        r <- raw[, .(ID = as.character(MarkerID), CHR = as.character(CHR), POS = as.character(POS), A1 = Allele1, A2 = Allele2, BETA = as.numeric(BETA), SE = as.numeric(SE),
+                     P = as.numeric(p.value), P_NORMAL = if ("p.value.NA" %in% names(raw)) as.numeric(p.value.NA) else NA_real_)]
+        if (!is.null(opt$id_prefix)) {
+            # a MarkerID the counts do not have (an rsID or "." of a VCF): CHR:POS and the two alleles, in either order
+            px <- if (opt$id_prefix == "none") "" else opt$id_prefix
+            base <- paste0(px, sub("^chr", "", r$CHR), ":", r$POS, ":")
+            f1 <- paste0(base, r$A1, ":", r$A2); f2 <- paste0(base, r$A2, ":", r$A1)
+            re <- !r$ID %chin% ca$ID
+            r[re, ID := fifelse(f1[re] %chin% ca$ID, f1[re], fifelse(f2[re] %chin% ca$ID, f2[re], ID))]
+            cat("convert: ", sum(re), " SAIGE MarkerID(s) not in the counts matched by CHR:POS and alleles: ", sum(re & r$ID %chin% ca$ID), "\n", sep = "")
+        }
+        bad_id <- lengths(strsplit(r$ID, ":", fixed = TRUE)) < 4
+        if (any(bad_id)) {
+            if (is.null(opt$id_prefix)) stop("convert: variant IDs must be chr:pos:ref:alt (e.g. ", r$ID[bad_id][1], ")")
+            r <- r[!bad_id]; cat("convert: ", sum(bad_id), " SAIGE row(s) with no counted variant at their position and alleles: dropped\n", sep = "")
+        }
+        a <- split_id(r$ID); r[, `:=`(REF = a$REF, ALT = a$ALT)]
+        r[, orient := fifelse(A2 == ALT & A1 == REF, 1L, fifelse(A2 == REF & A1 == ALT, -1L, NA_integer_))]
+    } else if (tool == "spacox") {
+        raw <- rbindlist(lapply(splitc(need("raw")), fread), fill = TRUE)
+        orient <- rbindlist(lapply(splitc(need("orient")), fread), fill = TRUE)
+        miss <- setdiff(c("SNP", "MAF", "p.value.spa", "p.value.norm", "Stat", "Var"), names(raw))
+        if (length(miss)) stop("convert: SPACox output lacks ", paste(miss, collapse = ", "))
+        r <- raw[, .(ID = as.character(SNP), MAF = as.numeric(MAF), Stat = as.numeric(Stat), Var = as.numeric(Var), P = as.numeric(p.value.spa), P_NORMAL = as.numeric(p.value.norm))]
+        if (!"FREQ_COUNTED" %in% names(orient)) stop("convert: ", opt$orient, " has no FREQ_COUNTED column (written by bin/run_spacox.R)")
+        r <- merge(r, orient[, .(ID = as.character(ID), COUNTED, STAT_COUNTED, FREQ_COUNTED)], by = "ID", all.x = TRUE, sort = FALSE)
+        a <- split_id(r$ID); r[, `:=`(REF = a$REF, ALT = a$ALT)]
+        # SPACox's Stat is the score of ITS coding of the genotype: the counted dose, or 2 - dose when it recodes to the
+        # minor allele. Which one it used shows in its MAF: the counted allele's frequency, or one minus it.
+        r[, coded := fifelse(abs(MAF - FREQ_COUNTED) + 1e-6 < abs(MAF - (1 - FREQ_COUNTED)), 1,
+                     fifelse(abs(MAF - (1 - FREQ_COUNTED)) + 1e-6 < abs(MAF - FREQ_COUNTED), -1,
+                             fifelse(sign(Stat) == sign(STAT_COUNTED), 1, -1)))]
+        r[, orient := fifelse(!is.na(COUNTED) & COUNTED == ALT, 1L, fifelse(!is.na(COUNTED) & COUNTED == REF, -1L, NA_integer_))]
+        # one-step estimate per counted allele: BETA = Stat / Var, SE = 1 / sqrt(Var)
+        r[, BETA := coded * Stat / Var]
+        r[, SE := 1 / sqrt(Var)]
+    } else stop("convert: --tool must be saige or spacox")
+    n_raw <- nrow(r); n_mis <- sum(is.na(r$orient))
+    if (n_mis > 0) cat("convert: ", n_mis, " row(s) whose alleles match neither REF/ALT of their ID: dropped\n", sep = "")
+    r <- r[!is.na(orient)]
+    r[, BETA := BETA * orient]
     r <- merge(r, ca, by = "ID", all.x = TRUE, sort = FALSE)
     if (any(is.na(r$HET))) stop("convert: ", sum(is.na(r$HET)), " tested variant(s) have no genotype counts (e.g. ", r$ID[is.na(r$HET)][1], ")")
     r[, N := HOM_REF + HET + HOM_ALT]

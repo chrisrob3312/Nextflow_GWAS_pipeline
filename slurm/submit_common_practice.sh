@@ -12,7 +12,7 @@
 # Per GrafAnc stratum: SAIGE (binary and quantitative traits: step 1 null GLMM with the GRM of LD-pruned SNPs, step 2
 # saddlepoint tests) or SPACox (time-to-event, after one of each related pair is removed), with CP_COVARIATES (this
 # study: sex, age at diagnosis) and CP_N_PCS PCs computed within the stratum; then, per trait, a fixed-effect IVW
-# meta-analysis across the strata (METAL-equivalent). The tables have our engine's columns (docs/SUMSTATS_SCHEMA.md,
+# meta-analysis across the strata (METAL's STDERR weighting; a variant needs 2 contributing strata). The tables have our engine's columns (docs/SUMSTATS_SCHEMA.md,
 # --assoc_model standard), so bin/compare_2x2.R and every reader downstream take them as they are.
 #
 #   sbatch <site args> slurm/submit_common_practice.sh <stratum> <trait> <model>     one stratum x trait (all chromosomes)
@@ -95,10 +95,14 @@ CMD=(bash "${SCRIPT_DIR}/bin/common_practice_gwas.sh"
     --min_stratum_n "${MIN_STRATUM_N:-$(rr_default MIN_STRATUM_N)}"
     --valid_mac_min "${VALID_MAC_MIN:-$(rr_default VALID_MAC_MIN)}" --valid_events_min "${VALID_EVENTS_MIN:-$(rr_default VALID_EVENTS_MIN)}"
     --threads "${THREADS}")
+CP_FACTOR_COVARIATES="${CP_FACTOR_COVARIATES-$(rr_default CP_FACTOR_COVARIATES)}"
+[[ -n "${CP_FACTOR_COVARIATES}" ]] && CMD+=(--factor_covariates "${CP_FACTOR_COVARIATES}")
 [[ "${STRATUM}" != POOLED ]] && CMD+=(--strata_file "${STRATA_FILE}")     # POOLED: every sample, no stratum restriction
 if [[ "${MODEL}" == survival ]]; then
     CMD+=(--time_col "$(trait_time_col "${TRAIT}")" --event_col "$(trait_event_col "${TRAIT}")"
           --time_origin "${TIME_ORIGIN:-$(rr_default TIME_ORIGIN)}" --eoi_col "${EOI_COL:-$(rr_default EOI_COL)}")
+    CP_COX_STRATA="${CP_COX_STRATA-$(rr_default CP_COX_STRATA)}"
+    [[ -n "${CP_COX_STRATA}" ]] && CMD+=(--cox_strata "${CP_COX_STRATA}")
 fi
 [[ -n "${CP_DOSAGE_VCF}" ]] && CMD+=(--dosage_vcf "${CP_DOSAGE_VCF}")
 

@@ -22,25 +22,33 @@ What a typical multi-ancestry GWAS does, in each GrafAnc stratum.
      assumes unrelated people.
    - Binary traits: everyone is kept, and SAIGE's GRM models the relatives.
 4. **Covariates.** `CP_N_PCS` (default 5) PCs computed within the stratum from the pruned SNPs, plus `CP_COVARIATES`
-   (default sex and age at diagnosis).
+   (default sex and age at diagnosis; numeric columns), plus `CP_FACTOR_COVARIATES` (categorical columns as 0/1
+   indicators against a reference level, our `FACTOR_COVARIATES` syntax, e.g. `cyto_risk:favorable`; default none).
+   Time-to-event traits can also stratify the Cox null model on a column with `CP_COX_STRATA` (e.g. `study_group`,
+   as our `COX_STUDY_TERM=strata`; default none). SAIGE has no strata, so for binary and quantitative traits a study
+   term goes in as a factor.
 5. **Tests.**
    - Binary (MRD) and quantitative traits: SAIGE.
-     - Step 1: the null GLMM, with the GRM from the pruned SNPs and LOCO.
+     - Step 1: the null GLMM, with the GRM from the pruned SNPs and LOCO; quantitative traits with
+       `--invNormalize=TRUE` (SAIGE's recommendation for quantitative traits).
      - Step 2: SPA tests per chromosome, with Firth for binary traits, `--minMAC 20`.
    - Time-to-event traits (EFS, OS, relapse): SPACox per chromosome. Time can start at diagnosis or at the end of
      induction, as in our engine (`TIME_ORIGIN` / `EOI_COL`).
 6. **Saving.** The tools' raw output is saved first, in `<stratum>/raw/`. It is then turned into a table with our
    engine's standard columns, `<stratum>.sumstats.gz` (`docs/SUMSTATS_SCHEMA.md`).
 7. **Meta-analysis.** Per trait, a fixed-effect inverse-variance meta-analysis across the strata:
-   `meta_analyze_strata.R --method fixed --se_source model`. This is METAL's STDERR scheme, weighting each stratum by
-   its model SE. The result is `POOLED.ivw_descriptive.sumstats.gz`.
+   `meta_analyze_strata.R --method fixed --se_source model`. This is METAL's STDERR weighting: each stratum weighted by
+   1 / SE^2 of its model SE, pooled beta = sum(w b) / sum(w), SE = sqrt(1 / sum(w)), with Cochran's Q and I^2. One
+   difference from METAL: a variant that only one stratum tests gets no pooled estimate (NA), where METAL would report
+   that stratum's estimate. Both engines are pooled by the same script, so the comparison is not affected. The result
+   is `POOLED.ivw_descriptive.sumstats.gz`.
 
 | piece | file |
 |---|---|
 | one stratum x one trait | `bin/common_practice_gwas.sh` (helpers: `bin/common_practice.R` prepare / add_pcs / convert, `bin/run_spacox.R`) |
 | SLURM | `slurm/submit_common_practice.sh <stratum> <trait> <model>`, then `... meta <trait> [strata]` |
 | Nextflow | `modules/local/common_practice/main.nf` (`COMMON_PRACTICE_GWAS`, `COMMON_PRACTICE_META`), with `--gwas_tool common_practice` |
-| settings | `CP_GENO`, `CP_DOSAGE_VCF`, `CP_COVARIATES`, `CP_N_PCS`, `CP_MIN_MAC`, `CP_KING_CUTOFF`, `CP_CHROMS`, `CP_META_SE` (`bin/run_record.sh`); Nextflow `params.cp_*` |
+| settings | `CP_GENO`, `CP_DOSAGE_VCF`, `CP_COVARIATES`, `CP_FACTOR_COVARIATES`, `CP_COX_STRATA`, `CP_N_PCS`, `CP_MIN_MAC`, `CP_KING_CUTOFF`, `CP_CHROMS`, `CP_META_SE` (`bin/run_record.sh`); Nextflow `params.cp_*` |
 | comparison | `bin/compare_2x2.R` |
 | tests | `tests/test_common_practice.sh` (in `tests/test_chassis.sh`), fakes in `tests/fakes_saige/` |
 
@@ -49,7 +57,10 @@ What a typical multi-ancestry GWAS does, in each GrafAnc stratum.
 - plink2.
 - For binary and quantitative traits, SAIGE: `step1_fitNULLGLMM.R` and `step2_SPAtests.R`, either on PATH or set with
   `SAIGE_STEP1` / `SAIGE_STEP2` (for example, wrappers that run the `wzhou88/saige:1.3.0` image).
-- For time-to-event traits, the R package SPACox.
+- For time-to-event traits, the R package SPACox. In Nextflow these tasks run in `params.cp_spacox_container` (the
+  SAIGE image has no SPACox); a survival trait is refused while it is empty. The Nextflow route passes
+  `params.time_origin` / `params.eoi_col` (the SLURM route's `TIME_ORIGIN` / `EOI_COL`) and `params.cp_cox_strata`, and
+  no strata file: each task gets one ancestry's genotypes from the per-ancestry split upstream.
 
 A missing tool stops the run before anything is computed, with a message that names the tool. Neither SAIGE nor SPACox
 is in `envs/` yet; that is a decision for the owner (below).
@@ -63,10 +74,19 @@ MAC_STRATUM EAF BETA_TOTAL SE_TOTAL P_TOTAL P_TOTAL_NORMAL EV_CARRIER_TOTAL TEST
   A row whose alleles match neither order is dropped and counted in `## allele_mismatch=`.
 - **P_TOTAL** is the tool's saddlepoint p.
 - **P_TOTAL_NORMAL** is its normal-approximation p.
-- **N, MAC_STRATUM, EAF and EV_CARRIER_TOTAL** come from plink2's genotype counts of the analysed samples.
+- **N, MAC_STRATUM, EAF and EV_CARRIER_TOTAL** come from plink2's genotype counts of the analysed samples, read from
+  the genotypes the test read: the hard calls, or with `CP_DOSAGE_VCF` the same dosage VCFs (hard calls from the
+  dosages), so the VCF's variant set need not match `CP_GENO`.
+- **Dosage VCFs** (`CP_DOSAGE_VCF`): samples are matched on IID (plink2 imports a VCF without FIDs); every variant gets
+  an ID in the `.bim`'s style (`chr22:pos:ref:alt`), so rsIDs or `.` in the VCF do not matter; a SAIGE row whose
+  MarkerID is not such an ID is matched by CHR, POS and its two alleles. SAIGE's `--chrom` is the contig name the VCF
+  itself uses (`22` or `chr22`). The VCFs need a `.csi` or `.tbi` index.
 - **TESTABLE_TOTAL** uses our validity floor (`VALID_MAC_MIN`, `VALID_EVENTS_MIN`).
 - **BETA and SE for SPACox.** SPACox reports only a score statistic. BETA is the one-step score estimate, `Stat / Var`,
-  and SE is `1 / sqrt(Var)`. This is the same estimate our engine's score tests report.
+  and SE is `1 / sqrt(Var)`. This is the same estimate our engine's score tests report. SPACox may code a variant on
+  its minor allele, so the sign is turned to the counted allele by comparing SPACox's `MAF` with the counted allele's
+  frequency on the same samples; only at a frequency of exactly 0.5 does the wrapper's own score on the counted dose
+  decide.
 
 ## The comparison (`bin/compare_2x2.R`)
 
@@ -163,10 +183,18 @@ This is the naive harmonization of the owner's design.
 
 ## Decisions for the owner
 
-1. **Covariates.** The common-practice engine uses sex, age at diagnosis and PCs, as the design says. Our engine uses
-   the bundle's covariate list, which may also include WBC and cytogenetic risk.
-   - For a pure engine contrast, set `CP_COVARIATES` to our list.
-   - For "what practice would publish", keep sex and age.
+1. **Covariates.** The common-practice engine uses sex, age at diagnosis and PCs, as the design says. Our engine's
+   model is larger: the handoff contract fixes the covariates as `sex`, `age_at_diagnosis`, `wbc_dx_log10` and
+   `cyto_risk` (categorical, coded against `favorable`), plus the bundle's PCs; survival traits add
+   `COX_STUDY_TERM=strata` (the Cox model stratified on `study_group`) and `COX_EXTRA_COVARIATES` (`mrd_level`).
+   - For "what practice would publish", keep sex and age (the default).
+   - For the closest engine contrast: `CP_COVARIATES=sex,age_at_diagnosis,wbc_dx_log10` and
+     `CP_FACTOR_COVARIATES=cyto_risk:favorable`; for survival traits also `CP_COX_STRATA=study_group` and `mrd_level` in
+     `CP_COVARIATES`; for binary and quantitative traits a study term only as a factor
+     (`CP_FACTOR_COVARIATES=cyto_risk:favorable,study_group:@largest`), since SAIGE has no strata.
+   - Differences that remain even then: the common-practice route computes its PCs within each stratum (plink2 on
+     pruned SNPs; our engine uses the bundle's PC-AiR PCs), and it handles relatives its own way (SAIGE's GRM; KING
+     removal before SPACox).
    - Which one goes in the paper?
 2. **Hard calls or dosages.** The default tests hard calls (`CP_GENO`), as our engine's total-dose test does on the
    bundle. `CP_DOSAGE_VCF` lets SAIGE / SPACox read imputed dosages instead, which is common practice.
