@@ -45,11 +45,16 @@ opt <- parse_args(OptionParser(option_list = list(
     make_option("--strata_skipped", type = "character", default = "",
                 help = "Strata left out because they were skipped (below MIN_STRATUM_N); recorded in the header only"),
     make_option("--output", type = "character", default = "POOLED.ivw_descriptive.sumstats.gz"),
-    make_option("--threads", type = "integer", default = 4)
+    make_option("--threads", type = "integer", default = 4),
+    make_option("--se_source", type = "character", default = "auto",
+                help = paste("The SE each stratum is weighted by: auto (SE_P_* when every stratum has them, else the model SE),",
+                             "p (SE_P_*, required in every stratum) or model (SE_TOTAL / SE_<anc> whatever the tables carry:",
+                             "METAL's STDERR scheme, the common-practice route of the 2 x 2 comparison, 10 Dec 2026) [default: auto]"))
 )))
 
 setDTthreads(opt$threads)
 if (!opt$method %in% c("random", "fixed")) stop("--method must be random or fixed")
+if (!opt$se_source %in% c("auto", "p", "model")) stop("--se_source must be auto, p or model")
 has_metafor <- requireNamespace("metafor", quietly = TRUE)
 strata <- strsplit(opt$strata, ",")[[1]]
 method_label <- if (opt$method == "fixed") "IVW fixed effect" else if (has_metafor) "random effects (metafor REML)" else
@@ -95,9 +100,10 @@ has_total <- all(c("BETA_TOTAL", "SE_TOTAL") %in% names(all))
 # The SE each stratum is weighted by (decision SP-4, 1 Dec 2026): SE_P_TOTAL / SE_P_<anc>, the SE that agrees with the
 # stratum's reported (corrected) p, |BETA| / qnorm(1 - P/2); the saddlepoint changes P, not BETA / SE, so an IVW of the
 # model SE would ignore it. Every stratum must carry them, or the model SE is used for all and the header says so.
-use_se_p <- length(has_se_p) > 0 && all(has_se_p)
+use_se_p <- length(has_se_p) > 0 && all(has_se_p) && opt$se_source != "model"
+if (opt$se_source == "p" && !all(has_se_p)) stop("--se_source p: no SE_P_TOTAL column in ", paste(names(has_se_p)[!has_se_p], collapse = ", "))
 se_name <- function(b) if (use_se_p) paste0("SE_P_", b) else paste0("SE_", b)
-if (!use_se_p && any(has_se_p)) cat("NOTE: not every stratum has SE_P_* columns (", paste(names(has_se_p)[!has_se_p], collapse = ", "),
+if (!use_se_p && any(has_se_p) && opt$se_source != "model") cat("NOTE: not every stratum has SE_P_* columns (", paste(names(has_se_p)[!has_se_p], collapse = ", "),
                                     "): the model SE is used for all\n")
 has_joint <- "P_JOINT" %in% names(all)      # FALSE for --assoc_model standard tables (the total dose only)
 if (!has_joint) all[, P_JOINT := NA_real_]
@@ -277,6 +283,8 @@ meta <- c(strata = paste(names(dt_list), collapse = ","),
           se_source = if (use_se_p) paste("SE_P_TOTAL / SE_P_<anc>: each stratum is weighted by the SE that agrees with its reported (corrected) p,",
                                           "|BETA| / qnorm(1 - P/2) (decision SP-4, 1 Dec 2026; docs/SUMSTATS_SCHEMA.md); the pooled SE_TOTAL / SE_<anc> and",
                                           "P_TOTAL / P_<anc> follow from them") else
+              if (opt$se_source == "model") paste("SE_TOTAL / SE_<anc>: the model SE (--se_source model: METAL's STDERR scheme, the common-practice",
+                                                  "route; a saddlepoint-corrected stratum p does not reach the pooled P)") else
               "SE_TOTAL / SE_<anc>: the model SE (an input table has no SE_P_* columns: written before 1 Dec 2026)",
           validity_floor = "TESTABLE_TOTAL / TESTABLE_<anc> = 1 when every stratum estimate pooled into it is testable (its TESTABLE flag 1), else 0; NA when not pooled",
           meta)

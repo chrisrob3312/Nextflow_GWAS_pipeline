@@ -30,13 +30,15 @@ include { PLINK2_TO_GDS       } from '../../modules/local/plink2_to_gds'
 include { PLINK_TO_VCF        } from '../../modules/local/format_conversion'
 include { MERGE_PLINK_FILES   } from '../../modules/local/format_conversion'
 include { VALIDATE_GWAS_INPUT } from '../../modules/local/validation'
+include { COMMON_PRACTICE_GWAS } from '../../modules/local/common_practice'
+include { COMMON_PRACTICE_META } from '../../modules/local/common_practice'
 
 workflow GWAS_WORKFLOW {
     take:
     ch_genotypes       // channel: [ meta, bed, bim, fam ] (meta includes ancestry, trait)
     ch_phenotypes      // channel: [ meta, phenotype_file ]
     covariate_cols     // value: covariate column names
-    gwas_tool          // value: 'regenie', 'saige', 'bolt-lmm', 'plink2', 'genesis'
+    gwas_tool          // value: 'regenie', 'saige', 'bolt-lmm', 'plink2', 'genesis', 'common_practice'
     gwas_model         // value: 'additive', 'dominant', 'recessive'
     kinship_matrix     // path: kinship/GRM matrix (optional, for GENESIS)
     run_tractor        // boolean: run Tractor for admixed populations
@@ -55,6 +57,7 @@ workflow GWAS_WORKFLOW {
     ch_tractor_results = Channel.empty()
     ch_tractor_dosages = Channel.empty()
     ch_survival_results = Channel.empty()
+    ch_cp_pooled = Channel.empty()
 
     // =========================================================================
     // INPUT VALIDATION
@@ -175,6 +178,39 @@ workflow GWAS_WORKFLOW {
         )
         ch_gwas_results = BOLT_LMM.out.summary_stats
         ch_versions = ch_versions.mix(BOLT_LMM.out.versions)
+
+    } else if (gwas_tool == 'common_practice') {
+        // The COMMON-PRACTICE engine (10 Dec 2026; docs/COMMON_PRACTICE_2X2.md): per stratum, SAIGE (binary /
+        // quantitative; meta.model or meta.binary) or SPACox (meta.model == 'survival', time_col / event_col), with
+        // params.cp_covariates + params.cp_n_pcs PCs within the stratum; then per trait the fixed-effect IVW across
+        // strata (meta_analyze_strata.R --se_source params.cp_meta_se). Same columns as our engine's tables.
+        // the SAIGE image has no SPACox: a survival trait needs params.cp_spacox_container (refused here, not per task)
+        ch_cp_input = ch_gwas_input.map { row ->
+            if (row[0].model == 'survival' && !params.cp_spacox_container)
+                error("gwas_tool 'common_practice': trait ${row[0].trait} is time-to-event, and the SAIGE image has no SPACox; " +
+                      "set params.cp_spacox_container to an image with R, survival, SPACox and plink2")
+            row
+        }
+        COMMON_PRACTICE_GWAS(
+            ch_cp_input,
+            params.cp_covariates,
+            params.cp_n_pcs,
+            time_col ?: '',
+            event_col ?: ''
+        )
+        ch_gwas_results = COMMON_PRACTICE_GWAS.out.sumstats
+        ch_versions = ch_versions.mix(COMMON_PRACTICE_GWAS.out.versions)
+
+        ch_cp_meta_input = COMMON_PRACTICE_GWAS.out.sumstats
+            .map { meta, ss -> [[trait: meta.trait], meta.ancestry, ss] }
+            .groupTuple(by: 0)
+
+        COMMON_PRACTICE_META(
+            ch_cp_meta_input,
+            params.cp_meta_se
+        )
+        ch_cp_pooled = COMMON_PRACTICE_META.out.meta_results
+        ch_versions = ch_versions.mix(COMMON_PRACTICE_META.out.versions)
 
     } else if (gwas_tool == 'plink2') {
         PLINK2_GWAS(
@@ -342,7 +378,8 @@ workflow GWAS_WORKFLOW {
     // SURVIVAL / TIME-TO-EVENT ANALYSIS (SPA-Cox)
     // =========================================================================
 
-    if (survival_analysis && time_col && event_col) {
+    // (the common-practice engine runs its own time-to-event test, SPACox, above)
+    if (survival_analysis && time_col && event_col && gwas_tool != 'common_practice') {
         // Filter to traits with time-to-event data
         ch_survival_input = ch_gwas_input
 
@@ -396,6 +433,7 @@ workflow GWAS_WORKFLOW {
     tractor_results   = ch_tractor_results                 // channel: [ meta, tractor_genesis.tsv.gz ]
     tractor_dosages   = ch_tractor_dosages                 // channel: [ meta, ancdose files ] (PRS LA-partial, GxG)
     survival_results  = ch_survival_results                // channel: [ meta, survival_sumstats ]
+    common_practice_pooled = ch_cp_pooled                  // channel: [ trait_meta, POOLED.ivw_descriptive.sumstats.gz ] (gwas_tool 'common_practice')
     filtered_results  = GWAS_FILTER.out.filtered           // channel: [ meta, filtered_sumstats ]
     significant       = GWAS_FILTER.out.significant        // channel: [ meta, sig_variants ]
     clumped           = CLUMP_REGIONS.out.clumped          // channel: [ meta, clumped_results ]
