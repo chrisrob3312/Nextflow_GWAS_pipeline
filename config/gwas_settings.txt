@@ -93,8 +93,16 @@ SPA_CUTOFF = 2
 #   joint test is replaced by a likelihood-ratio refit (coxph / glm; Firth per FIRTH_EVENTS_MIN).  [true | false] [a number > 0]
 JOINT_REFIT = true
 JOINT_REFIT_P = 1e-4
-# FIRTH_EVENTS_MIN: the refit is Firth-penalized when a tested background has fewer events / cases than this
-#   among its minor-allele carriers (or the ML fit fails).  [whole number >= 1]
+# REFIT_SCREEN_P (10 Dec 2026, the layered rule): the score test's per-ancestry BETA is a one-step estimate, fine for
+#   finding hits but 7-36 % too large for a time-to-event trait (tests/sim). So every variant is first screened with its
+#   calibrated p-values (P_TOTAL, P_<anc>, P_JOINT_ACAT); one whose smallest p is below this number is then refitted
+#   with the real model (coxph; coxme on the frailty route; glm; lm), and the exact estimates are written beside the
+#   screen's: BETA_<anc>_EXACT, SE_<anc>_EXACT, P_<anc>_EXACT, BETA_TOTAL_EXACT, ..., P_JOINT_LRT_EXACT, P_HET_EXACT,
+#   P_PH_<anc> (proportional hazards), REFIT_METHOD. Report effect sizes and intervals from the _EXACT columns.
+#   0 switches the refit off.  [a number from 0 to 1]
+REFIT_SCREEN_P = 1e-4
+# FIRTH_EVENTS_MIN: the refit (the joint test's, and the exact refit of REFIT_SCREEN_P) is Firth-penalized when a
+#   tested background has fewer events / cases than this among its minor-allele carriers (or the ML fit fails).  [whole number >= 1]
 FIRTH_EVENTS_MIN = 10
 # VALID_MAC_MIN / VALID_EVENTS_MIN: the validity floor, from the null simulations (tests/sim/;
 #   docs/methods/SPA_CORRECTION.md section 7): TESTABLE_<test> = 1 from this minor allele count (the survival

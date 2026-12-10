@@ -581,6 +581,148 @@ check("read_relatedness_decision: the binary decision beside the survival one (p
       db_e$primary == "none" && db_e$binary_primary == "unrelated" && db_a$binary_primary == "grm" && grepl("^BINARY_RELATEDNESS=auto: 5 of 50", db_a$binary_reason) &&
       is.na(read_relatedness_decision(dec_f, "EUR")$binary_primary))
 
+# --- the exact refit of screened variants (the layered rule, 10 Dec 2026) ---------------------------------------------
+# What is checked, in plain words: a variant whose smallest calibrated p is below REFIT_SCREEN_P gets a real model fit
+# (coxph / glm / lm, or coxme on the frailty route) and its *_EXACT numbers are exactly that fit's; a variant above the
+# threshold gets NA and a REFIT_METHOD that says so; nothing the screen wrote changes.
+spec_cox <- list(type = "cox", time = tm2v, event = ev2v, strata = NULL, X = X2v)
+o_ex <- modifyList(o_base, list(exact = spec_cox, exact_p = 1e-4, exact_ph = TRUE))
+t_ex <- system.time(r_ex <- tv2(o_ex))[["elapsed"]]
+t_sc <- system.time(tv2(modifyList(o_ex, list(exact_p = 1e-30))))[["elapsed"]]
+cat(sprintf("     (timing: one variant screened and refitted %.3f s, the screen alone %.3f s; n = %d, 2 ancestries, Cox)\n", t_ex, t_sc, nv2))
+fc <- coxph(Surv(tm2v, ev2v) ~ X2v + la2v + dA2v + dE2v, ties = "breslow")
+bc <- coef(fc)[c("dA2v", "dE2v")]; Vc <- fc$var[3:4, 3:4]; sc_c <- sqrt(diag(Vc))
+check(sprintf("exact (Cox): screened (the AFR dose effect), refitted with coxph: BETA_AFR_EXACT %.4f = coxph's %.4f (one-step BETA_AFR %.4f), SE and Wald p too",
+              r_ex$exact$beta[["AFR"]], bc[[1]], r_ex$marginal$AFR$beta),
+      isTRUE(r_ex$exact$refitted) && grepl("^screened", r_ex$exact$method) && grepl("tractor: coxph;", r_ex$exact$method) &&
+      max(abs(r_ex$exact$beta[c("AFR", "EUR")] - bc)) < 1e-8 && max(abs(r_ex$exact$se[c("AFR", "EUR")] - sc_c)) < 1e-8 &&
+      max(abs(r_ex$exact$p[c("AFR", "EUR")] - 2 * pnorm(-abs(bc / sc_c)))) < 1e-12)
+check("exact (Cox): P_JOINT_LRT_EXACT equals joint_refit()'s likelihood-ratio p (the same full vs reduced models)",
+      abs(r_ex$exact$p_joint - joint_refit(rd2v, cbind(la2v), cbind(dA2v, dE2v), firth = FALSE)$p) < 1e-10)
+Cc <- cbind(-1, 1); Qc <- as.numeric((Cc %*% bc)^2 / (Cc %*% Vc %*% t(Cc)))
+check("exact (Cox): P_HET_EXACT is the Wald Q of BETA_EUR_EXACT - BETA_AFR_EXACT with their covariance, 1 df",
+      abs(r_ex$exact$p_het - pchisq(Qc, 1, lower.tail = FALSE)) < 1e-10)
+ft <- coxph(Surv(tm2v, ev2v) ~ X2v + I(dA2v + dE2v), ties = "breslow")
+check("exact (Cox): BETA_TOTAL_EXACT / SE_TOTAL_EXACT = coxph of the total dose and the covariates (no local-ancestry term, as P_TOTAL)",
+      abs(r_ex$exact$total$beta - coef(ft)[[2]]) < 1e-8 && abs(r_ex$exact$total$se - sqrt(ft$var[2, 2])) < 1e-8)
+zt <- cox.zph(fc)$table
+check(sprintf("exact (Cox): P_PH_AFR %.3f, P_PH_EUR %.3f, P_PH_GLOBAL %.3f are cox.zph's, each in [0, 1]; P_PH_TOTAL from the total-dose fit",
+              r_ex$exact$ph[["AFR"]], r_ex$exact$ph[["EUR"]], r_ex$exact$ph_global),
+      abs(r_ex$exact$ph[["AFR"]] - zt["dA2v", "p"]) < 1e-10 && abs(r_ex$exact$ph_global - zt["GLOBAL", "p"]) < 1e-10 &&
+      all(c(r_ex$exact$ph[c("AFR", "EUR")], r_ex$exact$ph_global, r_ex$exact$ph_total) >= 0 & c(r_ex$exact$ph[c("AFR", "EUR")], r_ex$exact$ph_global, r_ex$exact$ph_total) <= 1))
+# the screen's columns, row by row, with and without the refit: identical (the new columns only follow them)
+vi_ex <- list(CHR = "22", POS = 1L, ID = "22:1:A:G", REF = "A", ALT = "G")
+row_old <- result_row(vi_ex, r_on, c("AFR", "EUR"), "LAT1")
+row_new <- result_row(vi_ex, r_ex, c("AFR", "EUR"), "LAT1", exact_cols = exact_layout(o_ex))
+new_cols <- c("BETA_AFR_EXACT", "SE_AFR_EXACT", "P_AFR_EXACT", "BETA_EUR_EXACT", "SE_EUR_EXACT", "P_EUR_EXACT",
+              "BETA_TOTAL_EXACT", "SE_TOTAL_EXACT", "P_TOTAL_EXACT", "P_JOINT_LRT_EXACT", "P_HET_EXACT",
+              "P_PH_AFR", "P_PH_EUR", "P_PH_TOTAL", "P_PH_GLOBAL", "REFIT_N_EVENTS_CARRIER", "REFIT_METHOD")
+check("exact: every column the screen wrote keeps its place and its value exactly (identical()); the new ones follow, in the documented order",
+      identical(row_new[names(row_old)], row_old) && identical(names(row_new), c(names(row_old), new_cols)) &&
+      row_new$BETA_AFR_EXACT == r_ex$exact$beta[["AFR"]] && row_new$BETA_AFR == r_on$marginal$AFR$beta)
+r_ns <- tv2(modifyList(o_ex, list(exact_p = 1e-30)))
+row_ns <- result_row(vi_ex, r_ns, c("AFR", "EUR"), "LAT1", exact_cols = exact_layout(o_ex))
+check(sprintf("exact: above the threshold the variant is not refitted: every *_EXACT and P_PH_* NA, REFIT_METHOD '%s'", substr(row_ns$REFIT_METHOD, 1, 40)),
+      grepl("^not screened \\(smallest of P_TOTAL, P_<anc>, P_JOINT_ACAT", row_ns$REFIT_METHOD) &&
+      all(is.na(unlist(row_ns[setdiff(new_cols, c("REFIT_METHOD", "REFIT_N_EVENTS_CARRIER"))]))) && !isTRUE(r_ns$exact$refitted))
+row_off <- result_row(vi_ex, tv2(modifyList(o_ex, list(exact_p = 0))), c("AFR", "EUR"), "LAT1", exact_cols = exact_layout(o_ex))
+check("exact: REFIT_SCREEN_P = 0 switches it off, said in REFIT_METHOD; the columns are still there (one layout per run)",
+      row_off$REFIT_METHOD == "off (REFIT_SCREEN_P = 0)" && is.na(row_off$BETA_AFR_EXACT) && identical(names(row_off), names(row_new)))
+check("exact: a route with no refit says so for the screened variants (type none), and type off says so for all",
+      grepl("^screened .*; not refitted: no GLMM", tv2(modifyList(o_ex, list(exact = list(type = "none", why = "no GLMM"))))$exact$method) &&
+      identical(tv2(modifyList(o_ex, list(exact = list(type = "off", why = "SURVIVAL_RELATEDNESS=spagrm"))))$exact$method, "off: SURVIVAL_RELATEDNESS=spagrm"))
+# Firth: a rare AFR allele whose few carriers mostly had events: fewer carrier events than firth_events -> the penalized fit
+set.seed(36); dAr <- integer(nv2); car <- which(la2v > 0)[1:12]; dAr[car] <- 1L
+r_fi <- test_variant_tractor(list(AFR = la2v), list(AFR = dAr, EUR = dE2v), list(AFR = la2v, EUR = 2 - la2v), ops2v, c("AFR", "EUR"), "EUR", 5,
+                             modifyList(o_ex, list(exact_p = 1)))
+ff <- cox_fit_firth(tm2v, ev2v, cbind(X2v, la2v, dAr, dE2v), firth = TRUE)
+check(sprintf("exact (Cox, Firth): %d carrier events < 10 -> 'coxph Firth (... carrier events < 10)', BETA_AFR_EXACT %.4f = cox_fit_firth's %.4f; the PH check at the Firth estimate",
+              as.integer(r_fi$exact$n_ev), r_fi$exact$beta[["AFR"]], ff$beta[3]),
+      grepl("tractor: coxph Firth \\([0-9]+ carrier events < 10\\)", r_fi$exact$method) && abs(r_fi$exact$beta[["AFR"]] - ff$beta[3]) < 1e-5 &&
+      is.finite(r_fi$exact$se[["AFR"]]) && r_fi$exact$ph[["AFR"]] >= 0 && r_fi$exact$ph[["AFR"]] <= 1)
+# Cox strata: the null's strata enter the refit as strata() (one baseline per level)
+st2v <- rep(c("a", "b", "c"), length.out = nv2)
+r_st <- tv2(modifyList(o_ex, list(exact = modifyList(spec_cox, list(strata = st2v)))))
+fcs <- coxph(Surv(tm2v, ev2v) ~ X2v + la2v + dA2v + dE2v + strata(st2v), ties = "breslow")
+check("exact (Cox) with the null's strata: equals coxph(... + strata()) (a baseline per level, not factor covariates)",
+      max(abs(r_st$exact$beta[c("AFR", "EUR")] - coef(fcs)[c("dA2v", "dE2v")])) < 1e-8)
+# binary: glm; a logistic null without a GRM written as null_ops (P y = y - mu, D'PD = D'WD projected on the covariates)
+set.seed(37); yb <- rbinom(nv2, 1, plogis(-0.5 + 0.5 * dA2v + 0.3 * X2v[, 1]))
+gb0 <- glm(yb ~ X2v, family = binomial()); mub <- fitted(gb0); Wb <- mub * (1 - mub); X1b <- cbind(1, X2v)
+ops_b <- list(type = "binary", PY = yb - mub, proj_crossprod = function(D) {
+    DWD <- crossprod(D, Wb * D); DWX <- crossprod(D, Wb * X1b); DWD - DWX %*% solve(crossprod(X1b, Wb * X1b), t(DWX)) })
+o_b <- test_opts(events = yb, exact = list(type = "binary", y = yb, X = X2v), exact_p = 1)
+r_b <- test_variant_tractor(list(AFR = la2v), list(AFR = dA2v, EUR = dE2v), list(AFR = la2v, EUR = 2 - la2v), ops_b, c("AFR", "EUR"), "EUR", 5, o_b)
+gb <- glm(yb ~ X2v + la2v + dA2v + dE2v, family = binomial())
+row_b <- result_row(vi_ex, r_b, c("AFR", "EUR"), NULL, exact_cols = exact_layout(o_b))
+check(sprintf("exact (binary): glm: BETA_AFR_EXACT %.4f = glm's %.4f (one-step %.4f), SE too; no P_PH_* columns for a binary trait",
+              r_b$exact$beta[["AFR"]], coef(gb)[["dA2v"]], r_b$marginal$AFR$beta),
+      grepl("tractor: glm;", r_b$exact$method) && max(abs(r_b$exact$beta[c("AFR", "EUR")] - coef(gb)[c("dA2v", "dE2v")])) < 1e-7 &&
+      max(abs(r_b$exact$se[c("AFR", "EUR")] - sqrt(diag(vcov(gb)))[c("dA2v", "dE2v")])) < 1e-7 && !any(grepl("^P_PH_", names(row_b))) &&
+      "P_JOINT_LRT_EXACT" %in% names(row_b))
+# quantitative: least squares. With the residual variance fixed, the one-step estimate IS least squares (same number)
+set.seed(38); yq <- 0.3 * dA2v + 0.5 * X2v[, 1] + rnorm(nv2)
+lq0 <- lm(yq ~ X2v); s2q <- sum(resid(lq0)^2) / lq0$df.residual; X1q <- cbind(1, X2v)
+ops_q <- list(type = "gaussian", PY = resid(lq0) / s2q, proj_crossprod = function(D)
+    (crossprod(D) - crossprod(D, X1q) %*% solve(crossprod(X1q), crossprod(X1q, D))) / s2q)
+r_q <- test_variant_tractor(list(AFR = la2v), list(AFR = dA2v, EUR = dE2v), list(AFR = la2v, EUR = 2 - la2v), ops_q, c("AFR", "EUR"), "EUR", 5,
+                            test_opts(exact = list(type = "gaussian", y = yq, X = X2v), exact_p = 1))
+lq <- lm(yq ~ X2v + la2v + dA2v + dE2v)
+check(sprintf("exact (quantitative): lm: BETA_AFR_EXACT %.5f = lm's %.5f = the one-step BETA_AFR %.5f (a linear model: one step is least squares)",
+              r_q$exact$beta[["AFR"]], coef(lq)[["dA2v"]], r_q$marginal$AFR$beta),
+      abs(r_q$exact$beta[["AFR"]] - coef(lq)[["dA2v"]]) < 1e-8 && abs(r_q$marginal$AFR$beta - coef(lq)[["dA2v"]]) < 1e-6 &&
+      abs(r_q$exact$se[["AFR"]] - sqrt(vcov(lq)["dA2v", "dA2v"])) < 1e-10 && grepl("tractor: lm;", r_q$exact$method))
+r_g <- test_variant_tractor(list(AFR = la2v), list(AFR = dA2v, EUR = dE2v), list(AFR = la2v, EUR = 2 - la2v), ops_q, c("AFR", "EUR"), "EUR", 5,
+                            test_opts(exact = list(type = "gls"), exact_p = 1))
+check("exact (quantitative with the GRM, gls): the screen's one-step numbers are copied (GLS given the null's variance components), said in REFIT_METHOD",
+      identical(unname(r_g$exact$beta[c("AFR", "EUR")]), unname(c(r_g$marginal$AFR$beta, r_g$marginal$EUR$beta))) &&
+      identical(r_g$exact$p_joint, r_g$joint$p_score) && grepl("gls: the one-step estimate", r_g$exact$method))
+# the frailty route: coxme with the null's GRM. Without coxme: NA, and REFIT_METHOD says so (never a silent drop).
+# The plumbing (design, formula, the fixed effects, covariance and log-likelihood read back, no PH) is checked with a
+# stand-in fitter of coxme's arguments: coxph with the frailty term taken out, which coxme reduces to at frailty 0.
+K_ex <- diag(nv2); ids_ex <- sprintf("S%04d", seq_len(nv2)); dimnames(K_ex) <- list(ids_ex, ids_ex)
+spec_me <- list(type = "coxme", time = tm2v, event = ev2v, strata = NULL, X = X2v, K = K_ex, ids = ids_ex)
+if (requireNamespace("coxme", quietly = TRUE)) {
+    r_me <- tv2(modifyList(o_ex, list(exact = spec_me)))
+    dme <- data.frame(tm2v, ev2v, x = X2v[, 1], la2v, dA2v, dE2v, sid = ids_ex)
+    fme <- coxme::coxme(Surv(tm2v, ev2v) ~ x + la2v + dA2v + dE2v + (1 | sid), data = dme, ties = "breslow", varlist = coxme::coxmeMlist(list(K_ex), rescale = FALSE))
+    bme <- coxme::fixef(fme)[c("dA2v", "dE2v")]
+    check(sprintf("exact (frailty, coxme installed): BETA_AFR_EXACT %.4f = a direct coxme fit's %.4f with the same GRM; P_PH_* NA, said in REFIT_METHOD",
+                  r_me$exact$beta[["AFR"]], bme[[1]]),
+          max(abs(r_me$exact$beta[c("AFR", "EUR")] - bme)) < 1e-6 && all(is.na(r_me$exact$ph)) && grepl("cox.zph is not defined for a coxme fit", r_me$exact$method))
+} else {
+    r_me <- tv2(modifyList(o_ex, list(exact = spec_me)))
+    check(sprintf("exact (frailty, coxme NOT installed here): every *_EXACT NA, REFIT_METHOD '%s'", substr(r_me$exact$method, regexpr("tractor", r_me$exact$method), 200)),
+          all(is.na(r_me$exact$beta)) && is.na(r_me$exact$total$beta) && isTRUE(r_me$exact$failed) &&
+          grepl("tractor: coxme FAILED: coxme is not installed", r_me$exact$method))
+}
+mock_coxme <- function(formula, data, ties, varlist) {
+    stopifnot(identical(varlist, list(K_ex)), identical(data$sample_id, ids_ex))
+    f <- coxph(update(formula, . ~ . - (1 | sample_id)), data = data, ties = ties)
+    list(coefficients = coef(f), loglik = c(NULL = f$loglik[1], Integrated = f$loglik[2], Penalized = f$loglik[2]), var = f$var)
+}
+vcov.mock_me <- function(object, ...) object$var
+r_mk <- tv2(modifyList(o_ex, list(exact = modifyList(spec_me, list(fitter = function(...) structure(mock_coxme(...), class = "mock_me"))))))
+check("exact (frailty route plumbing, stand-in fitter): the fixed effects, their covariance and the integrated log-likelihood are read back (= coxph at frailty 0); P_PH_* NA",
+      max(abs(r_mk$exact$beta[c("AFR", "EUR")] - bc)) < 1e-8 && max(abs(r_mk$exact$se[c("AFR", "EUR")] - sc_c)) < 1e-8 &&
+      abs(r_mk$exact$p_joint - r_ex$exact$p_joint) < 1e-10 && all(is.na(r_mk$exact$ph)) && is.na(r_mk$exact$ph_global) &&
+      grepl("tractor: coxme frailty on the GRM", r_mk$exact$method))
+r_mf <- tv2(modifyList(o_ex, list(exact = modifyList(spec_me, list(fitter = function(...) stop("Cholesky failed"))))))
+check("exact (frailty route): a coxme fit that errs leaves NA, and REFIT_METHOD names the error",
+      all(is.na(r_mf$exact$beta)) && grepl("coxme FAILED: coxme failed: Cholesky failed", r_mf$exact$method) && isTRUE(r_mf$exact$failed))
+# the standard model: the total-dose refit only; a run's rows all have the same columns (a variant below the MAC gate too)
+o_std <- modifyList(o_ex, list(assoc_model = "standard", exact_p = 1))
+r_sx <- tv2(o_std); row_sx <- result_row(vi_ex, r_sx, c("AFR", "EUR"), NULL, "standard", exact_layout(o_std))
+check("exact (standard model): BETA_TOTAL_EXACT = coxph of the total dose; columns ... SE_P_TOTAL BETA_TOTAL_EXACT SE_TOTAL_EXACT P_TOTAL_EXACT P_PH_TOTAL REFIT_N_EVENTS_CARRIER REFIT_METHOD",
+      abs(row_sx$BETA_TOTAL_EXACT - coef(ft)[[2]]) < 1e-8 &&
+      identical(names(row_sx)[which(names(row_sx) == "SE_P_TOTAL") + 0:6], c("SE_P_TOTAL", "BETA_TOTAL_EXACT", "SE_TOTAL_EXACT", "P_TOTAL_EXACT", "P_PH_TOTAL", "REFIT_N_EVENTS_CARRIER", "REFIT_METHOD")))
+ch_ex <- list(variant_info = data.table::data.table(CHR = "22", POS = 1:2, ID = c("v1", "v2"), REF = "A", ALT = "G"),
+              dosage = list(AFR = rbind(dA2v, c(1, rep(0, nv2 - 1))), EUR = rbind(dE2v, rep(0, nv2))),
+              hapcount = list(AFR = rbind(la2v, la2v), EUR = rbind(2 - la2v, 2 - la2v)))
+tc_ex <- test_chunk(ch_ex, ops2v, c("AFR", "EUR"), "EUR", 5, NULL, o_ex)
+check("test_chunk: a tested and a below-the-MAC-gate variant bind into one table; REFIT_METHOD 'not tested (mac)' for the second; counts exact = 1",
+      nrow(tc_ex$dt) == 2 && tc_ex$dt$REFIT_METHOD[2] == "not tested (mac)" && !is.na(tc_ex$dt$BETA_AFR_EXACT[1]) && tc_ex$counts[["exact"]] == 1)
+
 # --- SPAGRM (SURVIVAL_RELATEDNESS=spagrm, 2 Dec 2026; bin/spagrm.R): the plumbing without GRAB, then GRAB itself -----
 source(file.path(here, "..", "bin", "spagrm.R"))
 ids_g <- sprintf("G%02d", 1:8)

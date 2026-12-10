@@ -107,6 +107,7 @@ RR_SWITCHES=(
     "SPA_CUTOFF|2|abs(z) from which the saddlepoint replaces the normal approximation (--spa_cutoff)|num"
     "JOINT_REFIT|true|replace P_JOINT (two or more dose terms, no GRM in the null) by a likelihood-ratio refit (coxph / glm, or Firth) below JOINT_REFIT_P; false = the score test throughout|bool"
     "JOINT_REFIT_P|1e-4|score P_JOINT below which the joint test is refitted (--joint_refit_p)|num"
+    "REFIT_SCREEN_P|1e-4|the layered rule (10 Dec 2026): a variant whose smallest calibrated p (P_TOTAL, P_<anc>, P_JOINT_ACAT) is below this is refitted exactly (coxph / coxme / glm / lm, Firth per FIRTH_EVENTS_MIN) and its exact estimates written in the *_EXACT, P_PH_* and REFIT_* columns (--refit_screen_p); 0 = off|num"
     "FIRTH_EVENTS_MIN|10|the refit is Firth-penalized when a tested background has fewer events / cases than this among its minor-allele carriers (--firth_events_min)|int1"
     "VALID_MAC_MIN|20|validity floor: TESTABLE_<test> = 1 only from this minor allele count (--valid_mac_min; tests/sim: survival calibrated to P 1e-5 from MAC 20, binary from 10); a flag, never a filter|int1"
     "VALID_EVENTS_MIN|1|validity floor (survival / binary): and from this many EXPECTED events / cases among the minor-allele carriers, carriers x events / N (--valid_events_min)|int1"

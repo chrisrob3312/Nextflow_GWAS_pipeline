@@ -626,6 +626,18 @@ section 11). At the hits the refit's heterogeneity Wald test is reported beside 
   O/E for common variants (0.49-0.81 at 1e-3 for the normal test, §10.3), the variance is about 4-12 % too large and
   the estimates about 4-11 % too small: our inference, not a measurement. The p-values are unaffected (the saddlepoint
   uses its own variance), the estimates and `SE_P` are not.
+- **Built 10 Dec 2026, the layered rule (agreed with the owner; SPA_CORRECTION.md section 12).** The refit runs inside
+  the scan, not in a separate driver: every variant whose smallest calibrated p (`P_TOTAL`, `P_<anc>`,
+  `P_JOINT_ACAT`; not the inflated `P_JOINT_SCORE`) is below `REFIT_SCREEN_P` (1e-4) is refitted in its stratum, and the
+  stratum's tables carry the result in `BETA_<anc>_EXACT`, `SE_<anc>_EXACT`, `P_<anc>_EXACT`, `BETA_TOTAL_EXACT`,
+  `SE_TOTAL_EXACT`, `P_TOTAL_EXACT`, `P_JOINT_LRT_EXACT`, `P_HET_EXACT`, `P_PH_<anc>` / `P_PH_TOTAL` / `P_PH_GLOBAL`
+  (survival, `cox.zph`), `REFIT_N_EVENTS_CARRIER` and `REFIT_METHOD` (these names replace the `REFIT_*` ones proposed
+  below). Routes built: `coxph` (ML or Firth) on the unrelated set, `coxme` with the null's frailty on the GRM, `glm`
+  (ML or Firth), `lm`; a quantitative trait with the GRM copies the one-step estimate, which for a linear mixed model is
+  the GLS estimate given the null's variance components. Not built: a GENESIS logistic mixed-model refit (MRD on the
+  GRM route says `not refitted`), REML re-estimation of the variance components for MRD level, `cox.zph` on the coxme
+  route, and the refit of B's MR-MEGA leads in strata where they were not screened. The text below is the plan as
+  proposed on 4 Dec.
 - **At the hits: exact refits, and these are the effect sizes to publish.** In A, every variant with a counted
   `P_TOTAL`, `P_JOINT` or `P_<anc>` below 1e-5 (the value of this study's lead-SNP threshold `LEAD_SNP_P`,
   config:262); in B, every MR-MEGA lead, refitted in each stratum. The refits of sections 1 and 2.1, in new columns of
@@ -733,6 +745,9 @@ Every phase ends with a check that decides whether the next one starts.
   variants, phase 5 starts.
 
 ### Phase 3: refits at the hits (M)
+
+*Mostly built 10 Dec 2026, inside the scan (section 8's first "Built" bullet; SPA_CORRECTION.md section 12); the
+GENESIS mixed-model refits and B's leads outside the screen remain.*
 
 - A refit driver: GENESIS linear and logistic mixed models with the terms; coxme with the kinship and the terms; the
   existing ML or Firth refit on the unrelated set. A's terms (local ancestry, one dose per background) or B's total

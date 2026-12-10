@@ -24,6 +24,7 @@ way (fastSPA, PMID 28602423; SAIGE, PMID 30104761; time-to-event: SPACox, PMID 3
 | `P_JOINT` (1 dose term) | that term's `P_<anc>` (the same test) | |
 | `P_JOINT_ACAT` | Cauchy combination of the `P_<anc>`: a cross-check, used by no decision, filter or gate | |
 | `TESTABLE_*` | a flag against the validity floor; it changes no p-value | `EV_CARRIER_*` |
+| `*_EXACT`, `P_PH_*` (10 Dec 2026) | the exact refit of a variant the calibrated p-values screened below `REFIT_SCREEN_P` (section 12): reported beside the scan's columns, never in their place | `REFIT_METHOD` |
 
 Corrections are never layered: no p is corrected twice, multiplied, or switched by its own value except
 the documented refit threshold. `tests/test_tractor_model.R` recomputes a reported `P_TOTAL` from scratch and
@@ -759,3 +760,62 @@ tests/sim/sim_binary_relatedness.R --summary <dir>` (needs GENESIS and GWASTools
 5. **The two faults of 11.2** mean that no binary or quantitative table with the sex covariate could have been written
    before 2 Dec 2026, and that a binary GRM-route table without it had wrong fastSPA p-values: regenerate rather than
    reuse any.
+
+## 12. Exact effect sizes at the screened variants: the layered rule (10 Dec 2026)
+
+**Why.** Every `BETA` the scan writes is a one-step estimate, `V⁻¹U` from the null model: the first Newton step from 0.
+For a linear model that step lands exactly on the least-squares estimate. For a Cox or logistic model it does not:
+in the time-to-event simulations of 10 Dec 2026 the one-step per-ancestry `BETA` was 7-36 % too large at true effects,
+and its 95 % interval covered the truth only 44-93 % of the time, while a `coxph` refit of the same variants was
+unbiased. The same simulations found the k-df score `P_JOINT_SCORE` inflated and `P_JOINT_ACAT` calibrated. So the
+scan's estimates are good for finding hits and wrong for reporting them.
+
+**The rule, agreed with the owner (three layers).**
+
+1. **Screen** every variant with the calibrated p-values only: `P_TOTAL` and `P_<anc>` (the saddlepoint hybrid of
+   section 2) and `P_JOINT_ACAT`. The uncorrected `P_JOINT_SCORE` is not used.
+2. **Refit** a variant whose smallest screen p is below `REFIT_SCREEN_P` (`--refit_screen_p`, default 1e-4; 0 = off)
+   with the real model of the trait: the null's covariates, Cox strata and time origin, plus the local-ancestry terms
+   and one dose per testable ancestry (the Tractor fit), and separately the summed dose without local ancestry (the
+   total-dose fit, the model of `P_TOTAL`). The same samples as the null; a sporadic missing dose is mean-imputed as
+   in the scan.
+3. **Report** that fit in new columns beside the scan's (docs/SUMSTATS_SCHEMA.md): `BETA_<anc>_EXACT`,
+   `SE_<anc>_EXACT`, `P_<anc>_EXACT` (Wald), `BETA_TOTAL_EXACT` / `SE_TOTAL_EXACT` / `P_TOTAL_EXACT`,
+   `P_JOINT_LRT_EXACT` (likelihood ratio of all dose terms, local ancestry kept in the reduced model), `P_HET_EXACT`
+   (Wald Q of the exact betas' contrasts with their covariance, k − 1 df), and for survival the proportional-hazards
+   checks `P_PH_<anc>`, `P_PH_TOTAL`, `P_PH_GLOBAL` (`survival::cox.zph`, Kaplan-Meier time scale). The 95 % interval
+   is `BETA_EXACT ± 1.96 SE_EXACT` (exponentiated for a hazard or odds ratio). `REFIT_METHOD` says, for every row,
+   what happened; `REFIT_N_EVENTS_CARRIER` the carrier events that decided Firth.
+
+**Section 2's rule still holds.** The refit replaces nothing: every column the scan wrote keeps its value and meaning
+(`tests/test_tractor_model.R` checks the old columns are `identical()` with and without the refit; the chassis suite
+checks the same on the toy end to end). `BETA_TOTAL` and `SE_P_TOTAL` stay what the pooled file and MR-MEGA read.
+The p-values of record for discovery stay the scan's; the `_EXACT` p-values are reported beside them, for the
+refitted variants only. Lists of hits are unchanged.
+
+**The fit, by route** (`exact_spec_for` in the adapter, `exact_result` / `exact_refit` in `bin/tractor_model.R`):
+
+| route | the exact fit | Firth | PH check |
+|---|---|---|---|
+| survival, no GRM in the null (the unrelated set; `--allow_unrelated_cox`) | `coxph`, Breslow ties as the null, `strata()` as the null | when a tested background has fewer than `FIRTH_EVENTS_MIN` (10) events among its minor-allele carriers, or the ML fit warns, fails, or gives a coefficient above 15 in size (`joint_refit`'s rule); our Firth code, its SE from the information at the penalized estimate | `cox.zph` (for a Firth fit, at the Firth estimate) |
+| survival, frailty on the GRM (`SURVIVAL_RELATEDNESS=frailty`, or `auto` choosing it) | `coxme` with the null's frailty on the same GRM, Breslow ties, the null's covariates and strata; the frailty variance re-estimated with the variant's terms; the LR test on coxme's integrated log-likelihood | none exists for coxme (`REFIT_METHOD` names the fit; check carrier events yourself) | not computed: `cox.zph` is not defined for a coxme fit (`P_PH_*` NA, said in `REFIT_METHOD`) |
+| survival, `SURVIVAL_RELATEDNESS=spagrm` | none (`off: ...`): the relatives are kept without a frailty, so a `coxph` refit would treat them as independent | | |
+| binary, no GRM (the unrelated set) | `glm(binomial)` | as survival, counting cases | no columns |
+| binary, the GRM (GENESIS logistic mixed model) | none: no per-variant logistic mixed-model refit here (`screened ...; not refitted: ...`) | | |
+| quantitative, no GRM | `lm` (the one-step estimate already equals least squares; refitted for one layout across traits; Wald p from lm's t-test) | | |
+| quantitative, the GRM | the one-step estimate copied (`gls`): for a linear mixed model it IS the GLS estimate given the null's variance components, and its score test the likelihood-ratio test | | |
+
+**Failures are said, never hidden.** A fit that errs or does not converge leaves its columns `NA` and
+`REFIT_METHOD` says `... FAILED: <why>`; the run counts (`n_exact_refit`, `n_exact_failed` in `run_counts.tsv`) and
+the log count them. A variant below the MAC gate says `not tested (mac)`; an unscreened one `not screened (...)` with
+its smallest p.
+
+**Cost.** Only screened variants are refitted (about 1 in 10,000 under the null at 1e-4). On the toy (120 samples,
+Cox, two ancestries: the Tractor fit, its reduced model, the total-dose fit, two `cox.zph`) a refit took about
+40 ms per variant; on 600 samples about 0.15 s. Firth fits are slower (our R code), coxme fits much slower
+(seconds or more with a dense GRM of a few thousand samples): three coxme fits per screened variant.
+
+**What it does not fix.** The winner's curse: an estimate reported because it passed a threshold is biased away from
+zero, refit or not. A refit p next to a screen p is a second look at the same data, not an independent replication.
+`tests/test_tractor_model.R` checks each route against a direct `coxph` / `glm` / `lm` fit (and `coxme` where it is
+installed; without it, that the route says so and a stand-in fitter for the plumbing).
