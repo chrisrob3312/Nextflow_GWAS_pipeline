@@ -8,8 +8,8 @@
 #
 # Why (owner, 9 Dec 2026): the benchmark has no clinical data, so the investigators set the event rates
 # themselves and the pipeline is tested end to end on outcomes with a known (null) truth:
-#   overall-survival events 10 %; relapse 16 % (range 14-18 %); EFS = first of relapse, death in remission or
-#   second malignancy (2 % and 1 % by default, so EFS about 19 %); end-of-induction MRD >= 0.01 % in 26 %
+#   overall-survival events 10 %; relapse 15 % (owner, 10 Dec); EFS = first of relapse, death in remission or
+#   second malignancy (2 % and 1 % by default, so EFS about 18 %); end-of-induction MRD >= 0.01 % in 26 %
 #   (range 25-27 %), the positives' levels spread widely (log10 MRD % on [-2, 2]); MRD positive raises the relapse
 #   hazard; deaths come mostly after relapse.
 # docs/SYNTHETIC_CLINICAL.md has every column, every default and the commands for both cohorts.
@@ -408,7 +408,7 @@ main <- function(argv) {
         make_option("--causal", type = "character", default = NULL, help = "--mode planted only (not implemented)"),
         make_option("--out", type = "character", help = "output prefix"),
         make_option("--os-events", type = "double", default = 0.10, help = "share with an observed death [default: %default]"),
-        make_option("--relapse", type = "double", default = 0.16, help = "share with an observed relapse (owner range 0.14-0.18) [default: %default]"),
+        make_option("--relapse", type = "double", default = 0.15, help = "share with an observed relapse (owner: 0.15, 10 Dec; range 0.14-0.18) [default: %default]"),
         make_option("--relapse-range", type = "character", default = "0.14,0.18", help = "owner's range for the realised relapse share: a run outside it is WARNED about (not refused) [default: %default]"),
         make_option("--death-in-remission", type = "double", default = 0.02, help = "share whose first event is death in remission [default: %default]"),
         make_option("--second-malignancy", type = "double", default = 0.01, help = "share whose first event is a second malignancy [default: %default]"),

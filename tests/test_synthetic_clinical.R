@@ -69,7 +69,7 @@ check_json("params.json says SYNTHETIC - NOT CLINICAL DATA, with the seed and th
 check("counts table starts with the SYNTHETIC banner", readLines(p("a", "run.counts_by_group.tsv"), 1) == "# SYNTHETIC - NOT CLINICAL DATA")
 
 # realised rates within 3 SE of the targets
-for (t in list(c("OS_EVENT", 0.10), c("RELAPSE_EVENT", 0.16), c("MRD_POS", 0.26))) {
+for (t in list(c("OS_EVENT", 0.10), c("RELAPSE_EVENT", 0.15), c("MRD_POS", 0.26))) {
     ph_hat <- mean(ph[[t[1]]]); tg <- as.numeric(t[2])
     check(sprintf("%s share %.4f within 3 SE of %.2f", t[1], ph_hat, tg), within_se(ph_hat, tg, n))
 }
@@ -79,7 +79,7 @@ check(sprintf("second malignancy (first event) %.4f within 3 SE of 0.01", mean(p
       within_se(mean(ph$EFS_TYPE == "second_malignancy"), 0.01, n))
 check(sprintf("EFS share %.4f within 3 SE of about 0.19", mean(ph$EFS_EVENT)), within_se(mean(ph$EFS_EVENT), 0.19, n))
 check_json("the calibration population hits the targets (|diff| < 0.001; D = death in remission as the first event)",
-      abs(prm$calibration_population_shares$R - 0.16) < 1e-3 && abs(prm$calibration_population_shares$OS - 0.10) < 1e-3 &&
+      abs(prm$calibration_population_shares$R - 0.15) < 1e-3 && abs(prm$calibration_population_shares$OS - 0.10) < 1e-3 &&
       abs(prm$calibration_population_shares$D - 0.02) < 1e-3 && abs(prm$calibration_population_shares$S - 0.01) < 1e-3)
 
 # MRD
@@ -183,7 +183,7 @@ r5 <- run("--samples", p("toy.fam"), "--groups", p("strata.tsv"), "--seed", "5",
 ph5 <- fread(p("e", "run.phenotypes.tsv")); cv5 <- fread(p("e", "run.covariates.tsv"))
 rl <- tapply(ph5$RELAPSE_EVENT, cv5$GRAFANC_GROUP, mean)
 check(sprintf("--group-relapse-hr: Latin American 1 relapses more (%.3f vs %.3f), overall still %.3f", rl[["Latin American 1"]], rl[["AFR"]], mean(ph5$RELAPSE_EVENT)),
-      r5$rc == 0 && rl[["Latin American 1"]] > rl[["AFR"]] + 0.05 && within_se(mean(ph5$RELAPSE_EVENT), 0.16, n))
+      r5$rc == 0 && rl[["Latin American 1"]] > rl[["AFR"]] + 0.05 && within_se(mean(ph5$RELAPSE_EVENT), 0.15, n))
 
 # group-file formats
 fwrite(data.table(Sample = c("G1", "G2", "G3", "G4", "G5", "G6"), SNPs = c(242668, 20000, 242668, 242668, 5000, 242668),

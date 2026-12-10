@@ -18,7 +18,7 @@ clinical file is read or needed. Do not mix these files with real phenotypes.
 | setting | default | owner's range |
 |---|---|---|
 | `--os-events` (observed deaths) | 0.10 | about 10 % |
-| `--relapse` | 0.16 | 14-18 % |
+| `--relapse` | 0.15 | owner 10 Dec (range 14-18 %); EFS about 18 % |
 | `--death-in-remission` (first event) | 0.02 | |
 | `--second-malignancy` (first event) | 0.01 | |
 | EFS (first of the three) | about 0.19 | follows from the three above |
