@@ -3250,6 +3250,23 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
 fi
 
 # ============================================================================
+section "Synthetic clinical file for benchmarking (bin/make_synthetic_clinical.R; SYNTHETIC - NOT CLINICAL DATA)"
+# The sbatch wrapper needs no R: always checked. The R test needs data.table, optparse, survival and Matrix (all in
+# envs/gwas-r.yml); jsonlite is optional there (its params.json checks print "skip" without it).
+out="$(DRY_RUN=1 bash "$REPO/slurm/make_synthetic_clinical.sbatch" --samples x.fam --groups g.tsv --seed 1 --out o 2>&1)"
+has "$out" "[DRY-RUN] Rscript $REPO/bin/make_synthetic_clinical.R --samples x.fam --groups g.tsv --seed 1 --out o" \
+    && ok "slurm/make_synthetic_clinical.sbatch passes its arguments through (DRY_RUN)" || bad "synthetic sbatch dry run: $out"
+if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply(c("data.table", "optparse", "survival", "Matrix"), requireNamespace, quietly = TRUE)))' >/dev/null 2>&1; then
+    out="$(PATH="$(dirname "${REAL_RSCRIPT}"):${PATH}" "${REAL_RSCRIPT}" "$REPO/tests/test_synthetic_clinical.R" "$REPO" 2>&1)"; rc=$?
+    while IFS= read -r line; do
+        case "$line" in "ok   "*) ok "synthetic clinical: ${line#ok   }" ;; "FAIL "*) bad "synthetic clinical: ${line#FAIL }" ;; "skip "*) echo "  (synthetic clinical: ${line#skip })" ;; esac
+    done <<< "$out"
+    [[ $rc -eq 0 ]] || bad "tests/test_synthetic_clinical.R exited $rc: $(tail -3 <<< "$out")"
+else
+    echo "  (R with data.table, optparse, survival and Matrix not available here: tests/test_synthetic_clinical.R skipped)"
+fi
+
+# ============================================================================
 echo ""
 echo "passed ${pass}, failed ${failn}"
 [[ $failn -eq 0 ]]
