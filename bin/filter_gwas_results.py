@@ -2,7 +2,8 @@
 """
 Filter GWAS results and extract significant variants.
 
-Outputs: the suggestive variants (--output, with the LOCUS each belongs to), the genome-wide
+Outputs: the suggestive variants (--output, gzipped, with the LOCUS each belongs to; it keeps the input's leading
+"## key=value" provenance lines and adds a "## filter=" line saying how it was filtered), the genome-wide
 significant ones (--significant), and a locus table (--loci; M-05). Loci are distance-based, not
 LD-based: per stratum (STRATUM column, if any), the variant with the lowest P is an index variant
 and every not-yet-assigned suggestive variant within --window-kb of it on its chromosome joins its
@@ -258,8 +259,18 @@ def filter_gwas(
         raise ValueError("Could not detect the chromosome / position columns needed for the locus table")
     df_filtered, loci = collapse_loci(df_filtered, cols["chr"], cols["pos"], cols["snp"], p_col, window_bp, stratum_col)
 
-    # Write outputs
-    df_filtered.to_csv(output_path, sep="\t", index=False, compression="gzip")
+    # Write outputs. The filtered table keeps the input's "##" provenance lines (covariates, model, P_JOINT=...)
+    # and says how it was filtered; the readers skip them (sumstats_utils.R, fread, this script). The input,
+    # the full unfiltered table, is never changed: it stays published where its producer wrote it.
+    # The significant file is the input of PLINK --clump (CLUMP_REGIONS), which reads its first line as the
+    # header, so it stays a plain table; its provenance is in the filtered table and the locus table.
+    filter_line = (f"## filter=filter_gwas_results.py: rows with {p_col} <= {suggestive_threshold:g} (suggestive) of "
+                   f"{Path(input_path).name} ({len(df)} rows); validity floor {floor_note}")
+    with gzip.open(output_path, "wt") as fh:
+        for m in meta:
+            fh.write(m + "\n")
+        fh.write(filter_line + "\n")
+        df_filtered.to_csv(fh, sep="\t", index=False)
     df_significant.to_csv(significant_path, sep="\t", index=False)
     if loci_path is None:
         loci_path = (significant_path[: -len(".significant.tsv")] if significant_path.endswith(".significant.tsv")

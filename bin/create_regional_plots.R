@@ -39,13 +39,30 @@ cat("P column: ", p_col, if (isTRUE(attr(ss, "fisher_p_joint"))) " (P_JOINT in t
 # ---- loci ------------------------------------------------------------------
 loci <- NULL
 if (!is.null(args$loci) && file.exists(args$loci) && file.size(args$loci) > 0) {
-    # the GWAS_FILTER file has the sumstats' columns but not its "##" lines: read it with the same P column
+    # A GWAS_FILTER file records the column it selected on ("## filter=... rows with <col> <= ..."). Loci from a
+    # file filtered on another column would miss a locus significant only on this one (e.g. P_TOTAL when the file
+    # was filtered on P_JOINT): such a file is not used, and the loci come from the full sumstats on p_col
+    filt_line <- grep("^## *filter=", sumstats_meta(args$loci), value = TRUE)
+    filt_col <- if (length(filt_line)) sub("^.* rows with (\\S+) <=.*$", "\\1", filt_line[1]) else NA_character_
+    if (length(filt_line) && !identical(filt_col, filt_line[1]) && !identical(toupper(filt_col), toupper(p_col))) {
+        cat("Loci file", args$loci, "was filtered on", filt_col, "not", p_col, ": loci derived from the sumstats on", p_col, "\n")
+        args$loci <- NULL
+    }
+}
+if (!is.null(args$loci) && file.exists(args$loci) && file.size(args$loci) > 0) {
+    # the GWAS_FILTER file has the sumstats' columns (and its "##" lines): read it with the same P column
     sig <- tryCatch(read_sumstats_std(args$loci, p_col = p_col), error = function(e) {
         cat("Loci file", args$loci, "not used (", conditionMessage(e), "): loci derived from the sumstats\n"); NULL })
     if (!is.null(sig) && nrow(sig) > 0) loci <- loci_from_sumstats(sig, args$p_threshold, args$window_kb, args$suggestive, args$max_loci)
 }
 if (is.null(loci) || nrow(loci) == 0) loci <- loci_from_sumstats(ss, args$p_threshold, args$window_kb, args$suggestive, args$max_loci)
-if (nrow(loci) == 0) { cat("No loci below", args$suggestive, "- nothing to plot\n"); quit(save = "no", status = 0) }
+if (nrow(loci) == 0) {
+    # nothing to plot is a result, not a failure: an empty loci table (header only) says so
+    fwrite(data.table(CHR = integer(), POS = integer(), ID = character(), P = numeric(), start = integer(), end = integer(), P_COL = character()),
+           file.path(args$output_dir, paste0(args$ancestry, ".loci.tsv")), sep = "\t")
+    cat("No loci below", args$suggestive, "in", p_col, "- nothing to plot; empty", file.path(args$output_dir, paste0(args$ancestry, ".loci.tsv")), "written\n")
+    quit(save = "no", status = 0)
+}
 cat("Loci:", nrow(loci), "\n")
 
 # ---- optional gene track ---------------------------------------------------
