@@ -39,7 +39,7 @@ source "${SCRIPT_DIR}/bin/slurm_utils.sh"
 DRY_RUN="${DRY_RUN:-0}"
 [[ "${DRY_RUN}" == 1 ]] || rr_begin mrmega
 
-TRAIT="${1:?trait required (mrd, efs, os)}"
+TRAIT="${1:?trait required (a trait.<name> of the settings file; this study: mrd_level, efs, os)}"
 MRMEGA_PCS="${MRMEGA_PCS:-$(rr_default MRMEGA_PCS)}"
 [[ "${MRMEGA_PCS}" =~ ^[1-9][0-9]*$ ]] || { echo "ERROR: MRMEGA_PCS=${MRMEGA_PCS}; use a whole number >= 1" >&2; exit 2; }
 GWAS_DIR="${GWAS_RESULTS}/gwas/${TRAIT}"

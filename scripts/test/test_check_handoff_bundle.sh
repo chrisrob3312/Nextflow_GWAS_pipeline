@@ -101,8 +101,16 @@ b=$(fresh mrd_level5); pheno_set "$b" 2 14 5; remanifest "$b"
                                                            expect_refuse "mrd_level = 5 (COLUMN_LEVELS)" "$b" "mrd_level has the value '5', not one of 1, 2, 3, 4 or NA"
 b=$(fresh cyto_bad); pheno_set "$b" 3 13 high; remanifest "$b"
                                                            expect_refuse "cyto_risk = high (COLUMN_LEVELS)" "$b" "cyto_risk has the value 'high', not one of favorable, unfavorable, neutral or NA"
+# The binary model's 0/1 check, kept generic: since 11 Dec 2026 (owner decision D1) this study declares no binary trait,
+# so a test-local settings file declares one (trait.mrd = binary), as another study would
+printf 'trait.mrd = binary\n' > "$W/settings_binary_mrd.txt"
 b=$(fresh mrd2); pheno_set "$b" 2 4 2; remanifest "$b"
-                                                           expect_refuse "binary trait mrd = 2" "$b" "mrd has a value other than 0, 1 or NA (binary trait)"
+                                                           expect_refuse "binary trait mrd = 2 (a test-local settings file declaring trait.mrd = binary)" "$b" "mrd has a value other than 0, 1 or NA (binary trait)" --settings "$W/settings_binary_mrd.txt"
+# The study's own settings after D1 (11 Dec 2026): mrd is no trait, but the MRD arms subset on it, so the checker still
+# asks for it (REQUIRED_COLUMNS) and its 0/1 coding (COLUMN_LEVELS mrd:0/1)
+                                                           expect_refuse "mrd = 2 under this study's settings (COLUMN_LEVELS mrd:0/1, 11 Dec 2026)" "$b" "mrd has the value '2', not one of 0, 1 or NA (COLUMN_LEVELS"
+b=$(fresh no_mrd); cut -f1-3,5- "$b/phenotypes/phenotypes.tsv" > "$b/p.tmp" && mv "$b/p.tmp" "$b/phenotypes/phenotypes.tsv"; remanifest "$b"
+                                                           expect_refuse "no mrd column under this study's settings (the MRD arms' subset column, REQUIRED_COLUMNS, 11 Dec 2026)" "$b" "lacks column 'mrd' (needed by REQUIRED_COLUMNS"
 # the quality-score field follows the upstream method (20 Nov 2026): plain MagicalRsq -> INFO/MRSQ (default), MagicalRsq-X -> INFO/MRSQX
 if command -v bcftools > /dev/null; then
 b=$(fresh q_plain); out=$("$CHECK" "$b" "${TOOLS[@]}" 2>&1); rc=$?

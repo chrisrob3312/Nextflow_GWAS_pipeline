@@ -1,6 +1,7 @@
 # ============================================================================
-#  GWAS SETTINGS -- this study: childhood B-ALL; MRD, MRD level, EFS and OS
-#  (REDIAL, COG P9900 / AALL0232-0331, St. Jude Total XV). Decided 17 Nov 2026.
+#  GWAS SETTINGS -- this study: childhood B-ALL; MRD level, EFS and OS
+#  (REDIAL, COG P9900 / AALL0232-0331, St. Jude Total XV). Decided 17 Nov 2026; binary
+#  end-of-induction MRD taken out of the GWAS on 11 Dec 2026 (owner decision D1, "Traits" below).
 # ============================================================================
 #
 #  slurm/submit_full_pipeline.sh reads this file when it exists. Another file:
@@ -32,7 +33,11 @@
 #   <name> is the phenotype column (binary 0/1, quantitative numeric). A survival trait reads
 #   <name>_time and <name>_event unless the columns are given. TRAITS_LIST defaults to every
 #   trait declared here, in this order; set TRAITS_LIST (here or in the environment) to run fewer.
-trait.mrd       = binary          # end-of-induction MRD >= 0.01 % (0/1)
+# trait.mrd       = binary          # end-of-induction MRD >= 0.01 % (0/1)
+#   out: owner decision 11 Dec 2026 (D1) - binary end-of-induction MRD is not analysed in this study; MRD enters as
+#   mrd_level. The binary model stays available: declare trait.<name> = binary to use it. MRD is in this study only as
+#   mrd_level (below, one linear trend term) and as the EFS/OS covariate (COX_EXTRA_COVARIATES); the mrd column itself
+#   stays in the bundle as the MRD arms' subset column (arm.mrd_pos / arm.mrd_neg, REQUIRED_COLUMNS, COLUMN_LEVELS).
 trait.mrd_level = quantitative    # end-of-induction MRD level 1-4, tested as one linear trend
 trait.efs       = survival        # efs_time / efs_event, days from diagnosis
 trait.os        = survival        # os_time / os_event, days from diagnosis
@@ -137,8 +142,9 @@ VALID_EVENTS_MIN = 1
 #   available as sensitivity analyses: ARM=survival_frailty, ARM=survival_unrelated, ARM=survival_spagrm (below).
 #   docs/methods/SPA_CORRECTION.md section 10 says when to choose spagrm.  [auto | unrelated | frailty | spagrm]
 SURVIVAL_RELATEDNESS = auto
-# BINARY_RELATEDNESS (decided 2 Dec 2026: the binary traits, MRD here, follow the survival rule, so the two analyses are
-#   parallel): auto = per analysis, ordinary logistic regression on the same unrelated set when at most
+# BINARY_RELATEDNESS (decided 2 Dec 2026: the binary traits follow the survival rule, so the two analyses are parallel;
+#   since 11 Dec 2026, D1, this study declares no binary trait, so the line acts only on one declared here again):
+#   auto = per analysis, ordinary logistic regression on the same unrelated set when at most
 #   SURVIVAL_REMOVED_WARN_SHARE of its candidates leave it (so the small-sample corrections apply: the fastSPA
 #   saddlepoint and the joint-test refit, which assume unrelated people), else the GENESIS logistic mixed model with the
 #   GRM on everyone, whose joint test (P_JOINT) is then the plain, uncorrected score test (every table says so).
@@ -146,7 +152,8 @@ SURVIVAL_RELATEDNESS = auto
 #   everyone, in every analysis (the rule before 2 Dec 2026). The sets and their settings are the survival traits'
 #   (SURVIVAL_KIN_THRESH, SURVIVAL_REMOVED_WARN_SHARE, SURVIVAL_TIE_SEED). Quantitative traits (MRD level) keep the
 #   GENESIS linear mixed model with the GRM, which is well calibrated with relatives (a normal outcome: nothing skewed
-#   to correct). The model auto did not choose: ARM=binary_grm or ARM=binary_unrelated (below).  [auto | unrelated | grm]
+#   to correct). The model auto did not choose: the arms binary_grm / binary_unrelated (below, commented out with
+#   trait.mrd).  [auto | unrelated | grm]
 BINARY_RELATEDNESS = auto
 # SURVIVAL_KIN_THRESH: a pair whose PC-Relate kinship is above this is related. 0.0884 = 2nd degree or closer
 #   (parent-child, full sibs, half sibs, grandparent, avuncular); 0.0442 would also remove 3rd-degree pairs (first
@@ -239,12 +246,17 @@ STUDY_PERIODS = config/study_periods.tsv
 #     ARM=mrd_neg slurm/submit_full_pipeline.sh      # results/mrd_neg/
 #     ARM=all slurm/submit_full_pipeline.sh          # the three above (ARM_ALL), one launch each
 # arm.<label> = SWITCH=value ...: the switches an arm sets (they beat this file, lose to the environment).
+# The arms select on the bundle's mrd column (0/1), which is no trait since 11 Dec 2026 (D1) but is still shipped and
+# checked for them (REQUIRED_COLUMNS, COLUMN_LEVELS, below).
 arm.mrd_pos = SAMPLE_SUBSET=mrd=1 TRAITS_LIST=efs,os COX_EXTRA_COVARIATES=
 arm.mrd_neg = SAMPLE_SUBSET=mrd=0 TRAITS_LIST=efs,os COX_EXTRA_COVARIATES=
 # ARM_ALL: the arms ARM=all runs after the whole cohort, in order (empty: every arm below).  [arm labels]
 ARM_ALL = mrd_pos,mrd_neg
 # SUBSET_LINKED_COLUMNS: columns that say what an MRD subset selects on; inside a subset on one of them, none
 #   (nor the subset column itself) may be a trait or a covariate, so a launch that would is refused.  [column names]
+#   mrd stays although it is no trait since 11 Dec 2026 (D1): it is the column the MRD arms subset on, so it is what
+#   links mrd_level (a trait, and the EFS/OS covariate) to an MRD subset; without it, SAMPLE_SUBSET=mrd=1 would let
+#   mrd_level in as a trait or a covariate inside the subset.
 SUBSET_LINKED_COLUMNS = mrd,mrd_level
 # Study-cohort sensitivity (replaces env-MR-MEGA as the planned sensitivity, 17 Nov 2026): the MR-MEGA
 # lead SNPs refitted in the whole cohort (POOLED: cohort PCs) with study_group in the model, a proxy for
@@ -283,14 +295,17 @@ LEAD_SNP_P = 1e-5
 arm.survival_frailty = SURVIVAL_RELATEDNESS=frailty TRAITS_LIST=efs,os
 arm.survival_unrelated = SURVIVAL_RELATEDNESS=unrelated TRAITS_LIST=efs,os
 arm.survival_spagrm = SURVIVAL_RELATEDNESS=spagrm TRAITS_LIST=efs,os
-# The same for the binary traits (BINARY_RELATEDNESS, 2 Dec 2026): ARM=binary_grm fits MRD with the GENESIS logistic
+# The same for the binary traits (BINARY_RELATEDNESS, 2 Dec 2026): ARM=binary_grm fitted MRD with the GENESIS logistic
 # mixed model on the GRM, everyone, in every analysis (the sensitivity analysis wherever auto chose the unrelated set);
-# ARM=binary_unrelated fits logistic regression on each analysis's unrelated set (where auto chose the GRM). Not in
+# ARM=binary_unrelated fitted logistic regression on each analysis's unrelated set (where auto chose the GRM). Not in
 # ARM_ALL.
+#   out: owner decision 11 Dec 2026 (D1) - binary end-of-induction MRD is not analysed in this study; MRD enters as
+#   mrd_level. The binary model stays available: declare trait.<name> = binary to use it (and, for its relatives'
+#   sensitivity analyses, these two arms with TRAITS_LIST=<name>). The two arms ran only trait.mrd:
 #     ARM=binary_grm slurm/submit_full_pipeline.sh                                                # results/binary_grm/
 #     ARM=binary_unrelated slurm/submit_full_pipeline.sh                                          # results/binary_unrelated/
-arm.binary_grm = BINARY_RELATEDNESS=grm TRAITS_LIST=mrd
-arm.binary_unrelated = BINARY_RELATEDNESS=unrelated TRAITS_LIST=mrd
+# arm.binary_grm = BINARY_RELATEDNESS=grm TRAITS_LIST=mrd
+# arm.binary_unrelated = BINARY_RELATEDNESS=unrelated TRAITS_LIST=mrd
 # The heterozygosity sensitivity arm (QC-3): every trait with everyone, the outliers kept.
 #     ARM=het_keep_all slurm/submit_full_pipeline.sh                                              # results/het_keep_all/
 arm.het_keep_all = HET_OUTLIERS=keep
@@ -304,10 +319,12 @@ STUDY_GROUP_COL = study_group
 #   converted to the COG format before the bundle is built, its MRD being the day-29 marrow.  [group:number,...]
 EOI_PROTOCOL_DAY = COG_P9900:29,COG_AALL0232_0331:29,SJ_TXV:46,REDIAL:29
 # COLUMN_LEVELS: column:value/value/... -- the only values (besides NA) a column may hold.  [column:values,...]
-COLUMN_LEVELS = mrd_level:1/2/3/4,cyto_risk:favorable/unfavorable/neutral,study_group:COG_P9900/COG_AALL0232_0331/SJ_TXV/REDIAL
+#   mrd:0/1 (11 Dec 2026): the MRD arms' subset column keeps the 0/1 check it had as a binary trait (D1, "Traits").
+COLUMN_LEVELS = mrd:0/1,mrd_level:1/2/3/4,cyto_risk:favorable/unfavorable/neutral,study_group:COG_P9900/COG_AALL0232_0331/SJ_TXV/REDIAL
 # REQUIRED_COLUMNS: further columns the bundle must carry (never blank; NA allowed): protocol is
-#   env-MR-MEGA's covariate (optional analysis, docs/ENV_MRMEGA.md).  [column names]
-REQUIRED_COLUMNS = protocol,study_group
+#   env-MR-MEGA's covariate (optional analysis, docs/ENV_MRMEGA.md); mrd (11 Dec 2026) is the column arm.mrd_pos /
+#   arm.mrd_neg subset on, no longer a trait (D1), so no trait.<name> line makes the checker ask for it.  [column names]
+REQUIRED_COLUMNS = protocol,study_group,mrd
 
 ## Steps after the GWAS ---------------------------------------------------------
 # RUN_MRMEGA / RUN_PRS / RUN_COLOC / RUN_VALIDATION / RUN_GXG: optional steps.  [true | false]

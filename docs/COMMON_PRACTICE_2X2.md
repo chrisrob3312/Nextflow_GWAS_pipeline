@@ -28,7 +28,8 @@ What a typical multi-ancestry GWAS does, in each GrafAnc stratum.
    as our `COX_STUDY_TERM=strata`; default none). SAIGE has no strata, so for binary and quantitative traits a study
    term goes in as a factor.
 5. **Tests.**
-   - Binary (MRD) and quantitative traits: SAIGE.
+   - Binary and quantitative traits (MRD level; this study has no binary trait since 11 Dec 2026, owner decision D1,
+     when binary MRD left its GWAS): SAIGE.
      - Step 1: the null GLMM, with the GRM from the pruned SNPs and LOCO; quantitative traits with
        `--invNormalize=TRUE` (SAIGE's recommendation for quantitative traits).
      - Step 2: SPA tests per chromosome, with Firth for binary traits, `--minMAC 20`.

@@ -12,6 +12,12 @@ set aside; Appendix A the formulas; Appendix B the literature, according to PubM
 is listed as such). **Three questions for you are at the very end**; every other choice is marked "we recommend; say if
 not".*
 
+*Note of 11 Dec 2026: the owner took binary end-of-induction MRD out of this study's GWAS (decision D1). MRD stays only
+as `mrd_level` (quantitative, one linear trend term) and as the EFS/OS covariate; `trait.mrd = binary` and the two
+binary arms are commented out in `config/gwas_settings.txt`. The binary parts of this note still describe the engine's
+binary model, which stays available for other studies; where the note says "MRD" as a binary trait of this study, read
+it as of 4 Dec 2026.*
+
 > The owner's requirements, 4 Dec 2026, verbatim: "yes but we do not have the ability to get the the output like
 > tractor with ancestry specific beta for each variant we want a genesis like and tractor like analysis for time to
 > event that corrects for false postiives for rarer variants we so I think we can use tractor mix for a genesis like

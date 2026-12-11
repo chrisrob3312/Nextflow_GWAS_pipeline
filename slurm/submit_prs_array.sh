@@ -51,7 +51,7 @@ set_thread_env
 declare -a METHODS=("prs_csx" "gaudi" "disco_divas" "sdpr_admix" "mussel" "prosper")
 METHOD="${METHODS[$((SLURM_ARRAY_TASK_ID - 1))]}"
 
-TRAIT="${1:?trait required (mrd, efs, os)}"
+TRAIT="${1:?trait required (a trait.<name> of the settings file; this study: mrd_level, efs, os)}"
 # A survival trait's validation uses its own columns (<trait>_time, <trait>_event)
 # and the GWAS's clock (TIME_ORIGIN, EOI_COL) and sub-cohort (SAMPLE_SUBSET), so the validation
 # analyses what the GWAS analysed

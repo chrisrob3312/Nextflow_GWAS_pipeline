@@ -59,8 +59,8 @@ model is left out; one untestable in the comparison model does not hold), `bin/m
 and `summary.md`). `top_hits.tsv` stays the top 1000 by P, flags included. A quantitative trait, or a table without the
 flag column, is not filtered, and each says so.
 
-`BETA` columns are log odds ratios (binary `mrd`), log hazard ratios (`efs`, `os`) or trait units
-(quantitative), from a one-step score estimate: accurate near zero, but for a Cox or logistic model not the fitted
+`BETA` columns are log odds ratios (a binary trait; this study has none since 11 Dec 2026, owner decision D1), log
+hazard ratios (`efs`, `os`) or trait units (quantitative, `mrd_level`), from a one-step score estimate: accurate near zero, but for a Cox or logistic model not the fitted
 estimate (in the time-to-event simulations, 7-36 % too large at true effects, its 95 % interval covering the truth
 44-93 % of the time). They screen; the effect sizes to report are the `*_EXACT` columns of the refitted variants
 (10 Dec 2026, the layered rule). Every column except the `*_EXACT`, `P_PH_*` and `REFIT_*` ones is the screen's and

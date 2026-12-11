@@ -79,7 +79,7 @@ if [[ "${MODE}" == meta ]]; then
 fi
 
 STRATUM="${MODE}"
-TRAIT="${2:?trait required (mrd, mrd_level, efs, os)}"
+TRAIT="${2:?trait required (a trait.<name> of the settings file; this study: mrd_level, efs, os)}"
 MODEL="${3:?model required (binary, quantitative, survival)}"
 case "${MODEL}" in binary|quantitative|survival) ;; *) echo "ERROR: model must be binary, quantitative or survival (got ${MODEL})" >&2; exit 1 ;; esac
 CP_GENO="${CP_GENO:-${HANDOFF_DIR}/genotypes/cohort.hardcall.maf01}"

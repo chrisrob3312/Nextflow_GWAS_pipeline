@@ -27,7 +27,7 @@ exactly as written; the chromosome placeholder `{N}` is 1–22 with no `chr` pre
 | `local_ancestry/flare_panels.txt` (`lai_method flare`) | provenance of the LAI reference | the exact FLARE `ref-panel=` sample map used: `sample<TAB>label` | Module 7 (copied from `params.flare_panel_file`) |
 | `local_ancestry/ancestry_labels.txt` | the cohort's ancestry labels; each stratum's own list, `data/tractor/<stratum>/ancestries.txt` (what the adapter is given as `--ancestries`), is the subset of these that the stratum's Tractor files carry | one label per line, **alphabetical** — the order the Tractor-GENESIS adapter reads and reports in, so a column is always identifiable by name | derived from the panel file (FLARE) or the sample map (RFMix v2) |
 | `local_ancestry/flare_index_map.tsv` (`lai_method flare`) | the bridge from FLARE's numbering to those labels | header `anc_index label`; rows `0,1,2…` in the panel file's order of first appearance, which is how FLARE numbers `anc0…ancK-1`; the extraction step renames by this map so every downstream file is keyed by label | derived from the panel file |
-| `phenotypes/phenotypes.tsv` | the four GWAS outcomes, the null models, the Cox branch, covariates | tab-separated, header `FID IID sample_id mrd mrd_level eoi_day efs_time efs_event os_time os_event protocol study_group <covariates…>` (any column order; the checker finds each by name); `sample_id == IID` on every row (checked); `mrd` 0/1 (end-of-induction MRD ≥ 0.01 %); `mrd_level` the end-of-induction MRD level, **1** < 0.01 %, **2** 0.01–0.099 %, **3** 0.1–0.99 %, **4** ≥ 1 %, `NA` where unknown (never 9; checked); `eoi_day` the end of induction in **days from diagnosis**: the **protocol day**: 29 in COG and REDIAL (REDIAL's data converted to the COG format, its MRD the day-29 marrow; 18 Nov 2026) and 46 in St. Jude Total XV, numeric ≥ 0 or `NA` (checked: every row of a listed study group at its protocol day, the rule being `EOI_PROTOCOL_DAY` in `config/gwas_settings.txt`; decided 17 Nov 2026); `*_time` in **days from diagnosis**, numeric ≥ 0 (negative refused) — the GWAS moves the origin to `eoi_day` itself, so ship the times from diagnosis; `*_event` 0/1, `NA` where unknown; `study_group` the MR-MEGA study, one of `COG_P9900`, `COG_AALL0232_0331`, `SJ_TXV`, `REDIAL` (never blank; checked); the covariates (17 Nov 2026) are `sex`, `age_at_diagnosis` (years), `wbc_dx_log10` (log10 of the WBC at diagnosis, ×10^3/µL) and `cyto_risk`, a **categorical** column with the values `favorable` / `unfavorable` / `neutral` (checked: `COLUMN_LEVELS`), which the GWAS turns into 0/1 indicators against `favorable` (`FACTOR_COVARIATES`; an unknown result is coded `neutral`, 18 Nov 2026); any other categorical covariate ships the same way, as short text codes declared in the settings, never as free text; `protocol` is a short code for the treatment protocol the participant was enrolled on (never free text; `NA` where unknown) — the study-level environmental covariate for env-MR-MEGA (`docs/ENV_MRMEGA.md`); **no free-text columns** (no `comments`, `cyto_text`, `death_cause`…, no `mrn`, no `dob` — derive age upstream) | the study, placed here by the harmonization run |
+| `phenotypes/phenotypes.tsv` | the three GWAS outcomes (`mrd_level`, `efs`, `os`; binary `mrd` out since 11 Dec 2026, owner decision D1), the MRD arms' subset column `mrd`, the null models, the Cox branch, covariates | tab-separated, header `FID IID sample_id mrd mrd_level eoi_day efs_time efs_event os_time os_event protocol study_group <covariates…>` (any column order; the checker finds each by name); `sample_id == IID` on every row (checked); `mrd` 0/1 (end-of-induction MRD ≥ 0.01 %; not a GWAS trait since 11 Dec 2026, D1, but still shipped: the MRD arms select on it, and it is checked, `REQUIRED_COLUMNS` and `COLUMN_LEVELS`); `mrd_level` the end-of-induction MRD level, **1** < 0.01 %, **2** 0.01–0.099 %, **3** 0.1–0.99 %, **4** ≥ 1 %, `NA` where unknown (never 9; checked); `eoi_day` the end of induction in **days from diagnosis**: the **protocol day**: 29 in COG and REDIAL (REDIAL's data converted to the COG format, its MRD the day-29 marrow; 18 Nov 2026) and 46 in St. Jude Total XV, numeric ≥ 0 or `NA` (checked: every row of a listed study group at its protocol day, the rule being `EOI_PROTOCOL_DAY` in `config/gwas_settings.txt`; decided 17 Nov 2026); `*_time` in **days from diagnosis**, numeric ≥ 0 (negative refused) — the GWAS moves the origin to `eoi_day` itself, so ship the times from diagnosis; `*_event` 0/1, `NA` where unknown; `study_group` the MR-MEGA study, one of `COG_P9900`, `COG_AALL0232_0331`, `SJ_TXV`, `REDIAL` (never blank; checked); the covariates (17 Nov 2026) are `sex`, `age_at_diagnosis` (years), `wbc_dx_log10` (log10 of the WBC at diagnosis, ×10^3/µL) and `cyto_risk`, a **categorical** column with the values `favorable` / `unfavorable` / `neutral` (checked: `COLUMN_LEVELS`), which the GWAS turns into 0/1 indicators against `favorable` (`FACTOR_COVARIATES`; an unknown result is coded `neutral`, 18 Nov 2026); any other categorical covariate ships the same way, as short text codes declared in the settings, never as free text; `protocol` is a short code for the treatment protocol the participant was enrolled on (never free text; `NA` where unknown) — the study-level environmental covariate for env-MR-MEGA (`docs/ENV_MRMEGA.md`); **no free-text columns** (no `comments`, `cyto_text`, `death_cause`…, no `mrn`, no `dob` — derive age upstream) | the study, placed here by the harmonization run |
 | `phenotypes/covariates.txt` | what the model adjusts for | one column name per line, every name present in `phenotypes.tsv` | the study |
 | `qc/removed_duplicates.tsv` | answers "were duplicates removed upstream" | header `kept_iid removed_iid kinship reason`; header-only when nothing was removed (never a 0-byte file); consistent with `# duplicates_removed`. Downstream re-checks the shipped kinship either way (pairs > 0.3536; `docs/WORKFLOW.md` section 10) and fails if a listed sample is still in the `.fam` | Module 6 kinship step |
 | `qc/sample_accounting.tsv` | n at every join | header `step n_in n_out n_removed reason` from first intake to this bundle | every Module |
@@ -98,12 +98,16 @@ final data, and never redone.
    ancestry; nothing in the GWAS pipeline reads HDS, so Tractor / Tractor-Mix and the Tractor-GENESIS adapter
    run without it.
 
-## How the GWAS consumes it — four outcomes, in parallel
+## How the GWAS consumes it — three outcomes, in parallel
 
 The adapter is called per **trait × stratum × chromosome**, so the work fans out as SLURM arrays:
-`mrd` (binary), `mrd_level` (quantitative: the four levels as a linear trend, GENESIS gaussian null),
+`mrd_level` (quantitative: the four levels as a linear trend, GENESIS gaussian null),
 `efs` and `os` (time-to-event via `--time_col efs_time --event_col efs_event`, likewise `os_*`). These are
 this study's `trait.<name>` lines in `config/gwas_settings.txt`; nothing in the code names them.
+Binary end-of-induction MRD (`mrd`) was a fourth outcome until 11 Dec 2026, when the owner took it out of the
+GWAS (decision D1): MRD enters only as `mrd_level` and as the EFS/OS covariate. Its `trait.mrd` line and the
+two binary arms stay in the settings file as comments; the binary model itself is unchanged and runs for any
+`trait.<name> = binary`.
 
 **Survival from the end of induction (decided 17 Nov 2026).** EFS and OS are counted from the end of
 induction, a landmark: the GWAS, PRS validation and GxG use `<trait>_time − eoi_day`. A child whose event
@@ -118,7 +122,8 @@ induction weeks it had to survive to have an end-of-induction MRD value.
 **MRD (decided 17 Nov 2026).** The whole-cohort EFS and OS models adjust for `mrd_level` as one linear
 trend term (`COX_EXTRA_COVARIATES=mrd_level`; `COX_STRATA`, one baseline per level, stays available and is
 off). `ARM=mrd_pos` and `ARM=mrd_neg` run EFS and OS within `mrd = 1` and `mrd = 0`, without an MRD
-covariate; the launcher refuses an MRD trait or covariate inside an MRD subset (`SUBSET_LINKED_COLUMNS`).
+covariate; the launcher refuses an MRD trait or covariate inside an MRD subset (`SUBSET_LINKED_COLUMNS`,
+which keeps `mrd` as the subset column after 11 Dec 2026, so `mrd_level` stays out of those subsets).
 `SAMPLE_SUBSET=study_group=REDIAL` (with a `RUN_LABEL`) runs the same GWAS on REDIAL alone.
 
 ## Columns that follow from the settings
@@ -137,8 +142,8 @@ columns are not a fixed list:
 | `EOI_PROTOCOL_DAY = group:day,...` | `STUDY_GROUP_COL` (`study_group`) | every row of a listed group at that day; other groups any day ≥ 0 or `NA` |
 | `COX_STUDY_TERM = strata \| covariate` (with a survival trait; 1 Dec 2026) | `STUDY_GROUP_COL` (`study_group`) | present (a blank or `NA` study group leaves that child out of the survival traits, counted as an incomplete case) |
 | `FACTOR_COVARIATES = column:reference,...` | each column | the reference level occurs |
-| `COLUMN_LEVELS = column:a/b/...,...` | each column | only those values or `NA` |
-| `REQUIRED_COLUMNS = a,b` | each column (this study: `protocol`, `study_group`) | never blank (`NA` allowed) |
+| `COLUMN_LEVELS = column:a/b/...,...` | each column (this study: `mrd` 0/1, `mrd_level` 1-4, `cyto_risk`, `study_group`) | only those values or `NA` |
+| `REQUIRED_COLUMNS = a,b` | each column (this study: `protocol`, `study_group`, `mrd`; `mrd` since 11 Dec 2026, when it stopped being a trait but stayed the MRD arms' subset column) | never blank (`NA` allowed) |
 | `phenotypes/covariates.txt` | each name listed | present |
 
 This study's values give the header listed in the table at the top. The first column missing is refused,

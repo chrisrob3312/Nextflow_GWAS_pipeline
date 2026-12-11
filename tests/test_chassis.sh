@@ -154,6 +154,13 @@ bash "${C}/scripts/test/make_stub_bundle.sh" "${C}/data/handoff" >/dev/null 2>&1
 L="${C}/slurm/submit_full_pipeline.sh"
 G="${C}/slurm/submit_gwas_array.sh"
 SITE=(SLURM_PARTITION=testpart SLURM_ACCOUNT=testacct)
+# Since 11 Dec 2026 (owner decision D1) this study's settings declare no binary trait: trait.mrd = binary and the arms
+# binary_grm / binary_unrelated are commented out. The checks whose purpose is the binary model's wiring through the
+# launcher read SB instead: this study's settings with those three lines declared again, as a study with a binary trait
+# would have them (TRAITS_LIST then defaults to mrd,mrd_level,efs,os, as before D1).
+SB="${W}/settings_binary_mrd.txt"
+sed -e 's/^# trait\.mrd       = binary /trait.mrd       = binary /' -e 's/^# arm\.binary_grm = /arm.binary_grm = /' \
+    -e 's/^# arm\.binary_unrelated = /arm.binary_unrelated = /' "${C}/config/gwas_settings.txt" > "$SB"
 
 echo "work dir: ${W}"
 
@@ -307,11 +314,11 @@ grep -q 'submit_prs_array.sh os' <<< "$(grep '\[DRY-RUN\]' <<< "$out")" && ok "R
 has "$out" "deferred: COLOC VALIDATION GXG MRMEGA (RUN_*=false)" && ok "RUN_PRS=true: deferred list shrinks" || bad "deferred with RUN_PRS"
 out="$(cd /tmp && env "${SITE[@]}" RUN_GXG=true "$L" --dry-run 2>&1)"
 gx="$(grep '\[DRY-RUN\] GxG' <<< "$out")"
-[[ "$(grep -c -- '--dependency=afterok:dry19:dry20:dry21:dry22 ' <<< "$gx")" -eq 4 ]] && grep -q -- '--array=0-4 ' <<< "$gx" \
-    && ok "RUN_GXG without PRS: GxG (one job per trait, four traits) waits on the four combine jobs (dry19-22: step 1a, the unrelated set, is dry2); one task for POOLED + each of the 4 bundle strata" || bad "GxG dependency: $gx"
+[[ "$(grep -c -- '--dependency=afterok:dry15:dry16:dry17 ' <<< "$gx")" -eq 3 ]] && grep -q -- '--array=0-4 ' <<< "$gx" \
+    && ok "RUN_GXG without PRS: GxG (one job per trait, three traits since 11 Dec 2026, D1) waits on the three combine jobs (dry15-17: step 1a, the unrelated set, is dry2); one task for POOLED + each of the 4 bundle strata" || bad "GxG dependency: $gx"
 grep -q -- 'afterok: \|afterok::\|afterok:$\|--dependency= ' <<< "$out" && bad "an empty job id in a dependency" || ok "no empty job id in any dependency"
 out="$(cd /tmp && env "${SITE[@]}" RUN_PRS=true RUN_COLOC=true RUN_VALIDATION=true RUN_GXG=true RUN_MRMEGA=true "$L" --dry-run 2>&1)"
-has "$out" "deferred: none" && [[ "$(grep -c '\[DRY-RUN\] \(PRS\|colocalization\|PRS validation\|GxG\)' <<< "$out")" -eq 13 ]] && ok "all RUN_*=true: every step submitted (PRS, coloc and GxG once per trait for four traits, validation once)" || bad "all on: $(grep -c '\[DRY-RUN\] \(PRS\|colocalization\|PRS validation\|GxG\)' <<< "$out") jobs"
+has "$out" "deferred: none" && [[ "$(grep -c '\[DRY-RUN\] \(PRS\|colocalization\|PRS validation\|GxG\)' <<< "$out")" -eq 10 ]] && ok "all RUN_*=true: every step submitted (PRS, coloc and GxG once per trait for three traits since 11 Dec 2026, D1, validation once)" || bad "all on: $(grep -c '\[DRY-RUN\] \(PRS\|colocalization\|PRS validation\|GxG\)' <<< "$out") jobs"
 out="$(cd /tmp && env "${SITE[@]}" RUN_VALIDATION=true "$L" --dry-run 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "RUN_VALIDATION=true needs RUN_PRS=true" && ok "RUN_VALIDATION without RUN_PRS: refused" || bad "validation alone: rc=$rc"
 out="$(cd /tmp && env "${SITE[@]}" RUN_PRS=yes "$L" --dry-run 2>&1)"; rc=$?
@@ -319,17 +326,17 @@ out="$(cd /tmp && env "${SITE[@]}" RUN_PRS=yes "$L" --dry-run 2>&1)"; rc=$?
 out="$(cd /tmp && env "${SITE[@]}" STRATUM_MIN_N=50 "$L" --dry-run 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "the scripts read MIN_STRATUM_N" && ok "STRATUM_MIN_N (read by no script): refused" || bad "STRATUM_MIN_N: rc=$rc"
 
-section "Traits and survival columns follow the settings file (this study: mrd; mrd_level; efs, os with <trait>_time / <trait>_event)"
+section "Traits and survival columns follow the settings file (this study: mrd_level; efs, os with <trait>_time / <trait>_event; binary mrd out since 11 Dec 2026, D1)"
 check "built-in defaults carry nothing study-specific: TRAITS_LIST, SURVIVAL_TRAITS, QUANTITATIVE_TRAITS, COX_STRATA, COX_EXTRA_COVARIATES, FACTOR_COVARIATES, SUBSET_LINKED_COLUMNS, EOI_PROTOCOL_DAY, PRS_ANCESTRY_PROPS empty; TIME_ORIGIN diagnosis" \
     bash -c "for n in TRAITS_LIST SURVIVAL_TRAITS QUANTITATIVE_TRAITS COX_STRATA COX_EXTRA_COVARIATES FACTOR_COVARIATES SUBSET_LINKED_COLUMNS EOI_PROTOCOL_DAY COLUMN_LEVELS PRS_ANCESTRY_PROPS; do grep -q \"\\\"\$n||\" '$REPO/bin/run_record.sh' || exit 1; done; grep -q '\"TIME_ORIGIN|diagnosis|' '$REPO/bin/run_record.sh'"
 out="$(bash -c 'source "$1/bin/run_record.sh"; for n in TRAITS_LIST SURVIVAL_TRAITS QUANTITATIVE_TRAITS TIME_ORIGIN COX_STRATA COX_EXTRA_COVARIATES FACTOR_COVARIATES; do printf "%s=%s;" "$n" "$(rr_default $n)"; done' _ "$C")"
-[[ "$out" == "TRAITS_LIST=mrd,mrd_level,efs,os;SURVIVAL_TRAITS=efs,os;QUANTITATIVE_TRAITS=mrd_level;TIME_ORIGIN=eoi;COX_STRATA=;COX_EXTRA_COVARIATES=mrd_level;FACTOR_COVARIATES=cyto_risk:favorable;" ]] \
-    && ok "config/gwas_settings.txt (17 Nov 2026): trait.<name> lines give mrd binary, mrd_level quantitative, efs/os survival; eoi; no Cox strata; mrd_level one trend term; cyto_risk factor (reference favorable, 18 Nov)" || bad "settings values: $out"
+[[ "$out" == "TRAITS_LIST=mrd_level,efs,os;SURVIVAL_TRAITS=efs,os;QUANTITATIVE_TRAITS=mrd_level;TIME_ORIGIN=eoi;COX_STRATA=;COX_EXTRA_COVARIATES=mrd_level;FACTOR_COVARIATES=cyto_risk:favorable;" ]] \
+    && ok "config/gwas_settings.txt (17 Nov 2026; binary mrd out 11 Dec 2026, D1): trait.<name> lines give mrd_level quantitative, efs/os survival; eoi; no Cox strata; mrd_level one trend term; cyto_risk factor (reference favorable, 18 Nov)" || bad "settings values: $out"
 out="$(SETTINGS_FILE=none bash -c 'source "$1/bin/run_record.sh"; printf "[%s][%s]" "$(rr_default TRAITS_LIST)" "$(rr_default TIME_ORIGIN)"' _ "$C")"
 [[ "$out" == "[][diagnosis]" ]] && ok "SETTINGS_FILE=none: the built-in defaults only (no traits, TIME_ORIGIN diagnosis)" || bad "none: $out"
 out="$(cd /tmp && env "${SITE[@]}" "$L" --dry-run 2>&1)"
-grep -q 'GWAS mrd (binary) / EUR' <<< "$out" && grep -q 'GWAS mrd_level (quantitative) / EUR' <<< "$out" && grep -q 'GWAS efs (survival) / EUR' <<< "$out" && grep -q 'GWAS os (survival) / EUR' <<< "$out" \
-    && ok "dry run: mrd binary, mrd_level quantitative, efs and os survival" || bad "trait models: $(grep 'GWAS ' <<< "$out" | head -4)"
+! grep -q 'GWAS mrd (' <<< "$out" && grep -q 'GWAS mrd_level (quantitative) / EUR' <<< "$out" && grep -q 'GWAS efs (survival) / EUR' <<< "$out" && grep -q 'GWAS os (survival) / EUR' <<< "$out" \
+    && ok "dry run: mrd_level quantitative, efs and os survival; no mrd GWAS (binary MRD out since 11 Dec 2026, D1)" || bad "trait models: $(grep 'GWAS ' <<< "$out" | head -4)"
 ! has "$out" "WARNING" && ok "default dry run on the stub bundle: no warning (eoi_day, mrd_level, study_group present)" || bad "warnings: $(grep WARNING <<< "$out")"
 # the survival clock and the MRD trend term reach the survival tasks only; the subset reaches every task
 COVS_B="sex,age_at_diagnosis,wbc_dx_log10,cyto_risk,PC1,PC2,PC3,PC4,PC5"
@@ -362,7 +369,7 @@ grep -q -- '--sample_subset ${SAMPLE_SUBSET}' "${C}/slurm/submit_gxg_array.sh" &
 ! grep -q 'DOWNSTREAM_TIME_ORIGIN' "${C}/slurm/submit_full_pipeline.sh" && ok "the 'PRS validation and GxG still count from diagnosis' note is gone" || bad "downstream note still there"
 # MRD arms (decided 17 Nov 2026): the whole cohort with mrd_level as a trend term, then MRD+ and MRD-
 out="$(cd /tmp && env "${SITE[@]}" SAMPLE_SUBSET=mrd=1 RUN_LABEL=x "$L" --dry-run 2>&1)"; rc=$?
-[[ $rc -ne 0 ]] && has "$out" "so mrd mrd_level cannot be a trait inside it (set TRAITS_LIST=efs,os)" && ok "an MRD subset with the MRD traits: refused, saying TRAITS_LIST=efs,os" || bad "mrd trait in subset: rc=$rc $(grep REFUSED <<< "$out")"
+[[ $rc -ne 0 ]] && has "$out" "so mrd_level cannot be a trait inside it (set TRAITS_LIST=efs,os)" && ok "an MRD subset with the MRD trait (mrd_level; mrd stays in SUBSET_LINKED_COLUMNS after 11 Dec 2026, D1): refused, saying TRAITS_LIST=efs,os" || bad "mrd trait in subset: rc=$rc $(grep REFUSED <<< "$out")"
 out="$(cd /tmp && env "${SITE[@]}" SAMPLE_SUBSET=mrd=0 RUN_LABEL=x TRAITS_LIST=efs,os "$L" --dry-run 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "so mrd_level cannot be a covariate inside it (set COX_EXTRA_COVARIATES=)" && ok "an MRD subset with the MRD trend covariate: refused, saying COX_EXTRA_COVARIATES=" || bad "mrd covariate in subset: rc=$rc $(grep REFUSED <<< "$out")"
 out="$(cd /tmp && env "${SITE[@]}" ARM=mrd_pos "$L" --dry-run 2>&1)"; rc=$?
@@ -373,7 +380,7 @@ out="$(cd /tmp && env "${SITE[@]}" ARM=all "$L" --dry-run 2>&1)"; rc=$?
 [[ $rc -eq 0 && "$(grep -c '^=== ARM=' <<< "$out")" -eq 3 ]] && has "$out" "=== ARM=mrd_neg ===" && has "$out" "results/mrd_neg (RUN_LABEL=mrd_neg)" \
     && ok "ARM=all: the whole cohort, mrd_pos and mrd_neg (ARM_ALL), one launch each" || bad "arm all: rc=$rc $(grep '^===\|REFUSED' <<< "$out")"
 out="$(cd /tmp && env "${SITE[@]}" ARM=nope "$L" --dry-run 2>&1)"; rc=$?
-[[ $rc -ne 0 ]] && has "$out" "ARM=nope: no arm.nope line in" && has "$out" "(arms: mrd_pos mrd_neg pooled_unadjusted study_cohort survival_frailty survival_unrelated survival_spagrm binary_grm binary_unrelated het_keep_all)" && ok "ARM naming no arm.<label>: refused, listing the arms" || bad "arm nope: rc=$rc"
+[[ $rc -ne 0 ]] && has "$out" "ARM=nope: no arm.nope line in" && has "$out" "(arms: mrd_pos mrd_neg pooled_unadjusted study_cohort survival_frailty survival_unrelated survival_spagrm het_keep_all)" && ok "ARM naming no arm.<label>: refused, listing the arms (binary_grm and binary_unrelated commented out since 11 Dec 2026, D1)" || bad "arm nope: rc=$rc"
 out="$(cd /tmp && env "${SITE[@]}" QUANTITATIVE_TRAITS=mrd_level,efs "$L" --dry-run 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "efs is in both SURVIVAL_TRAITS and QUANTITATIVE_TRAITS" && ok "a trait in both model lists: refused" || bad "both lists: rc=$rc"
 out="$(cd /tmp && env "${SITE[@]}" COX_STRATA=mrd_level "$L" --dry-run 2>&1)"; rc=$?
@@ -398,7 +405,7 @@ out="$(cd /tmp && env "${SITE[@]}" TIME_COL=x "$L" --dry-run 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "set TIME_COL_<trait>" && ok "a global TIME_COL is refused (each trait has its own)" || bad "TIME_COL: rc=$rc"
 out="$(cd /tmp && env "${SITE[@]}" SETTINGS_FILE=none TRAITS_LIST=mrd,dfs SURVIVAL_TRAITS=dfs "$L" 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "dfs: column dfs_time is not in" && ok "a launch refuses a trait whose columns the phenotype file lacks" || bad "missing columns: rc=$rc $(tail -2 <<< "$out")"
-out="$(cd /tmp && env "${SITE[@]}" TRAITS_LIST=mrd,dfs "$L" --dry-run 2>&1)"; rc=$?
+out="$(cd /tmp && env "${SITE[@]}" TRAITS_LIST=mrd_level,dfs "$L" --dry-run 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "trait dfs (TRAITS_LIST) is not declared in ${C}/config/gwas_settings.txt (add trait.dfs = binary | quantitative | survival)" && ok "a trait the settings file does not declare: refused" || bad "undeclared: rc=$rc $(grep REFUSED <<< "$out")"
 rm -rf "${C:?}/results" "${C:?}/logs"
 out="$(cd /tmp && env "${SITE[@]}" STRATA_LIST=EUR "$L" 2>&1)"
@@ -409,6 +416,32 @@ grep -qP '^TIME_ORIGIN\teoi\tsettings$' "${RD%/}/params.tsv" && grep -qP '^COX_S
     && grep -qP "^SETTINGS_FILE\t${C}/config/gwas_settings.txt\tderived$" "${RD%/}/params.tsv" && grep -qP '^MAC_MIN\t10\tsettings$' "${RD%/}/params.tsv" \
     && ok "params.tsv records each value's source (settings), the clock (EOI_COLUMN eoi_day), the MRD trend term and the settings file read" || bad "params 17 Nov: $(grep -P 'TIME_ORIGIN|COX_|EOI|QUANT|SETTINGS' "${RD%/}/params.tsv")"
 rm -rf "${C:?}/results" "${C:?}/logs"
+
+section "Owner decision D1 (11 Dec 2026): binary end-of-induction MRD is out of this study's GWAS; the binary model stays"
+# d1_scan FILE: the traits FILE declares binary (neither survival nor quantitative), and the arms whose TRAITS_LIST names
+# mrd, as the settings parser reads them (commented lines are not read)
+d1_scan() {
+    SETTINGS_FILE="$1" bash -c 'source "$2/bin/run_record.sh"; gs_load >/dev/null 2>&1 || { printf unreadable; exit 0; }
+        b=""; for t in "${GS_TRAITS[@]}"; do [[ ",${GS_VALUE[SURVIVAL_TRAITS]:-},${GS_VALUE[QUANTITATIVE_TRAITS]:-}," == *",$t,"* ]] || b+="${b:+,}$t"; done
+        a=""; for l in "${GS_ARMS[@]}"; do for tok in ${GS_ARM[$l]}; do [[ "$tok" == TRAITS_LIST=* && ",${tok#TRAITS_LIST=}," == *",mrd,"* ]] && a+="${a:+,}$l"; done; done
+        printf "binary=%s;mrd_arms=%s;traits=%s" "$b" "$a" "${GS_VALUE[TRAITS_LIST]:-}"' _ "$1" "$C"
+}
+ST="${C}/config/gwas_settings.txt"
+o1="$(d1_scan "$ST")"; o2="$(d1_scan "$SB")"
+[[ "$o1" == "binary=;mrd_arms=;traits=mrd_level,efs,os" && "$o2" == "binary=mrd;mrd_arms=binary_grm,binary_unrelated;traits=mrd,mrd_level,efs,os" ]] \
+    && ! grep -qE '^[[:space:]]*trait\.[^[:space:]=]+[[:space:]]*=[[:space:]]*binary([[:space:]#]|$)' "$ST" \
+    && ! grep -qE '^[[:space:]]*arm\.[^#]*TRAITS_LIST=([^[:space:]#]*,)?mrd(,|[[:space:]#]|$)' "$ST" \
+    && grep -qx '# trait.mrd       = binary          # end-of-induction MRD >= 0.01 % (0/1)' "$ST" \
+    && grep -q '^#   out: owner decision 11 Dec 2026 (D1) - binary end-of-induction MRD is not analysed in this study; MRD enters as$' "$ST" \
+    && ok "config/gwas_settings.txt (11 Dec 2026, owner decision D1): no trait declared binary and no arm runs TRAITS_LIST=mrd (the same scan finds trait.mrd and both binary arms in SB, so it is not blind); the commented lines kept, with the reason" \
+    || bad "D1 settings: study [$o1] SB [$o2] $(grep -nE '^[[:space:]]*(trait\.[^=]*=[[:space:]]*binary|arm\..*TRAITS_LIST=[^[:space:]]*mrd)' "$ST")"
+out="$(cd /tmp && env "${SITE[@]}" TRAITS_LIST=mrd "$L" --dry-run 2>&1)"; rc=$?
+o2="$(cd /tmp && env "${SITE[@]}" "$L" --dry-run 2>&1)"; rc2=$?
+[[ $rc -eq 2 && $rc2 -eq 0 ]] && has "$out" "REFUSED: trait mrd (TRAITS_LIST) is not declared in ${ST} (add trait.mrd = binary | quantitative | survival)" \
+    && has "$o2" "Traits:    mrd_level efs os" && ! grep -q '\[DRY-RUN\] GWAS [^ ]* (binary)' <<< "$o2" \
+    && grep -q "unrelated sets (survival / binary traits): sbatch .*submit_unrelated_set.sh auto none$" <<< "$o2" \
+    && ok "this study's launch after D1: TRAITS_LIST=mrd refused (not declared); the default dry run fits mrd_level, efs and os, no binary GWAS, and step 1a for the survival traits only (modes auto none)" \
+    || bad "D1 launch: rc=$rc/$rc2 $(grep -h 'REFUSED\|Traits:\|unrelated sets' <<< "$out$o2" | head -4)"
 
 section "F: the settings file (config/gwas_settings.txt; SETTINGS_FILE): read, overridden, checked line by line"
 out="$(cd /tmp && env "${SITE[@]}" TIME_ORIGIN=diagnosis MAC_MIN=20 "$L" --dry-run 2>&1)"
@@ -1436,8 +1469,8 @@ has "$out" "strata with sumstats: EUR; without: AFR" && ok "STRATA_LIST limits t
 rm -rf "${C:?}/results"
 out="$(cd /tmp && env "${SITE[@]}" RUN_MRMEGA=true "$L" --dry-run 2>&1)"
 mm="$(grep '\[DRY-RUN\] MR-MEGA' <<< "$out")"
-[[ "$(wc -l <<< "$mm")" -eq 4 ]] && grep -q 'MR-MEGA mrd: sbatch .*--dependency=afterok:dry19 .*submit_mrmega.sh mrd' <<< "$mm" \
-    && ok "RUN_MRMEGA=true: one MR-MEGA job per trait, each after its own combine job" || bad "mrmega dry: $mm"
+[[ "$(wc -l <<< "$mm")" -eq 3 ]] && grep -q 'MR-MEGA mrd_level: sbatch .*--dependency=afterok:dry15 .*submit_mrmega.sh mrd_level' <<< "$mm" \
+    && ok "RUN_MRMEGA=true: one MR-MEGA job per trait (three since 11 Dec 2026, D1), each after its own combine job" || bad "mrmega dry: $mm"
 out="$(cd /tmp && env "${SITE[@]}" MRMEGA_PCS=0 "$L" --dry-run 2>&1)"; rc=$?
 [[ $rc -eq 2 ]] && has "$out" "REFUSED: MRMEGA_PCS=0; use a whole number >= 1" && ok "MRMEGA_PCS outside 1, 2, ...: refused" || bad "MRMEGA_PCS=0: rc=$rc"
 
@@ -1720,13 +1753,15 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
     out2="$(cd /tmp && env "${SITE[@]}" REFIT_SCREEN_P=-1 "$L" --dry-run 2>&1)"; rc2=$?
     out3="$(cd /tmp && env "${SITE[@]}" REFIT_SCREEN_P=0 "$L" --dry-run 2>&1)"; rc3=$?
     out4="$(cd /tmp && env "${SITE[@]}" "$L" --dry-run 2>&1)"; rc4=$?
-    [[ $rc -eq 2 && $rc2 -eq 2 && $rc3 -eq 0 && $rc4 -eq 0 ]] && has "$out" "REFUSED: REFIT_SCREEN_P=5; use a number from 0 to 1 (0 = off)" \
+    # BINARY_ANALYSIS is derived only when a binary trait runs: SB declares one (this study has none since 11 Dec 2026, D1)
+    out5="$(cd /tmp && env "${SITE[@]}" SETTINGS_FILE="$SB" "$L" --dry-run 2>&1)"; rc5=$?
+    [[ $rc -eq 2 && $rc2 -eq 2 && $rc3 -eq 0 && $rc4 -eq 0 && $rc5 -eq 0 ]] && has "$out" "REFUSED: REFIT_SCREEN_P=5; use a number from 0 to 1 (0 = off)" \
         && has "$out2" "REFUSED: REFIT_SCREEN_P=-1; use a number from 0 to 1 (0 = off)" && ! has "$out3" "REFUSED" \
         && grep -qP '^  REFIT_SCREEN_P\t0\tenvironment$' <<< "$out3" && grep -qP '^  SURVIVAL_ANALYSIS\t.*no GRM \(.*; no exact refit \(REFIT_SCREEN_P=0\)\)' <<< "$out3" \
         && grep -qP '^  SURVIVAL_ANALYSIS\t.*exact refit \(coxph; Firth below FIRTH_EVENTS_MIN=10 carrier events\) of each variant whose smallest calibrated p is below REFIT_SCREEN_P=1e-4.*exact refit with coxme on the GRM below REFIT_SCREEN_P=1e-4' <<< "$out4" \
-        && grep -qP '^  BINARY_ANALYSIS\t.*exact refit \(glm; Firth below FIRTH_EVENTS_MIN=10 carrier cases\) .* below REFIT_SCREEN_P=1e-4.*no exact refit with a GRM either' <<< "$out4" \
-        && ok "launcher: REFIT_SCREEN_P=0 (off) accepted, 5 and -1 refused before anything is queued; SURVIVAL_ANALYSIS / BINARY_ANALYSIS say whether and from which p the exact refit runs" \
-        || bad "REFIT_SCREEN_P domain: rc=$rc/$rc2/$rc3/$rc4 $(grep -h 'REFUSED\|SURVIVAL_ANALYSIS' <<< "$out$out2$out3" | head -3)"
+        && grep -qP '^  BINARY_ANALYSIS\t.*exact refit \(glm; Firth below FIRTH_EVENTS_MIN=10 carrier cases\) .* below REFIT_SCREEN_P=1e-4.*no exact refit with a GRM either' <<< "$out5" \
+        && ok "launcher: REFIT_SCREEN_P=0 (off) accepted, 5 and -1 refused before anything is queued; SURVIVAL_ANALYSIS / BINARY_ANALYSIS (a binary trait declared: SB, since 11 Dec 2026, D1) say whether and from which p the exact refit runs" \
+        || bad "REFIT_SCREEN_P domain: rc=$rc/$rc2/$rc3/$rc4/$rc5 $(grep -h 'REFUSED\|SURVIVAL_ANALYSIS\|BINARY_ANALYSIS' <<< "$out$out2$out3$out5" | head -4)"
     out="$(cd /tmp && DRY_RUN=1 REFIT_SCREEN_P=0 bash "$G" EUR os survival 2>&1)"
     has "$out" "--refit_screen_p 0 " && ok "REFIT_SCREEN_P=0: the GWAS task passes --refit_screen_p 0 (the refit off)" || bad "gwas refit off: $(grep -o -- '--refit_screen_p [^ ]*' <<< "$out")"
     out="$("${REAL_RSCRIPT}" "${C}/tests/sim/check_vectorised.R" 2>&1)"
@@ -1764,7 +1799,8 @@ a="$(cd /tmp && DRY_RUN=1 SURVIVAL_RELATEDNESS=auto bash "$G" EUR mrd_level quan
 a="$(cd /tmp && DRY_RUN=1 SURVIVAL_RELATEDNESS=auto bash "$G" EUR mrd binary 2>&1)"; b="$(cd /tmp && DRY_RUN=1 SURVIVAL_RELATEDNESS=frailty bash "$G" EUR mrd binary 2>&1)"
 [[ "$a" == "$b" ]] && ! has "$a" "--survival_relatedness" || same=0
 [[ $same == 1 ]] && ok "quantitative tasks: the GRM, no relatedness option, the structure gate only, whatever SURVIVAL_ / BINARY_RELATEDNESS, SURVIVAL_KIN_THRESH or SURVIVAL_TIE_SEED say; a binary task never reads SURVIVAL_RELATEDNESS" || bad "quantitative / binary tasks changed"
-out="$(cd /tmp && env "${SITE[@]}" "$L" --dry-run 2>&1)"; rc=$?
+# the binary traits' wiring (a binary trait declared: SB, since this study has none after 11 Dec 2026, D1)
+out="$(cd /tmp && env "${SITE[@]}" SETTINGS_FILE="$SB" "$L" --dry-run 2>&1)"; rc=$?
 sb="$(grep '\[DRY-RUN\]' <<< "$out")"
 [[ $rc -eq 0 ]] && grep -q "^  \[DRY-RUN\] unrelated sets (survival / binary traits): sbatch .*--dependency=afterok:dry1 --output=${C}/logs/unrelated_set_%j.out .*${C}/slurm/submit_unrelated_set.sh auto auto$" <<< "$sb" \
     && [[ "$(grep -c 'GWAS \(efs\|os\) (survival) / .*--dependency=afterok:dry1:dry2 ' <<< "$sb")" -eq 8 && "$(grep -c 'GWAS mrd (binary) / .*--dependency=afterok:dry1:dry2 ' <<< "$sb")" -eq 4 ]] \
@@ -1774,7 +1810,7 @@ sb="$(grep '\[DRY-RUN\]' <<< "$out")"
     && has "$out" "STEP 1a: Submitting the unrelated set of each analysis for the survival traits (SURVIVAL_RELATEDNESS=auto) and the binary traits (BINARY_RELATEDNESS=auto), kinship > 0.0884, seed 20261201" \
     && grep -qP '^  BINARY_RELATEDNESS\tauto\tsettings$' <<< "$out" \
     && grep -qP '^  BINARY_ANALYSIS\tstep 1a.s unrelated set of each analysis .*; per analysis the primary model is logistic regression \(the GENESIS null without the GRM\) on that set .*else the GENESIS logistic mixed model with the GRM, everyone .*P_JOINT the score test, uncorrected.*\tderived$' <<< "$out" \
-    && ok "default launch (auto): step 1a after step 0, for the survival and binary traits; the 8 survival and 4 binary arrays wait on both, the 4 quantitative ones on step 0 only; params.tsv: SURVIVAL_ and BINARY_RELATEDNESS auto, SURVIVAL_TIE_SEED, SURVIVAL_ANALYSIS and BINARY_ANALYSIS (the rule and what the GRM routes lack)" || bad "launch: rc=$rc $(grep -i 'unrelated\|SURVIVAL' <<< "$out" | head -5)"
+    && ok "launch with a binary trait declared (auto; SB, a test-local settings file, since 11 Dec 2026, D1): step 1a after step 0, for the survival and binary traits; the 8 survival and 4 binary arrays wait on both, the 4 quantitative ones on step 0 only; params.tsv: SURVIVAL_ and BINARY_RELATEDNESS auto, SURVIVAL_TIE_SEED, SURVIVAL_ANALYSIS and BINARY_ANALYSIS (the rule and what the GRM routes lack)" || bad "launch: rc=$rc $(grep -i 'unrelated\|SURVIVAL' <<< "$out" | head -5)"
 out="$(cd /tmp && env "${SITE[@]}" ARM=survival_frailty "$L" --dry-run 2>&1)"; rc=$?
 o2="$(cd /tmp && env "${SITE[@]}" ARM=survival_unrelated "$L" --dry-run 2>&1)"; rc2=$?
 [[ $rc -eq 0 && $rc2 -eq 0 ]] && ! has "$out" "WARNING" && has "$out" "Traits:    efs os" && has "$out" "results/survival_frailty (RUN_LABEL=survival_frailty)" \
@@ -2149,9 +2185,9 @@ fi
 
 section "BINARY_RELATEDNESS (2 Dec 2026): the binary traits follow the survival rule (step 1a's sets; logistic on the set, else the GRM mixed model)"
 out="$(SETTINGS_FILE=none bash -c 'source "$1/bin/run_record.sh"; rr_default BINARY_RELATEDNESS' _ "$C")"; o2="$(bash -c 'source "$1/bin/run_record.sh"; rr_default BINARY_RELATEDNESS' _ "$C")"
-[[ "$out" == auto && "$o2" == auto ]] && grep -qx 'BINARY_RELATEDNESS = auto' "${C}/config/gwas_settings.txt" && grep -qx 'arm.binary_grm = BINARY_RELATEDNESS=grm TRAITS_LIST=mrd' "${C}/config/gwas_settings.txt" \
-    && grep -qx 'arm.binary_unrelated = BINARY_RELATEDNESS=unrelated TRAITS_LIST=mrd' "${C}/config/gwas_settings.txt" \
-    && ok "BINARY_RELATEDNESS: built-in auto and this study's auto; ARM=binary_grm and ARM=binary_unrelated the sensitivity analyses" || bad "binary defaults: $out / $o2"
+[[ "$out" == auto && "$o2" == auto ]] && grep -qx 'BINARY_RELATEDNESS = auto' "${C}/config/gwas_settings.txt" && grep -qx '# arm.binary_grm = BINARY_RELATEDNESS=grm TRAITS_LIST=mrd' "${C}/config/gwas_settings.txt" \
+    && grep -qx '# arm.binary_unrelated = BINARY_RELATEDNESS=unrelated TRAITS_LIST=mrd' "${C}/config/gwas_settings.txt" \
+    && ok "BINARY_RELATEDNESS: built-in auto and this study's auto; this study's ARM=binary_grm and ARM=binary_unrelated commented out since 11 Dec 2026 (D1: no binary trait), their lines kept" || bad "binary defaults: $out / $o2"
 out="$(cd /tmp && DRY_RUN=1 bash "$G" EUR mrd binary 2>&1)"; rc=$?; cmd="$(grep '^\[DRY-RUN\] Rscript' <<< "$out")"
 o2="$(cd /tmp && DRY_RUN=1 BINARY_RELATEDNESS=unrelated KINSHIP=/nonexistent/grm.rds bash "$G" AFR mrd binary 2>&1)"; c2="$(grep '^\[DRY-RUN\] Rscript' <<< "$o2")"
 o3="$(cd /tmp && DRY_RUN=1 BINARY_RELATEDNESS=grm bash "$G" EUR mrd binary 2>&1)"; c3="$(grep '^\[DRY-RUN\] Rscript' <<< "$o3")"
@@ -2161,10 +2197,11 @@ o3="$(cd /tmp && DRY_RUN=1 BINARY_RELATEDNESS=grm bash "$G" EUR mrd binary 2>&1)
     && has "$c3" "--kinship ${C}/results/pcair/cohort.pcrelate.grm.rds --binary_relatedness grm " && ! has "$c3" "--relatedness_decision" && has "$o3" "[DRY-RUN] QC gate: bin/qc_gate.sh --require pcair_pc_merge,duplicates_removed --dir" \
     && has "$o3" "Relatives: BINARY_RELATEDNESS=grm: the GENESIS logistic mixed model with the GRM, every sample (P_JOINT the uncorrected score test)" \
     && ok "binary task: auto = both inputs and step 1a's decision (gate: unrelated_set); unrelated = the set, no GRM; grm = the GRM and --binary_relatedness grm, the structure gate only" || bad "binary tasks: rc=$rc $cmd | $c2 | $c3"
-out="$(cd /tmp && env "${SITE[@]}" ARM=binary_grm "$L" --dry-run 2>&1)"; rc=$?
-o2="$(cd /tmp && env "${SITE[@]}" ARM=binary_unrelated "$L" --dry-run 2>&1)"; rc2=$?
-o3="$(cd /tmp && env "${SITE[@]}" BINARY_RELATEDNESS=grm "$L" --dry-run 2>&1)"; rc3=$?
-o4="$(cd /tmp && env "${SITE[@]}" BINARY_RELATEDNESS=gmm "$L" --dry-run 2>&1)"; rc4=$?
+# the binary arms with a binary trait declared (SB: this study's settings with trait.mrd and the two arms, D1 above)
+out="$(cd /tmp && env "${SITE[@]}" SETTINGS_FILE="$SB" ARM=binary_grm "$L" --dry-run 2>&1)"; rc=$?
+o2="$(cd /tmp && env "${SITE[@]}" SETTINGS_FILE="$SB" ARM=binary_unrelated "$L" --dry-run 2>&1)"; rc2=$?
+o3="$(cd /tmp && env "${SITE[@]}" SETTINGS_FILE="$SB" BINARY_RELATEDNESS=grm "$L" --dry-run 2>&1)"; rc3=$?
+o4="$(cd /tmp && env "${SITE[@]}" SETTINGS_FILE="$SB" BINARY_RELATEDNESS=gmm "$L" --dry-run 2>&1)"; rc4=$?
 [[ $rc -eq 0 && $rc2 -eq 0 && $rc3 -eq 2 && $rc4 -eq 2 ]] && has "$out" "Traits:    mrd" && has "$out" "results/binary_grm (RUN_LABEL=binary_grm)" \
     && grep -qP '^  BINARY_RELATEDNESS\tgrm\tarm:binary_grm$' <<< "$out" && grep -qP '^  BINARY_ANALYSIS\tthe GENESIS logistic mixed model with the GRM, everyone .*, in every analysis; no unrelated set\tderived$' <<< "$out" \
     && ! grep -q 'unrelated sets (survival / binary traits): sbatch' <<< "$out" && has "$out" "STEP 1a: the binary traits read no unrelated set (BINARY_RELATEDNESS=grm" \
@@ -2173,7 +2210,7 @@ o4="$(cd /tmp && env "${SITE[@]}" BINARY_RELATEDNESS=gmm "$L" --dry-run 2>&1)"; 
     && has "$o2" "STEP 1a: Submitting the unrelated set of each analysis for the binary traits (BINARY_RELATEDNESS=unrelated), kinship > 0.0884" \
     && [[ "$(grep -c 'GWAS mrd (binary) / .*--dependency=afterok:dry1:dry2 ' <<< "$o2")" -eq 4 ]] \
     && has "$o3" "REFUSED: BINARY_RELATEDNESS=grm, but this study's primary analysis is auto" && has "$o4" "REFUSED: BINARY_RELATEDNESS=gmm; use auto, unrelated or grm" \
-    && ok "ARM=binary_grm: the GRM mixed model everywhere, no step 1a, the binary arrays on step 0 only; ARM=binary_unrelated: step 1a with the binary decision only (modes none unrelated), the arrays wait on it; another value without a RUN_LABEL refused; an unknown value refused" \
+    && ok "ARM=binary_grm (a binary trait declared: SB): the GRM mixed model everywhere, no step 1a, the binary arrays on step 0 only; ARM=binary_unrelated: step 1a with the binary decision only (modes none unrelated), the arrays wait on it; another value without a RUN_LABEL refused; an unknown value refused" \
     || bad "binary arms: rc=$rc/$rc2/$rc3/$rc4 $(grep -h 'REFUSED\|STEP 1a\|BINARY_' <<< "$out$o2$o3$o4" | head -6)"
 grep -q "binary_relatedness         = 'auto'" "${C}/nextflow.config" && grep -q "params.binary_relatedness in \['auto', 'unrelated', 'grm'\]" "${C}/main.nf" \
     && grep -q "(binary_traits_on && params.binary_relatedness != 'grm')" "${C}/main.nf" && grep -q -- '--binary_mode ${bin_mode}' "${C}/modules/local/unrelated_set/main.nf" \
@@ -2607,7 +2644,8 @@ out="$(cd /tmp && env "${SITE[@]}" "$L" --dry-run 2>&1)"; rc=$?
     && ok "default dry run: params.tsv has COX_STUDY_TERM strata, MIN_EVENTS_PER_STUDY 10, STUDY_MERGE_OVERLAP share, STUDY_PERIODS config/study_periods.tsv (settings) and SURVIVAL_STUDY_TERM, the study term in words; the launch log says it; no warning (the table has a row for every study group)" || bad "launch: rc=$rc $(grep -i 'study\|WARNING' <<< "$out" | head -5)"
 out="$(cd /tmp && env "${SITE[@]}" COX_STUDY_TERM=covariate "$L" --dry-run 2>&1)"; rc=$?
 o2="$(cd /tmp && env "${SITE[@]}" COX_STUDY_TERM=covariate RUN_LABEL=study_covariate "$L" --dry-run 2>&1)"; rc2=$?
-o3="$(cd /tmp && env "${SITE[@]}" COX_STUDY_TERM=none TRAITS_LIST=mrd,mrd_level "$L" --dry-run 2>&1)"; rc3=$?
+# no survival trait: mrd_level alone, the one non-survival trait this study declares since 11 Dec 2026 (D1; it was mrd,mrd_level)
+o3="$(cd /tmp && env "${SITE[@]}" COX_STUDY_TERM=none TRAITS_LIST=mrd_level "$L" --dry-run 2>&1)"; rc3=$?
 [[ $rc -eq 2 && $rc2 -eq 0 && $rc3 -eq 0 ]] && has "$out" "REFUSED: COX_STUDY_TERM=covariate, but this study's main survival model has the study term strata (${C}/config/gwas_settings.txt): run it with a RUN_LABEL" \
     && has "$o2" "Study term: COX_STUDY_TERM=covariate: covariate: the main model has study_group as a factor covariate" && ! has "$o3" "Study term:" \
     && ok "COX_STUDY_TERM other than the settings file's: refused without a RUN_LABEL (it would overwrite the main results), accepted with one; no survival trait: nothing to refuse" || bad "study label: $rc/$rc2/$rc3 $(grep REFUSED <<< "$out$o2$o3")"
@@ -2632,9 +2670,11 @@ o4="$(cd /tmp && env "${SITE[@]}" STUDY_PERIODS=config/sp_bad.tsv "$L" --dry-run
     && has "$o4" "sp_bad.tsv line 3: SJ_TXV: enrol_start \"2000-13\" / enrol_end \"2007\": use a year (2004), a year and month (2004-06) or an ISO date (2004-06-30)" \
     && ok "STUDY_PERIODS checked at launch: a missing file (the dry run warns, a launch refuses before queuing), the template itself (no row), a value that is no year or date (naming the line)" || bad "periods at launch: $r1/$r2 $(grep -h 'STUDY_PERIODS' <<< "$o1$o2$o3$o4" | head -4)"
 o1="$(cd /tmp && env "${SITE[@]}" STUDY_PERIODS=config/sp_part.tsv "$L" --dry-run 2>&1)"; r1=$?; o2="$(cd /tmp && env "${SITE[@]}" STUDY_PERIODS=config/sp_ok.tsv "$L" --dry-run 2>&1)"; r2=$?
-o3="$(cd /tmp && env "${SITE[@]}" STUDY_PERIODS=config/nope.tsv TRAITS_LIST=mrd,mrd_level "$L" --dry-run 2>&1)"
-[[ $r1 -eq 0 && $r2 -eq 0 ]] && has "$o1" "WARNING: STUDY_PERIODS=config/sp_part.tsv has no row for the study group REDIAL (in ${C}/data/handoff/phenotypes/phenotypes.tsv): an analysis with REDIAL that needs a merge stops, naming it" \
-    && has "$o1" "no row for the study group COG_AALL0232_0331" && ! has "$o2" "WARNING" && ! has "$o3" "WARNING: STUDY_PERIODS" \
+# no survival trait: mrd_level alone (it was mrd,mrd_level before 11 Dec 2026, D1); r3 and the Traits line show the dry run
+# got as far as reading the settings, so the absent warning is not an early refusal
+o3="$(cd /tmp && env "${SITE[@]}" STUDY_PERIODS=config/nope.tsv TRAITS_LIST=mrd_level "$L" --dry-run 2>&1)"; r3=$?
+[[ $r1 -eq 0 && $r2 -eq 0 && $r3 -eq 0 ]] && has "$o1" "WARNING: STUDY_PERIODS=config/sp_part.tsv has no row for the study group REDIAL (in ${C}/data/handoff/phenotypes/phenotypes.tsv): an analysis with REDIAL that needs a merge stops, naming it" \
+    && has "$o1" "no row for the study group COG_AALL0232_0331" && ! has "$o2" "WARNING" && ! has "$o3" "WARNING: STUDY_PERIODS" && grep -qx 'Traits:    mrd_level' <<< "$o3" \
     && ok "a periods table without a row for a study group of the phenotype file: a warning naming it (only an analysis needing a merge stops); a complete one: none; no survival trait: not read" || bad "periods rows: $(grep -h WARNING <<< "$o1$o2$o3" | head -3)"
 cut -f1-15 "${C}/data/handoff/phenotypes/phenotypes.tsv" > "${W}/no_study_group.tsv"
 out="$(cd /tmp && env "${SITE[@]}" PHENO_IN="${W}/no_study_group.tsv" REQUIRED_COLUMNS=protocol "$L" 2>&1)"; rc=$?
@@ -2661,7 +2701,7 @@ rm -rf "${C:?}/results" "${C:?}/logs"
 # STEP 2 for real (fake Slurm, the stub adapter writes the study tables of a survival task with a study term)
 if [[ -n "${REAL_RSCRIPT}" ]] && ! grep -q "placeholder rds" "${C}/data/handoff/structure/cohort.pcrelate.grm.rds"; then
     rm -rf "${FAKE_SLURM_DIR:?}"/*
-    out="$(cd /tmp && env "${SITE[@]}" STRATA_LIST=EUR,AFR TRAITS_LIST=mrd,os FAKE_SBATCH_RUN=1 RR_SACCT_WAIT=0 "$L" 2>&1)"; rc=$?
+    out="$(cd /tmp && env "${SITE[@]}" SETTINGS_FILE="$SB" STRATA_LIST=EUR,AFR TRAITS_LIST=mrd,os FAKE_SBATCH_RUN=1 RR_SACCT_WAIT=0 "$L" 2>&1)"; rc=$?
     GD="${C}/results/gwas/os"; RD="$(ls -d "${C}"/results/run_record/*/ | head -1)"; RD="${RD%/}"
     CL="$(cat "${C}"/logs/combine_os_*.out 2>/dev/null)"
     [[ $rc -eq 0 && "$(grep -c . "${GD}/study_groups.tsv" 2>/dev/null)" -eq 3 && "$(awk -F'\t' 'NR > 1 {print $1}' "${GD}/study_groups.tsv" | paste -sd, -)" == "EUR,AFR" ]] \
@@ -2669,7 +2709,7 @@ if [[ -n "${REAL_RSCRIPT}" ]] && ! grep -q "placeholder rds" "${C}/data/handoff/
         && [[ "$(grep -vc '^##' "${GD}/study_term_sensitivity.tsv")" -eq 45 ]] && grep -qx '## strata=EUR,AFR' "${GD}/study_term_sensitivity.tsv" && grep -qx '## selection=stub' "${GD}/study_term_sensitivity.tsv" \
         && ! ls "${C}"/results/gwas/mrd/study_*.tsv >/dev/null 2>&1 && has "$CL" "Study term (COX_STUDY_TERM=strata): 2 merge(s) in 2 stratum(s)" \
         && grep -q 'QC GATE: passed (.*adapter_relatedness,adapter_study_term)' <<< "$CL" && grep -qP '^SURVIVAL_STUDY_TERM\tstrata: ' "${RD}/params.tsv" \
-        && ok "STEP 2: per trait, every analysed stratum's study groups (chr1's), merges and lead SNPs under both forms (44 rows, 22 chromosomes x 2 strata) in gwas/os/study_groups.tsv, study_merges.tsv, study_term_sensitivity.tsv; none for mrd; the gate requires adapter_study_term" \
+        && ok "STEP 2: per trait, every analysed stratum's study groups (chr1's), merges and lead SNPs under both forms (44 rows, 22 chromosomes x 2 strata) in gwas/os/study_groups.tsv, study_merges.tsv, study_term_sensitivity.tsv; none for mrd (a binary trait, declared in SB since 11 Dec 2026, D1); the gate requires adapter_study_term" \
         || bad "STEP 2 study tables: rc=$rc $(ls "${GD}" 2>&1 | paste -sd' ' -) $(tail -3 <<< "$CL")"
     rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"
 else
@@ -3145,12 +3185,12 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
         "${E}.ancdose.EUR.tsv.gz" "${C}/data/tractor/cohort/chr22.dosage.EUR.txt.gz" "${C}/data/tractor/cohort/chr22.dosage.AFR.txt.gz" 2>&1)"
     [[ "$same" == "TRUE " ]] && ok "the k=1 ancdose is the hard-call ALT count summed over every ancestry (the genotype)" || bad "ancdose sum: $same"
 fi
-out="$(cd /tmp && env "${SITE[@]}" RUN_TRACTOR_PREP=true "$L" --dry-run 2>&1)"
+out="$(cd /tmp && env "${SITE[@]}" SETTINGS_FILE="$SB" RUN_TRACTOR_PREP=true "$L" --dry-run 2>&1)"
 has "$out" "STEPS 0b-0d: Submitting the Tractor extraction and the per-stratum layout" \
     && grep -q 'Tractor layout: each stratum.s ancestries: sbatch .*--dependency=afterok:dry2:dry1 ' <<< "$out" \
     && grep -q 'Tractor layout: 4 strata x 22 chromosomes: sbatch .*--dependency=afterok:dry3 --array=0-87 ' <<< "$out" \
     && grep -q 'GWAS mrd (binary) / AFR, 22 chromosomes: sbatch .*--dependency=afterok:dry4:dry1:dry5 ' <<< "$out" && ! has "$out" "WARNING: missing" \
-    && ok "RUN_TRACTOR_PREP=true: extraction, then ancestries (after it and step 0), then the 88-task layout; every GWAS array waits on the layout and step 0 (and, with BINARY_RELATEDNESS=auto, a binary one on step 1a)" || bad "prep wiring: $(grep 'Tractor\|GWAS mrd (binary) / AFR' <<< "$out")"
+    && ok "RUN_TRACTOR_PREP=true (a binary trait declared: SB, since 11 Dec 2026, D1): extraction, then ancestries (after it and step 0), then the 88-task layout; every GWAS array waits on the layout and step 0 (and, with BINARY_RELATEDNESS=auto, a binary one on step 1a)" || bad "prep wiring: $(grep 'Tractor\|GWAS mrd (binary) / AFR' <<< "$out")"
 # the launcher's pre-flight checks the lai env holds Tractor's script for the bundle's method (placed by hand)
 mv "${W}/envs/lai/bin/extract_tracts_flare.py" "${W}/envs/lai/extract_tracts_flare.py.away"
 out="$(cd /tmp && env "${SITE[@]}" RUN_TRACTOR_PREP=true "$L" --dry-run 2>&1)"
@@ -3310,8 +3350,8 @@ printf 'AFR\nAMR\nEUR\n' > "${C}/data/tractor/ancestries.txt"
 section "Colocalization: per trait, refuses without coloc / susieR / hyprcoloc"
 out="$(cd /tmp && env "${SITE[@]}" RUN_COLOC=true "$L" --dry-run 2>&1)"
 cl="$(grep '\[DRY-RUN\] colocalization' <<< "$out")"
-[[ "$(wc -l <<< "$cl")" -eq 4 ]] && grep -q 'colocalization mrd .*--dependency=afterok:dry19 .*coloc_mrd_%A_%a.out' <<< "$cl" \
-    && grep -q 'colocalization os .*--dependency=afterok:dry22 ' <<< "$cl" && ok "one coloc array per trait (four traits), each waiting on its own combine job" || bad "coloc dry run: $cl"
+[[ "$(wc -l <<< "$cl")" -eq 3 ]] && grep -q 'colocalization mrd_level .*--dependency=afterok:dry15 .*coloc_mrd_level_%A_%a.out' <<< "$cl" \
+    && grep -q 'colocalization os .*--dependency=afterok:dry17 ' <<< "$cl" && ok "one coloc array per trait (three traits since 11 Dec 2026, D1), each waiting on its own combine job" || bad "coloc dry run: $cl"
 rm -rf "${FAKE_SLURM_DIR:?}"/* "${C:?}/results" "${C:?}/logs"
 out="$(cd /tmp && env "${SITE[@]}" STRATA_LIST=EUR TRAITS_LIST=os RUN_COLOC=true FAKE_SBATCH_RUN=1 RR_SACCT_WAIT=0 "$L" 2>&1)"
 grep -q "stub Rscript: .*run_colocalization.R --gwas ${C}/results/gwas/os/POOLED.ivw_descriptive.sumstats.gz .*--output_prefix ${C}/results/coloc/os/eqtl " "${C}"/logs/coloc_os_*_1.out \

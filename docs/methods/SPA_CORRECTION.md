@@ -643,6 +643,11 @@ mixed model's G′PG, SAIGE's rescaling, but its tails are those of independent 
 2 Dec 2026 that the binary traits follow the survival rule (section 8, item 6), so that the MRD and survival analyses
 are methodologically parallel.
 
+*Since 11 Dec 2026 (owner decision D1) this study declares no binary trait: binary end-of-induction MRD is not analysed,
+and MRD enters only as `mrd_level` (quantitative) and as the EFS/OS covariate. This section and its simulations stand
+for the binary model, which is unchanged and runs for any `trait.<name> = binary`; "MRD" below is the binary trait as
+it was until then.*
+
 ### 11.1 What the pipeline runs
 
 `BINARY_RELATEDNESS` (`config/gwas_settings.txt`; the built-in default and this study's setting: `auto`):

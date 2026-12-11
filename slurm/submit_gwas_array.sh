@@ -11,12 +11,13 @@
 # SLURM Array Job: Tractor-GENESIS GWAS by Chromosome
 # ============================================================================
 # ALL traits go through the same Tractor-GENESIS adapter so results are
-# comparable:
-#   mrd       -> binary       (GENESIS logistic mixed model null; MRD >= 0.01% at end of induction)
+# comparable. This study's traits (config/gwas_settings.txt):
 #   mrd_level -> quantitative (GENESIS linear mixed model null; the four end-of-induction MRD levels,
 #                              1 < 0.01%, 2 0.01-0.099%, 3 0.1-0.99%, 4 >= 1%, as a linear trend)
 #   efs       -> survival     (time-to-event; SURVIVAL_RELATEDNESS, below)
 #   os        -> survival
+# A binary (0/1) trait runs the GENESIS logistic null (BINARY_RELATEDNESS, below). This study has none since 11 Dec 2026
+# (owner decision D1: binary end-of-induction MRD, mrd, is not analysed; MRD enters as mrd_level); the model stays.
 # Relatives (decisions GW-11, 30 Nov 2026; RL-1 and the auto switch, 1 Dec 2026): a quantitative trait keeps the GRM in
 # its GENESIS linear null. A binary trait (BINARY_RELATEDNESS, decided 2 Dec 2026: the survival rule) reads step 1a's
 # binary decision for its analysis: auto (this study) = logistic regression (the GENESIS null without the GRM) on the
@@ -97,7 +98,7 @@ if [[ "${DRY_RUN}" != 1 ]]; then
 fi
 
 STRATUM="${1:?stratum required (EUR, AAC, LAT1, LAT2, EAS, SAS, OTHER, POOLED)}"
-TRAIT="${2:?trait required (mrd, mrd_level, efs, os)}"
+TRAIT="${2:?trait required (a trait.<name> of the settings file; this study: mrd_level, efs, os)}"
 MODEL="${3:-survival}"
 CHR="${SLURM_ARRAY_TASK_ID:-}"
 if [[ -z "${CHR}" ]]; then
