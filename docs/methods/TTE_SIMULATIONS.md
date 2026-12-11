@@ -126,7 +126,27 @@ Details worth knowing:
   (dashed) only for the equal-effect cells, where the total dose's HR is the HR; for a focal-only effect
   the total dose carries a diluted effect and the formula does not apply. The summary's sanity line
   (simulated minus analytic) is given for all equal-effect cells and for S3 alone (equal frequencies,
-  the cleanest check).
+  the cleanest check), twice: for the exact Wald test of the total dose (a normal-theory test, which is
+  what the formula describes: the like-for-like check) and for the pipeline's SPA test.
+
+  What to expect (checked on 11 Dec 2026 with four equal-effect cells at 100 replicates each: LAT3,
+  HR 1.5, n 2000 and 4000, 18 and 30 % events, S1 and S3):
+  - **The curve is conservative at HR 1.5.** The formula takes the dose's variance at HR 1 (a
+    local-alternative approximation). At the true HR each risk set weights carriers by the HR, so for a
+    10-20 % allele the information is larger: the Wald SE was 10-13 % smaller than the formula's (and
+    matched the spread of the estimates), and the Wald power at 5e-8 was 0.1-0.2 above the curve. The gap
+    shrinks as the HR goes to 1, so the curve is closest at HR 1.2. Read the dashed curve as a lower bound
+    at large HRs, not as a check that failed.
+  - **The SPA costs some power for a real effect.** The pipeline's retrospective SPA measures the score
+    against its permutation variance (alleles shuffled within each background, residuals fixed). Under
+    the null that variance equals the model's, and the SPA tracks a 200 000-draw permutation of the same
+    data well (upper and lower tails within 0.6-1.25 of the permutation p at 1e-4, about 20 hits, and
+    within 0.8-1.05 at 1e-3). Under a real effect the carriers' residuals are larger, so the permutation
+    variance grows (8-15 % above the model's at HR 1.5 in that check) and the SPA z is smaller than the
+    model-based z (about 0.3 lower near z = 5): in the four cells the SPA power at 5e-8 was 0.03-0.12
+    below the Wald power. This is the price of the SPA's calibration for rare variants, not an error in
+    the simulation; whether to accept it is a decision on the pipeline's statistics, which this note
+    does not change.
 
 ## 5. How to run it on mab
 
@@ -191,6 +211,16 @@ array: the tasks start in array order, at most `THROTTLE` at once, each in the s
   share is itself a result: `ml_infinite` / `n_tested` = `ml_infinite_share` (`n_tested` = replicates
   whose background passed the MAC gate), and SUMMARY.md tabulates it for the low-event cells. The Firth
   estimate exists in all of them.
+
+  What to expect (four quick-grid A cells re-run at 300 replicates on 11 Dec 2026; LAT3 and AFAM2, n
+  1000, HR 1.5): the exact and Firth estimates were unbiased (within 0.005 of log 1.5 at 30 % events;
+  −0.04 and −0.01 at 5 % events) with coverage 0.94-0.97; the one-step BETA was 14-18 % too large on the
+  focal background (coverage 0.88-0.93) and, for the opposite effect, too close to 0 on EUR (−0.31 for a
+  truth of −0.41). That is the expected direction: for an allele well under 50 %, the information grows
+  with a positive effect and shrinks with a negative one, so one step from 0 overshoots up. At 5 %
+  events a background whose ML estimate is sometimes infinite has its finite estimates biased upward
+  (the infinite ones, left out, are the negative ones); Firth's are biased up too, less. A quick run (30
+  replicates) can show coverage as low as 0.80 for the exact fit by chance: read the full run.
 - `null_calibration.tsv` (B): observed / expected hits at 0.01, 1e-3, 1e-4 with a 95 % CI (exact
   binomial). 1 is perfect; a CI that excludes 1 means mis-calibration. With 1e-4 the expected count is
   small, so read the CI, not the point. `mac_gate` says which tests a row counts (≥ 10, the pipeline's;
@@ -203,7 +233,12 @@ array: the tasks start in array order, at most `THROTTLE` at once, each in the s
   SNP.
 - `tractor_vs_stratified.tsv` (+ `_bias.tsv`) (D): power at 5e-8, 1e-6 and 1e-4 per method; mean
   estimates against the true AMR log HR. The stratified meta estimates a total-dose effect, a mixture of
-  the backgrounds' effects, so its "bias" against the AMR effect is expected, not an error.
+  the backgrounds' effects, so its "bias" against the AMR effect is expected, not an error. The table
+  holds two kinds of test: the "exact" rows use coxph's Wald or likelihood-ratio p, the rest the
+  pipeline's SPA p (or, for "meta of one-step + SE_P", the SE that agrees with it), which for a real
+  effect is less significant (section 4, E). Compare like with like: "stratified, meta of one-step +
+  SE_P" (the pipeline's own stratified analysis, also in SUMMARY.md) with the SPA-based Tractor rows,
+  and "stratified, meta of exact coxph" with the exact rows.
 - `power_survival.tsv` (E), `power_mrd.tsv` (F): power per method and threshold. A test that did not run
   (the background below the MAC gate) counts as not significant, as in a real GWAS. The layered rows
   come in two forms: `exact LRT` (the joint test) and `exact Wald focal` (the focal background's own
@@ -223,7 +258,8 @@ Monte-Carlo error: with 300 replicates a coverage near 0.95 is known to about ±
 
 `bash tests/test_tte_sims.sh` runs every family with 3 replicates (`--smoke --local 4`), checks every
 table has rows and every figure exists, the new columns and rows (C's HR 2.0 cells, the Firth and
-`ml_infinite_share` columns, `mac_gate`, the per-ancestry layered rows, the global PH row in SUMMARY.md),
+`ml_infinite_share` columns, `mac_gate`, the per-ancestry layered rows, the global PH row in SUMMARY.md,
+D's row for the pipeline's own stratified analysis and the E heading),
 that a missing cell and an unreadable one are listed, that `--dry-run` prints one array per family and an
 `afterany` summary job with mail, that a `~/gwas_site.sh` without `SLURM_ACCOUNT` is refused, and, with
 stand-in `sbatch` / `squeue` / `sacctmgr` / `scontrol` programs, that a submit limit too small for the

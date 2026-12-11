@@ -324,10 +324,16 @@ if (length(cellD)) {
         scale_x_continuous(breaks = -log10(ALPHAS), labels = c("5e-8", "1e-6", "1e-4")) + ylim(0, 1) +
         labs(x = "significance threshold", y = "power", title = "D. Tractor vs ancestry-stratified GWAS (LAT3 1500 + AFR, EUR, AMR 300 each)") + theme_tte
     save_fig(p, "D_tractor_vs_stratified")
-    k <- subset(tvs, alpha == 5e-8 & method %in% c(figm, "Tractor pooled, exact LRT", "Tractor admixed only, exact LRT"))
+    # the table also shows the pipeline's own stratified analysis (one-step BETA with SE_P, i.e. from the SPA p-values), so
+    # the SPA-based rows can be compared with each other and the Wald / LRT-based ("exact") rows with each other
+    k <- subset(tvs, alpha == 5e-8 & method %in% c(figm, "stratified, meta of one-step + SE_P", "Tractor pooled, exact LRT", "Tractor admixed only, exact LRT"))
     k$col <- sprintf("%s HR %.1f, ev %.2f", k$eff, k$hr, k$ev)
     w <- reshape(k[, c("method", "col", "power")], idvar = "method", timevar = "col", direction = "wide"); names(w) <- sub("^power\\.", "", names(w))
     add("\n## D. Tractor vs stratified GWAS: power at 5e-8\n"); add(md_table(w))
+    add("Two kinds of test sit in this table. 'exact' rows use coxph's Wald or likelihood-ratio p; P_AMR, P_JOINT_ACAT, the total ",
+        "dose (SPA) and the meta of one-step + SE_P use the pipeline's saddlepoint p, which for a real effect is less significant than ",
+        "a Wald p (section E). Compare like with like: 'stratified, meta of one-step + SE_P' (the pipeline's stratified analysis) with ",
+        "the SPA-based Tractor rows; 'stratified, meta of exact coxph' with the exact rows.\n")
 }
 
 # ---------------------------------------------------------------------------
@@ -380,27 +386,40 @@ if (length(cellE)) {
     k <- subset(pws, model == "LAT3" & eff == "focal" & maf == "S1" & alpha == 5e-8 &
                 method %in% c("total dose (SPA)", "Tractor focal P (SPA)", "Tractor P_JOINT_ACAT", "layered (screen 1e-05, exact LRT)",
                               "layered (screen 1e-05, exact Wald focal)"))
+    # the section heading always (a run without LAT3 focal S1 cells has no N80 table, but its notes below still belong to E)
+    add("\n## E. Survival power\n")
     if (nrow(k)) {
         tt <- aggregate(power ~ method + hr + ev, k, length); tt$N80 <- mapply(function(m, h, e) n80(subset(k, method == m & hr == h & ev == e)), tt$method, tt$hr, tt$ev)
         tt$cell <- sprintf("HR %.1f, ev %.2f", tt$hr, tt$ev)
         w <- reshape(tt[, c("cell", "method", "N80")], idvar = "cell", timevar = "method", direction = "wide"); names(w) <- sub("^N80\\.", "", names(w))
-        add("\n## E. Survival power: smallest N in the grid (500-4000) with 80% power at 5e-8 (LAT3, AMR-only effect, MAF focal .20 / EUR .05; '-' = not reached)\n")
+        add("Smallest N in the grid (500-4000) with 80% power at 5e-8 (LAT3, AMR-only effect, MAF focal .20 / EUR .05; '-' = not reached):\n\n")
         add(md_table(w))
     }
     add("\nThe layered rows are a candidate rule (screen with min(P_TOTAL, P_JOINT_ACAT), then the exact refit's p: the joint LRT, ",
         "or the focal background's exact Wald p). Their type I error has NOT been simulated: the only null evidence is family B's ",
         "unscreened ML / Firth refit rows, at 0.01. At low events a plain ML refit on a sparse background is where the pipeline ",
         "switches to Firth.\n")
-    ks <- subset(pws, eff == "equal" & alpha == 5e-8 & method %in% c("total dose (SPA)", "analytic total dose (Schoenfeld)"))
+    # Sanity check of the analytic curve. The formula is for a normal-theory test (Wald / score with the model variance),
+    # so its like-for-like comparison is the exact Wald test of the total dose; the pipeline's SPA test is shown next to it.
+    # Columns are picked by name (not by their order in the reshaped table).
+    ks <- subset(pws, eff == "equal" & alpha == 5e-8 &
+                 method %in% c("total dose (exact Wald)", "total dose (SPA)", "analytic total dose (Schoenfeld)"))
     if (nrow(ks)) {
         ww <- reshape(ks[, c("model", "n", "ev", "hr", "maf", "method", "power")], idvar = c("model", "n", "ev", "hr", "maf"), timevar = "method", direction = "wide")
-        names(ww) <- c("model", "n", "ev", "hr", "maf", "sim", "analytic")
-        sane <- function(x) sprintf("median %+.3f, 90%% of cells within %.3f (%d cells)", median(x$sim - x$analytic, na.rm = TRUE),
-                                    quantile(abs(x$sim - x$analytic), 0.9, na.rm = TRUE), nrow(x))
-        add("\nSanity check (equal-effect cells, total dose at 5e-8; analytic = Hsieh-Lavori with the dose's variance left after the ",
-            "covariates): simulated minus analytic power, all MAF scenarios ", sane(ww),
-            if (any(ww$maf == "S3")) paste0("; S3 only (equal frequencies on every background, the cleanest check) ", sane(subset(ww, maf == "S3"))) else "",
-            ".\n")
+        an <- ww[["power.analytic total dose (Schoenfeld)"]]
+        sane <- function(sim, keep) { d <- (sim - an)[keep]
+            sprintf("median %+.3f, 90%% of cells within %.3f (%d cells)", median(d, na.rm = TRUE), quantile(abs(d), 0.9, na.rm = TRUE), sum(keep)) }
+        both <- function(sim) paste0("all MAF scenarios ", sane(sim, rep(TRUE, nrow(ww))),
+            if (any(ww$maf == "S3")) paste0("; S3 only (equal frequencies on every background, the cleanest check) ", sane(sim, ww$maf == "S3")) else "")
+        add("\nSanity check of the analytic curve (equal-effect cells, total dose at 5e-8; analytic = Hsieh-Lavori with the dose's ",
+            "variance left after the covariates). Simulated minus analytic power, for the exact Wald test (a normal-theory test, ",
+            "as the formula assumes): ", both(ww[["power.total dose (exact Wald)"]]), ". For the pipeline's SPA test: ",
+            both(ww[["power.total dose (SPA)"]]), ".\n")
+        add("How to read it: the formula takes the dose's variance at HR 1 (a local-alternative approximation). At HR 1.5 or more on ",
+            "a 10-20 % allele the information at the true HR is larger (each risk set weights carriers by the HR), so the Wald power ",
+            "is expected ABOVE the curve: the curve is conservative there, closest at HR 1.2. The SPA power is expected below the Wald ",
+            "power: the retrospective SPA uses the permutation variance of the score, which a real effect inflates, so for a true ",
+            "effect its z is smaller than the model-based z (docs/methods/TTE_SIMULATIONS.md, section 4, E).\n")
     }
 }
 
@@ -452,8 +471,12 @@ head_md <- c("# Time-to-event Tractor simulations: summary\n",
              "How to read: docs/methods/TTE_SIMULATIONS.md. Tables are in tables/, figures in figures/. ",
              "Monte-Carlo error: with 300 replicates a coverage of 0.95 has SD about 0.013; a power of 0.5 about 0.03 (200 reps: 0.035).\n",
              "The proportional-hazards check (cox.zph) runs in families A and C only; D and E have none.\n")
-if (!is.null(tim)) head_md <- c(head_md, sprintf("Measured time per cell (s): median %.0f, max %.0f (family %s); total CPU %.1f h.\n",
-                                                 median(tim$secs), max(tim$secs), tim$family[which.max(tim$secs)], sum(tim$secs) / 3600))
+if (!is.null(tim)) {
+    cpu <- sum(tim$secs)      # in minutes below one hour (a quick run's "0.0 h" says nothing)
+    head_md <- c(head_md, sprintf("Measured time per cell (s): median %.0f, max %.0f (family %s); total CPU %s.\n",
+                                  median(tim$secs), max(tim$secs), tim$family[which.max(tim$secs)],
+                                  if (cpu < 3600) sprintf("%.1f min", cpu / 60) else sprintf("%.1f h", cpu / 3600)))
+}
 writeLines(c(head_md, summary_md), file.path(OUT, "SUMMARY.md"))
 cat("wrote SUMMARY.md\n")
 tgz <- file.path(OUT, "sendback_tte.tgz")

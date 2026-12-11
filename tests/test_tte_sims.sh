@@ -8,7 +8,8 @@
 #      summary step writes every table (with at least one data row), every figure (PNG and PDF), SUMMARY.md and
 #      sendback_tte.tgz; the review fixes of 11 Dec are there (C's piecewise cells at HR 2.0, the Firth estimator and
 #      the per-background ml_infinite_share, the MAC gate of the B rows, the per-ancestry layered rows, the global PH
-#      row in SUMMARY.md, one BLAS thread per R process, per-submission rows files, no temporary file left behind);
+#      row in SUMMARY.md, one BLAS thread per R process, per-submission rows files, no temporary file left behind;
+#      after the quick run of 11 Dec: D's row for the pipeline's own stratified analysis and the E heading);
 #   2. the summary lists a cell whose output is missing, and one whose file is damaged, instead of failing;
 #   3. --dry-run prints one sbatch array per family and the summary job (afterany, mail END,FAIL) and creates nothing;
 #   4. a ~/gwas_site.sh without SLURM_ACCOUNT is refused with a message naming it;
@@ -75,6 +76,12 @@ else bad "null_calibration.tsv lacks the mac_gate column or its values:"; head -
 if grep -q "exact Wald focal" "${OUT}/tables/power_survival.tsv" && grep -q "type I error has NOT been simulated" "${OUT}/SUMMARY.md"; then
     ok "power_survival.tsv has the per-ancestry layered rows; SUMMARY.md says the layered rule has no null simulation"
 else bad "per-ancestry layered rows or the null-calibration caveat missing"; fi
+# (11 Dec, after the quick run) D shows the pipeline's own stratified analysis and says which rows compare with which;
+# E has its heading whether or not the N80 table can be made
+if grep -q "^| stratified, meta of one-step + SE_P |" "${OUT}/SUMMARY.md" && grep -q "Compare like with like" "${OUT}/SUMMARY.md" \
+   && grep -q "^## E\. Survival power$" "${OUT}/SUMMARY.md"; then
+    ok "SUMMARY.md D: the pipeline's stratified row and the like-for-like note; E heading"
+else bad "SUMMARY.md D / E:"; sed -n '/^## D\./,/^## F\./p' "${OUT}/SUMMARY.md"; fi
 if grep -q "OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1" "${OUT}"/logs/local_*.out; then ok "the cells ran with one BLAS / OpenMP thread"
 else bad "BLAS threads not pinned; first log:"; head -5 "$(ls "${OUT}"/logs/local_*.out | head -1)"; fi
 rows_files="$(ls "${OUT}/arrays/")"
