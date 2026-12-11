@@ -731,12 +731,20 @@ SURVIVAL_ANALYSIS=""
 if [[ ${#SURV_TRAITS_RUN[@]} -gt 0 ]]; then
     _spa="1-df tests: $([[ "${SPA_METHOD}" == none ]] && echo "normal approximation" || echo "${SPA_METHOD} saddlepoint")"
     _joint="$([[ "${ASSOC_MODEL}" == standard ]] && echo "no joint test (ASSOC_MODEL=standard)" || { [[ "${JOINT_REFIT}" == true ]] && echo "joint test refitted below ${JOINT_REFIT_P}" || echo "joint test: score (JOINT_REFIT=false)"; })"
+    # the exact refit of the screened variants (REFIT_SCREEN_P, the layered rule of 10 Dec 2026), in words, so the launch log
+    # and params.tsv say whether it runs and from which p (11 Dec 2026: it was the one correction setting not echoed)
+    if awk -v v="${REFIT_SCREEN_P}" 'BEGIN {exit !(v + 0 > 0)}'; then
+        _exact="exact refit (coxph; Firth below FIRTH_EVENTS_MIN=${FIRTH_EVENTS_MIN} carrier events) of each variant whose smallest calibrated p is below REFIT_SCREEN_P=${REFIT_SCREEN_P}: effect sizes in the *_EXACT columns"
+        _exact_me="exact refit with coxme on the GRM below REFIT_SCREEN_P=${REFIT_SCREEN_P}"
+    else
+        _exact="no exact refit (REFIT_SCREEN_P=0)"; _exact_me="${_exact}"
+    fi
     _set="step 1a chooses an unrelated set within each analysis (each stratum, and POOLED): of each pair with kinship > ${SURVIVAL_KIN_THRESH} one sample removed before any fit (ties: the lower call rate, then the seeded random pick, SURVIVAL_TIE_SEED=${SURVIVAL_TIE_SEED})"
-    _frailty="the Cox frailty model (coxme) on the GRM, everyone (relatives kept; needs coxme; ${_spa}, its CGF ignoring the relatedness: SPAGRM, PMID 39915470, is the published route if many relatives must stay; no joint-test refit)"
+    _frailty="the Cox frailty model (coxme) on the GRM, everyone (relatives kept; needs coxme; ${_spa}, its CGF ignoring the relatedness: SPAGRM, PMID 39915470, is the published route if many relatives must stay; no joint-test refit; ${_exact_me})"
     case "${SURVIVAL_RELATEDNESS}" in
-        auto)      SURVIVAL_ANALYSIS="${_set}; per analysis the primary model is Cox (coxph) on that set, no GRM (${_spa}; ${_joint}), when at most SURVIVAL_REMOVED_WARN_SHARE=${SURVIVAL_REMOVED_WARN_SHARE} of its candidates leave it, else ${_frailty}; each analysis's decision and share in relatedness.tsv" ;;
-        unrelated) SURVIVAL_ANALYSIS="${_set}; Cox (coxph) on that set in every analysis, no GRM; ${_spa}; ${_joint}; a warning where more than ${SURVIVAL_REMOVED_WARN_SHARE} of an analysis's candidates go" ;;
-        spagrm)    SURVIVAL_ANALYSIS="Cox (coxph) on everyone, relatives kept, no frailty, in every analysis; P_TOTAL by SPAGRM (PMID 39915470, R package GRAB; SPA_CUTOFF=${SPA_CUTOFF}): the relatives' genotypes dependent through the GRM's pairs above 0.05 and their pairwise IBD probabilities (GRAB::getPairwiseIBD on ${GENO:-${HANDOFF_DIR}/genotypes/cohort.hardcall.maf01}); the Tractor terms (P_<anc>, P_JOINT, P_HET) not tested (NA: SPAGRM tests one genotype per variant); no unrelated set" ;;
+        auto)      SURVIVAL_ANALYSIS="${_set}; per analysis the primary model is Cox (coxph) on that set, no GRM (${_spa}; ${_joint}; ${_exact}), when at most SURVIVAL_REMOVED_WARN_SHARE=${SURVIVAL_REMOVED_WARN_SHARE} of its candidates leave it, else ${_frailty}; each analysis's decision and share in relatedness.tsv" ;;
+        unrelated) SURVIVAL_ANALYSIS="${_set}; Cox (coxph) on that set in every analysis, no GRM; ${_spa}; ${_joint}; ${_exact}; a warning where more than ${SURVIVAL_REMOVED_WARN_SHARE} of an analysis's candidates go" ;;
+        spagrm)    SURVIVAL_ANALYSIS="Cox (coxph) on everyone, relatives kept, no frailty, in every analysis; P_TOTAL by SPAGRM (PMID 39915470, R package GRAB; SPA_CUTOFF=${SPA_CUTOFF}): the relatives' genotypes dependent through the GRM's pairs above 0.05 and their pairwise IBD probabilities (GRAB::getPairwiseIBD on ${GENO:-${HANDOFF_DIR}/genotypes/cohort.hardcall.maf01}); the Tractor terms (P_<anc>, P_JOINT, P_HET) not tested (NA: SPAGRM tests one genotype per variant); no exact refit (the relatives are kept without a frailty); no unrelated set" ;;
         *)         SURVIVAL_ANALYSIS="${_frailty}, in every analysis; no unrelated set" ;;
     esac
     RR_EXTRA_PARAMS+="$(printf '\nSURVIVAL_ANALYSIS\t%s\tderived' "${SURVIVAL_ANALYSIS}")"
@@ -757,11 +765,16 @@ BINARY_ANALYSIS=""
 if [[ ${#BIN_TRAITS_RUN[@]} -gt 0 ]]; then
     _bspa="1-df tests: $([[ "${SPA_METHOD}" == none ]] && echo "normal approximation" || echo "fastSPA saddlepoint")"
     _bjoint="$([[ "${ASSOC_MODEL}" == standard ]] && echo "no joint test (ASSOC_MODEL=standard)" || { [[ "${JOINT_REFIT}" == true ]] && echo "joint test refitted below ${JOINT_REFIT_P} (glm, or Firth)" || echo "joint test: score (JOINT_REFIT=false)"; })"
+    if awk -v v="${REFIT_SCREEN_P}" 'BEGIN {exit !(v + 0 > 0)}'; then
+        _bexact="exact refit (glm; Firth below FIRTH_EVENTS_MIN=${FIRTH_EVENTS_MIN} carrier cases) of each variant whose smallest calibrated p is below REFIT_SCREEN_P=${REFIT_SCREEN_P}"
+    else
+        _bexact="no exact refit (REFIT_SCREEN_P=0)"
+    fi
     _bset="step 1a's unrelated set of each analysis (each stratum, and POOLED; the survival traits' rule: kinship > ${SURVIVAL_KIN_THRESH}, ties: the lower call rate, then the seeded random pick, SURVIVAL_TIE_SEED=${SURVIVAL_TIE_SEED})"
-    _bgrm="the GENESIS logistic mixed model with the GRM, everyone (relatives kept; ${_bspa} with the GRM's variance; P_JOINT the score test, uncorrected: no likelihood-ratio refit with a GRM)"
+    _bgrm="the GENESIS logistic mixed model with the GRM, everyone (relatives kept; ${_bspa} with the GRM's variance; P_JOINT the score test, uncorrected: no likelihood-ratio refit with a GRM; no exact refit with a GRM either: no per-variant logistic mixed model)"
     case "${BINARY_RELATEDNESS}" in
-        auto)      BINARY_ANALYSIS="${_bset}; per analysis the primary model is logistic regression (the GENESIS null without the GRM) on that set (${_bspa}; ${_bjoint}), when at most SURVIVAL_REMOVED_WARN_SHARE=${SURVIVAL_REMOVED_WARN_SHARE} of its candidates leave it, else ${_bgrm}; each analysis's decision and share in relatedness.tsv (binary_primary)" ;;
-        unrelated) BINARY_ANALYSIS="${_bset}; logistic regression on that set in every analysis, no GRM; ${_bspa}; ${_bjoint}; a warning where more than ${SURVIVAL_REMOVED_WARN_SHARE} of an analysis's candidates go" ;;
+        auto)      BINARY_ANALYSIS="${_bset}; per analysis the primary model is logistic regression (the GENESIS null without the GRM) on that set (${_bspa}; ${_bjoint}; ${_bexact}), when at most SURVIVAL_REMOVED_WARN_SHARE=${SURVIVAL_REMOVED_WARN_SHARE} of its candidates leave it, else ${_bgrm}; each analysis's decision and share in relatedness.tsv (binary_primary)" ;;
+        unrelated) BINARY_ANALYSIS="${_bset}; logistic regression on that set in every analysis, no GRM; ${_bspa}; ${_bjoint}; ${_bexact}; a warning where more than ${SURVIVAL_REMOVED_WARN_SHARE} of an analysis's candidates go" ;;
         *)         BINARY_ANALYSIS="${_bgrm}, in every analysis; no unrelated set" ;;
     esac
     RR_EXTRA_PARAMS+="$(printf '\nBINARY_ANALYSIS\t%s\tderived' "${BINARY_ANALYSIS}")"

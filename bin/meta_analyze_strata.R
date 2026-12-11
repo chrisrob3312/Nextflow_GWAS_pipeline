@@ -95,7 +95,7 @@ if (length(dt_list) < opt$min_strata) stop("Fewer than ", opt$min_strata, " stra
 all <- rbindlist(dt_list, fill = TRUE)
 
 # Ancestry backgrounds from the BETA_<anc> columns (BETA_TOTAL is the total-dose effect, not one)
-bg <- setdiff(sub("^BETA_", "", grep("^BETA_", names(all), value = TRUE)), "TOTAL")
+bg <- setdiff(sub("^BETA_", "", grep("^BETA_[A-Za-z0-9]+$", names(all), value = TRUE)), "TOTAL")   # not BETA_<anc>_EXACT (10 Dec 2026)
 has_total <- all(c("BETA_TOTAL", "SE_TOTAL") %in% names(all))
 # The SE each stratum is weighted by (decision SP-4, 1 Dec 2026): SE_P_TOTAL / SE_P_<anc>, the SE that agrees with the
 # stratum's reported (corrected) p, |BETA| / qnorm(1 - P/2); the saddlepoint changes P, not BETA / SE, so an IVW of the

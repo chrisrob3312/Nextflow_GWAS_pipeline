@@ -17,6 +17,9 @@
 #   cgf_binom / cgf_emp* / spa_two_sided   the cumulant generating functions and Barndorff-Nielsen's tail formula
 #   cox_fit_firth / logit_fit_firth  ML or Firth-penalized Cox (Breslow) / logistic fits (no coxphf / logistf needed)
 #   joint_refit                      the likelihood-ratio refit of the joint test (dose terms given LA and covariates)
+#   (10 Dec 2026) exact_result / exact_refit   the layered rule: a variant whose calibrated p (P_TOTAL, P_<anc>,
+#                                    P_JOINT_ACAT) is below REFIT_SCREEN_P is refitted exactly (coxph / coxme / glm / lm,
+#                                    Firth where needed): the *_EXACT, P_PH_* and REFIT_* columns
 #   acat                             Cauchy combination (P_JOINT_ACAT, a cross-check)
 #   test_opts / testable_flag / carrier_events   the per-run settings, the validity-floor flags
 #   se_from_p                        the SE that agrees with a test's reported p (SE_P_*, for the meta-analyses; 1 Dec 2026)
@@ -131,7 +134,7 @@ mac_minor <- function(alt, n_hap) pmax(0, pmin(alt, n_hap - alt))
 
 NA_TOTAL <- list(beta = NA, se = NA, p = NA, p_normal = NA, ev = NA, testable = NA)
 
-empty_result <- function(ancestries, n_dose, mac, mac_stratum, status, total = NA_TOTAL, eaf = NULL, n_eff = NA) list(
+empty_result <- function(ancestries, n_dose, mac, mac_stratum, status, total = NA_TOTAL, eaf = NULL, n_eff = NA, exact = NULL) list(
     joint = list(stat = NA, df = n_dose, p = NA, p_score = NA, p_acat = NA, method = NA_character_, testable = NA),
     marginal = setNames(lapply(ancestries, function(a) list(ancestry = a, beta = NA, se = NA, z = NA, p = NA, p_normal = NA,
                                                             ev = NA, testable = NA)), ancestries),
@@ -139,7 +142,8 @@ empty_result <- function(ancestries, n_dose, mac, mac_stratum, status, total = N
     n_eff = n_eff, mac = mac, mac_stratum = mac_stratum,
     total = total,           # the total-dose 1-df test (CP-19)
     eaf = eaf,               # list(stratum = , <anc> = ): ALT frequency in the stratum and on each background
-    status = status          # "mac": below the MAC gate; "error": the test failed
+    status = status,         # "mac": below the MAC gate; "error": the test failed
+    exact = exact            # the exact refit of a screened variant (exact_result(); NULL: not tested)
 )
 
 # test_opts(): the per-run settings of the 1-df corrections, the joint refit and the validity floor
@@ -153,10 +157,17 @@ empty_result <- function(ancestries, n_dose, mac, mac_stratum, status, total = N
 #   total_only   TRUE: the total-dose test only, whatever assoc_model: the Tractor terms (BETA / SE / Z / P_<anc>,
 #                P_JOINT, P_HET) are not tested and stay NA in the tractor layout (SURVIVAL_RELATEDNESS=spagrm, 2 Dec 2026:
 #                SPAGRM tests one genotype per variant and has no published form for them)
+#   (10 Dec 2026, the layered rule: exact_result() above)
+#   exact        the exact-refit specification (list(type, ...): see EXACT_TYPES) or NULL (no refit)
+#   exact_p      REFIT_SCREEN_P: a variant whose smallest calibrated p (P_TOTAL, P_<anc>, P_JOINT_ACAT, and P_JOINT when it
+#                is the likelihood-ratio refit) is below it is refitted exactly; 0 = off
+#   exact_ph     TRUE (survival traits): the table carries the proportional-hazards columns P_PH_<anc>, P_PH_TOTAL, P_PH_GLOBAL
 test_opts <- function(spa = NULL, refit = NULL, refit_p = 1e-4, firth_events = 10, events = NULL,
-                      floor_mac = 20, floor_events = 1, assoc_model = "tractor", total_only = FALSE)
+                      floor_mac = 20, floor_events = 1, assoc_model = "tractor", total_only = FALSE,
+                      exact = NULL, exact_p = 0, exact_ph = FALSE)
     list(spa = spa, refit = refit, refit_p = refit_p, firth_events = firth_events, events = events,
-         floor_mac = floor_mac, floor_events = floor_events, assoc_model = assoc_model, total_only = total_only)
+         floor_mac = floor_mac, floor_events = floor_events, assoc_model = assoc_model, total_only = total_only,
+         exact = exact, exact_p = exact_p, exact_ph = exact_ph)
 
 # testable_flag(mac, ev, opts): the validity-floor flag of one test (1 / 0; NA when the test did not run):
 # MAC >= floor_mac and (survival / binary) expected events among the minor-allele carriers, carriers x
@@ -553,15 +564,37 @@ logit_fit_firth <- function(y, X, fixed = rep(FALSE, ncol(X)), firth = TRUE, ...
     X <- as.matrix(X); .newton(function(b) .logit_eval(b, X, y, firth), ncol(X), fixed, ...)
 }
 
+# .diverged(b, A, var_cols, limit): TRUE when a maximum-likelihood fit looks like it ran off to infinity (a separated
+# fit), the rule of joint_refit() and the exact refit: a coefficient above 'limit' (15) in size. b holds one
+# coefficient per column of A (no intercept). The rule is read where a size of 15 means something:
+#   - the variant's own columns (var_cols: the doses and the local-ancestry counts, all on a 0-2 scale): the
+#     coefficient as it is (a hazard or odds ratio of e^15 per allele is a divergence, not an effect);
+#   - the covariates: the coefficient per standard deviation of the column (b x sd). A covariate on a raw scale, such
+#     as a PC-AiR eigenvector (bin/genesis_pcair_pcrelate.R writes them unscaled, SD about 1 / sqrt(n)), has a large
+#     coefficient for an ordinary effect: a hazard ratio of 1.65 per SD at n = 2000 is a coefficient of 22. Read raw,
+#     that sent every refit to the slower Firth fit under the label "the ML fit failed or diverged" (review, 11 Dec
+#     2026). Per SD, it is 0.5.
+# The other checks (non-convergence, an NA coefficient, any warning) still apply to every term.
+.diverged <- function(b, A, var_cols, limit = 15) {
+    b <- as.numeric(b); A <- as.matrix(A)
+    scale <- rep(1, length(b))
+    cov_cols <- setdiff(seq_along(b), var_cols)
+    if (length(cov_cols) > 0) scale[cov_cols] <- apply(A[, cov_cols, drop = FALSE], 2, stats::sd)
+    any(abs(b * scale) > limit, na.rm = TRUE)
+}
+
 # joint_refit(rd, Z, G, firth): the likelihood-ratio test of the dose columns G (n x k), given the null's
 # covariates and the local-ancestry columns Z: full = covariates + Z + G, reduced = covariates + Z (the
 # H0 of P_JOINT). rd: list(type = "cox" | "binary", time, event, strata, y, X). With firth = FALSE: coxph /
-# glm; when that fit fails, warns of an infinite coefficient or does not converge, the Firth fit is used
-# instead (method firth_lrt (ML failed)). Value: list(p, stat, df, method).
+# glm; when that fit fails, warns of an infinite coefficient, does not converge or diverges (.diverged: a
+# dose or local-ancestry coefficient above 15 in size, or a covariate's above 15 per SD), the Firth fit is
+# used instead (method firth_lrt (ML failed)). Value: list(p, stat, df, method).
 joint_refit <- function(rd, Z, G, firth = FALSE) {
     G <- as.matrix(G); k <- ncol(G)
     A <- cbind(if (!is.null(rd$X)) as.matrix(rd$X), if (!is.null(Z) && ncol(as.matrix(Z)) > 0) as.matrix(Z), G)
     fixed <- c(rep(FALSE, ncol(A) - k), rep(TRUE, k))
+    n_cov <- if (is.null(rd$X)) 0L else ncol(as.matrix(rd$X))
+    var_cols <- seq.int(n_cov + 1L, ncol(A))          # the local-ancestry and dose columns: the variant's own terms
     firth_lr <- function(note) {
         if (rd$type == "cox") {
             f1 <- cox_fit_firth(rd$time, rd$event, A, rd$strata, firth = TRUE)
@@ -591,11 +624,353 @@ joint_refit <- function(rd, Z, G, firth = FALSE) {
         }, warning = function(cond) { w <<- c(w, conditionMessage(cond)); invokeRestart("muffleWarning") })
         f1 <- fit(A); f0 <- fit(A[, !fixed, drop = FALSE])
         ll <- function(f) if (rd$type == "cox") f$loglik[length(f$loglik)] else as.numeric(stats::logLik(f))
-        bad <- length(w) > 0 || anyNA(stats::coef(f1)) || any(abs(stats::coef(f1)) > 15) ||
+        b1 <- stats::coef(f1); if (rd$type != "cox") b1 <- b1[-1]     # glm lists its intercept first: not a column of A
+        bad <- length(w) > 0 || anyNA(b1) || .diverged(b1, A, var_cols) ||
                (rd$type == "binary" && (!f1$converged || !f0$converged))
         if (bad) NULL else { st <- max(0, 2 * (ll(f1) - ll(f0))); list(p = pchisq(st, k, lower.tail = FALSE), stat = st, df = k, method = "lrt") }
     }, error = function(e) NULL)
     if (is.null(ml)) firth_lr("firth_lrt (ML failed)") else ml
+}
+
+# ============================================================================
+# The exact refit of the screened variants (the "layered" rule, 10 Dec 2026; docs/methods/SPA_CORRECTION.md section 12)
+# ============================================================================
+# Why: the score test's per-ancestry BETA (V^-1 U) is a one-step estimate. It is a good screen, but for a Cox or
+# logistic model it is not the maximum-likelihood estimate: in the null simulations (tests/sim) it was 7-36 % too large
+# at true effects, and its 95 % interval covered the truth only 44-93 % of the time; a real refit was unbiased.
+# The rule, in three layers:
+#   1. screen  every variant with the calibrated p-values: P_TOTAL and P_<anc> (saddlepoint) and P_JOINT_ACAT, and
+#              P_JOINT when it is the likelihood-ratio refit (P_JOINT_METHOD lrt / firth_lrt: calibrated too; review of
+#              11 Dec 2026: a hit on that P_JOINT alone, say opposite effects on two backgrounds, got no exact columns)
+#   2. refit   the variants whose smallest of those is below REFIT_SCREEN_P (--refit_screen_p, default 1e-4; 0 = off),
+#              with the real model of the trait (the null's covariates, Cox strata and time origin, plus the local-ancestry
+#              terms and one dose per testable ancestry)
+#   3. report  that fit's estimates in new columns (BETA_<anc>_EXACT, SE_<anc>_EXACT, P_<anc>_EXACT, the total-dose
+#              fit's BETA_TOTAL_EXACT / SE_TOTAL_EXACT / P_TOTAL_EXACT, the joint likelihood-ratio test P_JOINT_LRT_EXACT, the
+#              heterogeneity Wald test P_HET_EXACT, and for survival the proportional-hazards checks P_PH_<anc>,
+#              P_PH_TOTAL, P_PH_GLOBAL); every column the screen wrote keeps its value and meaning.
+#              P_<anc>_EXACT / P_TOTAL_EXACT: Wald from an ML fit; from a Firth fit the penalized likelihood-ratio test
+#              of that one dose (11 Dec 2026; with 10 carriers who all had events the review found the Wald p at the
+#              penalized estimate about 400 times too small, and on the unit tests' 9-carrier draw it was 5 times too
+#              small; the direction is not fixed). SE_*_EXACT stays the information-based SE, so the 95 % interval
+#              BETA +/- 1.96 SE is a Wald interval (at the penalized estimate on a Firth row).
+# A variant that was not refitted has NA there, and REFIT_METHOD says why (not screened, the route has no refit, a fit
+# failed); a refit that worked says which fit (ML, or Firth and why).
+#
+# exact_spec (the adapter builds it from the null; test_opts(exact = )): list(type, time, event, strata, y, X, K, ids, why)
+#   type  "cox"      coxph, Breslow ties as the null (Firth-penalized when a tested background has fewer than
+#                    firth_events events among its minor-allele carriers, or the ML fit fails)
+#         "coxme"    the frailty route: coxme with the null's frailty on the GRM K (rows / columns named by ids)
+#         "binary"   glm(binomial) (Firth as for Cox, counting cases)
+#         "gaussian" lm (a linear model: here the one-step estimate already equals least squares; refitted for consistency)
+#         "gls"      a linear mixed model with the GRM: the one-step estimate IS the generalised-least-squares estimate
+#                    given the variance components of the null, so the screen's numbers are copied, not refitted
+#         "none"     screened, but this route has no refit: 'why' says so (e.g. a logistic mixed model with the GRM)
+#         "off"      no screen at all: 'why' says so (e.g. SURVIVAL_RELATEDNESS=spagrm)
+EXACT_TYPES <- c("cox", "coxme", "binary", "gaussian", "gls", "none", "off")
+
+# a fit's estimate, its covariance, Wald p, and whether it worked: the common shape every fitter below returns
+.wald <- function(beta, V) {
+    se <- sqrt(pmax(diag(as.matrix(V)), 0))
+    list(beta = beta, V = as.matrix(V), se = se, p = 2 * stats::pnorm(-abs(beta / se)))
+}
+# run expr, keep its warnings (never printed and lost): list(value, warnings)
+.with_warnings <- function(expr) {
+    w <- character()
+    val <- withCallingHandlers(expr, warning = function(cond) { w <<- c(w, conditionMessage(cond)); invokeRestart("muffleWarning") })
+    list(value = val, warnings = unique(w))
+}
+# a data frame of the design with safe column names v1..vp (covariate names can hold any character)
+.design_df <- function(A) { d <- as.data.frame(unname(as.matrix(A))); names(d) <- paste0("v", seq_len(ncol(A))); d }
+# .clean_text(x): a free-text cell (REFIT_METHOD) made safe for every tab-separated reader. R's read.table, which the
+# Nextflow plot modules use, treats ' and " as quote marks by default: one unmatched apostrophe in a cell made it read
+# every later row as part of that cell (review, 11 Dec 2026: 501 of 1000 rows came back, with only a warning). '#' starts
+# a comment for read.table, and a tab or a line break would split the row. Pasted R warning and error text can hold any
+# of these, so they are removed (quotes, '#') or turned into a space (tabs, line breaks) where the column is assembled.
+.clean_text <- function(x) gsub("[[:space:]]+", " ", gsub("['\"#]", "", x))
+
+# What every fitter below returns (a refit that worked): beta, V, se, p (one entry per column of the design A, from
+# .wald, with p replaced as said), ok = TRUE, firth (TRUE / FALSE), how (NULL, or why the ML fit was set aside, or the
+# coxme label), notes (what to say in REFIT_METHOD: a warning of the reduced model, a per-dose fit that did not
+# converge), warned (TRUE when the fit was kept with such a note, or coxme warned: counted as n_exact_warned), lr (the
+# likelihood-ratio statistic of the dose columns, NA when need_lr = FALSE), p_lr (lm only: the exact F-test p), ph.
+# A refit that did not work: list(ok = FALSE, how = why).
+#
+# need_lr: fit the reduced model (the dose columns at 0) for P_JOINT_LRT_EXACT. The Tractor fit needs it; the
+# total-dose fit does not (its reduced model is the covariates only, and only its own BETA / SE / p are reported), so it
+# is skipped there (11 Dec 2026: four Cox or coxme fits per screened variant became three).
+# var_cols: the variant's own columns of A (local ancestry and doses, or the total dose): where .diverged() reads the
+# coefficients as they are; the covariates are read per SD.
+
+# .exact_cox(spec, A, dose, firth, ph, var_cols, need_lr): one Cox fit of the design A (n x p; the columns 'dose' are the
+# tested terms), with the null's strata and Breslow ties. ML (coxph) unless firth; an ML fit that warns, does not
+# converge or diverges (.diverged) is redone with Firth's penalty (the joint_refit() rule). When ph, survival::cox.zph on
+# the full fit. On a Firth fit each dose's p is the penalized likelihood-ratio test: the model refitted with that one
+# dose held at 0 (the other terms free; the penalty from the full design, as coxphf does), compared with the full fit.
+.exact_cox <- function(spec, A, dose, firth, ph = TRUE, var_cols = dose, need_lr = TRUE) {
+    d <- .design_df(A); vn <- names(d)
+    d$time <- spec$time; d$event <- spec$event
+    if (!is.null(spec$strata)) d$s <- spec$strata
+    env <- new.env(); env$Surv <- survival::Surv; env$strata <- survival::strata   # strata() written bare: coxph's special
+    form <- function(cols) stats::as.formula(paste("Surv(time, event) ~", paste(cols, collapse = " + "),
+                                                   if (!is.null(spec$strata)) "+ strata(s)"), env = env)
+    how <- NULL; notes <- character(); fit <- NULL; lr <- NA_real_
+    if (!firth) {
+        ff <- tryCatch(.with_warnings(survival::coxph(form(vn), data = d, ties = "breslow")), error = function(e) list(value = NULL, warnings = conditionMessage(e)))
+        f <- ff$value
+        bad <- is.null(f) || length(ff$warnings) > 0 || anyNA(stats::coef(f)) || .diverged(stats::coef(f), A, var_cols) ||
+               (f$iter %||% 0) >= survival::coxph.control()$iter.max
+        if (bad) { how <- paste0("the ML fit ", if (length(ff$warnings)) paste0("warned (", ff$warnings[1], ")") else "failed or diverged"); firth <- TRUE }
+        else {
+            fit <- f; w <- .wald(stats::coef(f), f$var)
+            if (need_lr) {
+                ll0 <- f$loglik[1]                                    # every column a dose: the reduced model is beta = 0
+                if (length(dose) < ncol(A)) {
+                    # the reduced model (doses at 0), its warnings kept: they bear on P_JOINT_LRT_EXACT
+                    r0 <- .with_warnings(survival::coxph(form(vn[-dose]), data = d, ties = "breslow"))
+                    if (length(r0$warnings)) notes <- c(notes, paste0("the reduced model warned (", r0$warnings[1], ")"))
+                    ll0 <- r0$value$loglik[2]
+                }
+                lr <- max(0, 2 * (f$loglik[2] - ll0))
+            }
+        }
+    }
+    if (firth) {
+        parts <- .cox_parts(spec$time, spec$event, spec$strata)
+        f1 <- cox_fit_firth(spec$time, spec$event, A, spec$strata, firth = TRUE)
+        if (!f1$converged) return(list(ok = FALSE, how = paste0("Firth", if (!is.null(how)) paste0(" (", how, ")"), ", not converged")))
+        # the penalized log-likelihood with the columns 'cols' held at 0 (NA when that fit does not converge)
+        held <- function(cols) {
+            f0 <- cox_fit_firth(spec$time, spec$event, A, spec$strata, fixed = seq_len(ncol(A)) %in% cols, firth = TRUE)
+            if (isTRUE(f0$converged)) f0$loglik else NA_real_
+        }
+        ll0_each <- vapply(dose, held, 0)                         # one dose at 0 at a time: its penalized LR test
+        I <- .cox_eval(f1$beta, as.matrix(A), parts, firth = FALSE)$info
+        w <- .wald(f1$beta, tryCatch(solve(I), error = function(e) ginv_sym(I)))
+        w$p[dose] <- stats::pchisq(pmax(0, 2 * (f1$loglik - ll0_each)), 1, lower.tail = FALSE)
+        if (anyNA(ll0_each)) notes <- c(notes, sprintf("%d of %d one-dose penalized fits did not converge: that P_EXACT is NA", sum(is.na(ll0_each)), length(dose)))
+        if (need_lr) {
+            ll0 <- if (length(dose) == 1) ll0_each else held(dose)
+            if (is.na(ll0)) return(list(ok = FALSE, how = paste0("Firth", if (!is.null(how)) paste0(" (", how, ")"), ": the reduced model did not converge")))
+            lr <- max(0, 2 * (f1$loglik - ll0))
+        }
+        # cox.zph needs a coxph object: the same model held at the Firth estimate (no iterations)
+        if (ph) fit <- tryCatch(survival::coxph(form(vn), data = d, ties = "breslow", init = f1$beta,
+                                                control = survival::coxph.control(iter.max = 0)), error = function(e) NULL)
+    }
+    out <- c(w, list(ok = TRUE, firth = firth, how = how, notes = notes, warned = length(notes) > 0, lr = lr, ph = NULL))
+    if (ph) {
+        z <- tryCatch(survival::cox.zph(fit)$table, error = function(e) structure(conditionMessage(e), class = "zph_error"))
+        out$ph <- if (inherits(z, "zph_error") || is.null(fit)) list(p = rep(NA_real_, length(dose)), global = NA_real_,
+                                                                     note = paste("cox.zph failed:", if (is.null(fit)) "no fit" else z))
+                  else list(p = unname(z[vn[dose], "p"]), global = unname(z["GLOBAL", "p"]), note = NULL)
+    }
+    out
+}
+
+# .exact_logit(spec, A, dose, firth, var_cols, need_lr): glm(binomial) of y on the design A (an intercept added), Firth
+# as in .exact_cox (logistf's penalized likelihood-ratio p for each dose on a Firth fit)
+.exact_logit <- function(spec, A, dose, firth, var_cols = dose, need_lr = TRUE) {
+    A1 <- cbind(1, as.matrix(A)); how <- NULL; notes <- character(); lr <- NA_real_
+    if (!firth) {
+        ff <- tryCatch(.with_warnings(stats::glm(spec$y ~ A1 - 1, family = stats::binomial())), error = function(e) list(value = NULL, warnings = conditionMessage(e)))
+        f <- ff$value
+        bad <- is.null(f) || length(ff$warnings) > 0 || !isTRUE(f$converged) || anyNA(stats::coef(f)) ||
+               .diverged(stats::coef(f)[-1], A, var_cols)
+        if (bad) { how <- paste0("the ML fit ", if (length(ff$warnings)) paste0("warned (", ff$warnings[1], ")") else "failed or diverged"); firth <- TRUE }
+        else {
+            w <- .wald(stats::coef(f)[-1], stats::vcov(f)[-1, -1, drop = FALSE])
+            if (need_lr) {
+                r0 <- .with_warnings(stats::glm(spec$y ~ A1[, -(dose + 1), drop = FALSE] - 1, family = stats::binomial()))
+                if (length(r0$warnings)) notes <- c(notes, paste0("the reduced model warned (", r0$warnings[1], ")"))
+                if (!isTRUE(r0$value$converged)) notes <- c(notes, "the reduced model did not converge")
+                lr <- max(0, 2 * (as.numeric(stats::logLik(f)) - as.numeric(stats::logLik(r0$value))))
+            }
+            return(c(w, list(ok = TRUE, firth = FALSE, how = how, notes = notes, warned = length(notes) > 0, lr = lr)))
+        }
+    }
+    f1 <- logit_fit_firth(spec$y, A1, firth = TRUE)
+    if (!f1$converged) return(list(ok = FALSE, how = paste0("Firth", if (!is.null(how)) paste0(" (", how, ")"), ", not converged")))
+    held <- function(cols) {                     # cols index A; A1 has the intercept first
+        f0 <- logit_fit_firth(spec$y, A1, fixed = seq_len(ncol(A1)) %in% (cols + 1), firth = TRUE)
+        if (isTRUE(f0$converged)) f0$loglik else NA_real_
+    }
+    ll0_each <- vapply(dose, held, 0)
+    I <- .logit_eval(f1$beta, A1, spec$y, firth = FALSE)$info
+    V <- tryCatch(solve(I), error = function(e) ginv_sym(I))
+    w <- .wald(f1$beta[-1], V[-1, -1, drop = FALSE])
+    w$p[dose] <- stats::pchisq(pmax(0, 2 * (f1$loglik - ll0_each)), 1, lower.tail = FALSE)
+    if (anyNA(ll0_each)) notes <- c(notes, sprintf("%d of %d one-dose penalized fits did not converge: that P_EXACT is NA", sum(is.na(ll0_each)), length(dose)))
+    if (need_lr) {
+        ll0 <- if (length(dose) == 1) ll0_each else held(dose)
+        if (is.na(ll0)) return(list(ok = FALSE, how = paste0("Firth", if (!is.null(how)) paste0(" (", how, ")"), ": the reduced model did not converge")))
+        lr <- max(0, 2 * (f1$loglik - ll0))
+    }
+    c(w, list(ok = TRUE, firth = TRUE, how = how, notes = notes, warned = length(notes) > 0, lr = lr))
+}
+
+# .exact_lm(spec, A, dose, need_lr): least squares of y on the design A (an intercept added). P_JOINT_LRT_EXACT on this
+# route is the F test of the dose columns (anova of the reduced against the full model): for a linear model with an
+# unknown residual variance it is the exact form of the likelihood-ratio test (the chi-square of the LR statistic is
+# its large-sample version; the two differ on a small stratum only)
+.exact_lm <- function(spec, A, dose, need_lr = TRUE) {
+    A1 <- cbind(1, as.matrix(A))
+    f <- stats::lm(spec$y ~ A1 - 1)
+    if (anyNA(stats::coef(f))) return(list(ok = FALSE, how = "least squares: a coefficient not estimable (collinear design)"))
+    w <- .wald(stats::coef(f)[-1], stats::vcov(f)[-1, -1, drop = FALSE])
+    w$p <- 2 * stats::pt(-abs(w$beta / w$se), df = f$df.residual)      # lm's own t-test
+    lr <- NA_real_; p_lr <- NA_real_
+    if (need_lr) {
+        f0 <- stats::lm(spec$y ~ A1[, -(dose + 1), drop = FALSE] - 1)
+        lr <- max(0, 2 * (as.numeric(stats::logLik(f)) - as.numeric(stats::logLik(f0))))
+        p_lr <- stats::anova(f0, f)[["Pr(>F)"]][2]
+    }
+    c(w, list(ok = TRUE, firth = FALSE, how = "least squares", notes = character(), warned = FALSE, lr = lr, p_lr = p_lr))
+}
+
+# .exact_coxme(spec, A, dose, need_lr): the frailty route. coxme with the null's frailty on the GRM (spec$K, as given,
+# Breslow ties, the null's strata), fitted again with the variant's terms: the frailty variance is re-estimated with them.
+# The likelihood-ratio test uses coxme's integrated log-likelihood. No Firth penalty exists for coxme, and cox.zph is not
+# defined for a coxme fit, so P_PH_* stay NA on this route (REFIT_METHOD says so). A fit that warns (for example a
+# frailty variance that did not converge) is kept, its first warning in REFIT_METHOD, and counted (n_exact_warned in
+# run_counts.tsv). spec$fitter (tests only) replaces coxme::coxme with a function of the same arguments.
+.exact_coxme <- function(spec, A, dose, need_lr = TRUE) {
+    fitter <- spec$fitter %||% (if (requireNamespace("coxme", quietly = TRUE)) function(formula, data, ...) coxme::coxme(formula, data = data, ...) else NULL)
+    if (is.null(fitter)) return(list(ok = FALSE, how = "coxme is not installed in this R environment"))
+    d <- .design_df(A); vn <- names(d)
+    d$time <- spec$time; d$event <- spec$event; d$sample_id <- as.character(spec$ids)
+    if (!is.null(spec$strata)) d$s <- spec$strata
+    env <- new.env(); env$Surv <- survival::Surv; env$strata <- survival::strata
+    form <- function(cols) stats::as.formula(paste("Surv(time, event) ~", paste(cols, collapse = " + "),
+                                                   if (!is.null(spec$strata)) "+ strata(s)", "+ (1 | sample_id)"), env = env)
+    varlist <- if (is.null(spec$fitter)) coxme::coxmeMlist(list(spec$K), rescale = FALSE) else list(spec$K)
+    one <- function(cols) .with_warnings(fitter(form(cols), data = d, ties = "breslow", varlist = varlist))
+    parts <- function(f) {
+        b <- tryCatch(coxme::fixef(f), error = function(e) f$coefficients)
+        V <- tryCatch(as.matrix(stats::vcov(f)), error = function(e) NULL)
+        ll <- f$loglik; ll <- if (!is.null(names(ll)) && "Integrated" %in% names(ll)) ll[["Integrated"]] else ll[2]
+        list(b = as.numeric(b), V = V, ll = as.numeric(ll))
+    }
+    r1 <- tryCatch(one(vn), error = function(e) e)
+    if (inherits(r1, "error")) return(list(ok = FALSE, how = paste("coxme failed:", conditionMessage(r1))))
+    p1 <- parts(r1$value)
+    if (is.null(p1$V) || length(p1$b) != ncol(A)) return(list(ok = FALSE, how = "coxme: no fixed-effect covariance"))
+    w <- r1$warnings; lr <- NA_real_
+    if (need_lr) {
+        r0 <- tryCatch(one(vn[-dose]), error = function(e) e)
+        if (inherits(r0, "error")) return(list(ok = FALSE, how = paste("coxme (reduced model) failed:", conditionMessage(r0))))
+        lr <- max(0, 2 * (p1$ll - parts(r0$value)$ll)); w <- unique(c(w, r0$warnings))
+    }
+    c(.wald(p1$b, p1$V), list(ok = TRUE, firth = FALSE, how = paste0("coxme frailty on the GRM", if (length(w)) paste0(" (warned: ", w[1], ")") else ""),
+                              notes = character(), warned = length(w) > 0, lr = lr, ph = NULL))
+}
+
+# exact_refit(spec, X_Z, X_G, G, ev_min, ev_total, firth_events, ph): the exact fits of one screened variant.
+#   X_Z  the local-ancestry columns the score test kept (NULL: none); X_G the dose columns of the testable ancestries
+#   G    the total dose (NULL: the Tractor fit only)        ev_min / ev_total  events (cases) among the minor-allele
+#   carriers: the fewest over the tested backgrounds / of the total dose (Firth below firth_events)
+# Value: list(tractor = fit of covariates + X_Z + X_G (NULL when X_G is NULL), total = fit of covariates + G); each fit
+# carries 'label', the words REFIT_METHOD gives it
+exact_refit <- function(spec, X_Z, X_G, G, ev_min, ev_total, firth_events, ph = TRUE) {
+    X <- if (!is.null(spec$X)) as.matrix(spec$X)
+    n_cov <- if (is.null(X)) 0L else ncol(X)
+    few <- function(ev) !is.na(ev) && ev < firth_events
+    fit_one <- function(A, dose, ev, need_lr) {
+        var_cols <- seq.int(n_cov + 1L, ncol(A))         # the variant's own columns: local ancestry and doses (or the total dose)
+        switch(spec$type,
+            cox    = .exact_cox(spec, A, dose, firth = few(ev), ph = ph, var_cols = var_cols, need_lr = need_lr),
+            binary = .exact_logit(spec, A, dose, firth = few(ev), var_cols = var_cols, need_lr = need_lr),
+            gaussian = .exact_lm(spec, A, dose, need_lr = need_lr),
+            coxme  = .exact_coxme(spec, A, dose, need_lr = need_lr),
+            stop("exact_refit: unknown type ", spec$type))
+    }
+    label <- function(f, ev) {
+        base <- switch(spec$type, cox = "coxph", binary = "glm", gaussian = "lm", coxme = "coxme")
+        if (!isTRUE(f$ok)) return(paste0(base, " FAILED: ", f$how))
+        s <- if (spec$type == "coxme") f$how else base
+        if (isTRUE(f$firth))
+            s <- paste0(base, " Firth (", if (few(ev)) sprintf("%s carrier %s < %d", format(ev), if (spec$type == "cox") "events" else "cases", firth_events)
+                                          else f$how, "), p by penalized likelihood ratio")
+        if (length(f$notes)) s <- paste0(s, " [", paste(f$notes, collapse = "; "), "]")
+        s
+    }
+    out <- list(tractor = NULL, total = NULL)
+    if (!is.null(X_G)) {
+        A <- cbind(X, X_Z, X_G); dose <- (ncol(A) - ncol(X_G) + 1):ncol(A)
+        f <- tryCatch(fit_one(A, dose, ev_min, need_lr = TRUE), error = function(e) list(ok = FALSE, how = conditionMessage(e)))
+        if (isTRUE(f$ok)) { f$beta <- f$beta[dose]; f$se <- f$se[dose]; f$p <- f$p[dose]; f$V <- f$V[dose, dose, drop = FALSE] }
+        f$label <- label(f, ev_min); out$tractor <- f
+    }
+    if (!is.null(G)) {
+        A <- cbind(X, G); dose <- ncol(A)
+        f <- tryCatch(fit_one(A, dose, ev_total, need_lr = FALSE), error = function(e) list(ok = FALSE, how = conditionMessage(e)))
+        if (isTRUE(f$ok)) { f$beta <- f$beta[dose]; f$se <- f$se[dose]; f$p <- f$p[dose] }
+        f$label <- label(f, ev_total); out$total <- f
+    }
+    out
+}
+
+# exact_result(...): the exact columns' values for one variant, from the screen's p-values and (when screened) the fits.
+#   testable   the ancestries whose dose was tested; X_Z, X_G, G as exact_refit; p_screen the calibrated p-values the screen
+#   uses (P_TOTAL, P_<anc>, P_JOINT_ACAT, and P_JOINT when it is the likelihood-ratio refit), named in words by
+#   screen_set; onestep (route "gls"): the screen's own beta / se / p / joint / het / total
+# Value: list(beta, se, p (named by ancestry), total (beta, se, p), p_joint, p_het, ph (named), ph_total, ph_global,
+#   n_ev, method, refitted (TRUE / FALSE), failed (TRUE / FALSE), warned (TRUE / FALSE))
+exact_result <- function(opts, ancestries, testable, X_Z, X_G, G, ev_min, ev_total, p_screen, onestep = NULL,
+                         screen_set = "P_TOTAL, P_<anc>, P_JOINT_ACAT") {
+    na_anc <- setNames(rep(NA_real_, length(ancestries)), ancestries)
+    out <- list(beta = na_anc, se = na_anc, p = na_anc, total = list(beta = NA_real_, se = NA_real_, p = NA_real_),
+                p_joint = NA_real_, p_het = NA_real_, ph = na_anc, ph_total = NA_real_, ph_global = NA_real_,
+                n_ev = if (is.null(ev_min)) NA_real_ else as.numeric(ev_min), method = NA_character_, refitted = FALSE, failed = FALSE,
+                warned = FALSE)
+    spec <- opts$exact; thr <- opts$exact_p %||% 0
+    if (thr <= 0) { out$method <- "off (REFIT_SCREEN_P = 0)"; return(out) }
+    if (is.null(spec)) { out$method <- "off (no exact-refit specification for this null)"; return(out) }
+    if (spec$type == "off") { out$method <- paste0("off: ", spec$why); return(out) }
+    p_min <- suppressWarnings(min(p_screen, na.rm = TRUE))
+    if (!is.finite(p_min)) { out$method <- "not screened: no calibrated p-value"; return(out) }
+    if (p_min >= thr) {
+        out$method <- sprintf("not screened (%s %s >= %s)", if (grepl(",", screen_set)) paste("smallest of", screen_set) else screen_set,
+                              format(signif(p_min, 3)), format(thr))
+        return(out)
+    }
+    scr <- sprintf("screened (smallest p %s < %s)", format(signif(p_min, 3)), format(thr))
+    if (spec$type == "none") { out$method <- paste0(scr, "; not refitted: ", spec$why); return(out) }
+    if (spec$type == "gls") {
+        # a linear mixed model with the GRM: the one-step estimate is already the GLS estimate (the variance components
+        # of the null), its joint score test the likelihood-ratio test, so the screen's numbers are the exact ones
+        if (!is.null(onestep$beta)) { out$beta[names(onestep$beta)] <- onestep$beta; out$se[names(onestep$se)] <- onestep$se; out$p[names(onestep$p)] <- onestep$p }
+        out$total <- onestep$total %||% out$total; out$p_joint <- onestep$p_joint %||% NA_real_; out$p_het <- onestep$p_het %||% NA_real_
+        out$method <- paste0(scr, "; gls: the one-step estimate (GLS given the variance components of the null; a linear model, nothing to refit)")
+        out$refitted <- TRUE; return(out)
+    }
+    ph <- spec$type == "cox"
+    fits <- exact_refit(spec, X_Z, X_G, G, ev_min, ev_total, opts$firth_events %||% 10, ph = ph)
+    tr <- fits$tractor; tt <- fits$total
+    if (!is.null(tr) && isTRUE(tr$ok)) {
+        out$beta[testable] <- tr$beta; out$se[testable] <- tr$se; out$p[testable] <- tr$p
+        # the joint test of the dose terms: lm's F test where the fitter gives one, else the chi-square of the LR statistic
+        out$p_joint <- if (!is.null(tr$p_lr)) tr$p_lr else stats::pchisq(tr$lr, length(testable), lower.tail = FALSE)
+        k <- length(testable)
+        if (k >= 2) {
+            C <- cbind(-1, diag(k - 1)); Cb <- C %*% tr$beta
+            Q <- tryCatch(as.numeric(t(Cb) %*% solve(C %*% tr$V %*% t(C)) %*% Cb), error = function(e) NA_real_)
+            out$p_het <- stats::pchisq(Q, k - 1, lower.tail = FALSE)
+        }
+        if (ph && !is.null(tr$ph)) { out$ph[testable] <- tr$ph$p; out$ph_global <- tr$ph$global }
+    }
+    if (!is.null(tt) && isTRUE(tt$ok)) {
+        out$total <- list(beta = tt$beta, se = tt$se, p = tt$p)
+        if (ph && !is.null(tt$ph)) out$ph_total <- tt$ph$p
+    }
+    notes <- c(if (!is.null(tr)) paste0("tractor: ", tr$label), if (!is.null(tt)) paste0("total: ", tt$label),
+               if (ph && !is.null(tr$ph$note)) paste0("PH: ", tr$ph$note),
+               if (spec$type == "coxme") "P_PH_* not computed (cox.zph is not defined for a coxme fit)")
+    out$method <- paste0(scr, "; ", paste(notes, collapse = "; "))
+    out$refitted <- TRUE
+    out$failed <- (!is.null(tr) && !isTRUE(tr$ok)) || (!is.null(tt) && !isTRUE(tt$ok))
+    out$warned <- isTRUE(tr$warned) || isTRUE(tt$warned)
+    out
 }
 
 # Conditional score test (identical for binary / quantitative / survival):
@@ -657,10 +1032,22 @@ test_variant_tractor <- function(
     }
     # the standard GWAS: the total dose only, no local-ancestry term; total_only (SURVIVAL_RELATEDNESS=spagrm): the same
     # test, the Tractor terms left NA in the tractor layout
+    # the exact refit of a screened variant (10 Dec 2026, the layered rule; exact_result()): never stops the variant's test,
+    # a failure is said in REFIT_METHOD
+    # screen_set: the p-values the screen took, in words, for REFIT_METHOD ("P_TOTAL" when only the total dose was tested)
+    do_exact <- function(X_Z, X_G, testable, ev_min, p_screen, onestep = NULL, screen_set = "P_TOTAL") {
+        if (is.null(opts)) return(NULL)
+        tryCatch(exact_result(opts, ancestries, testable, X_Z, X_G, if (!is.na(total$p)) G else NULL, ev_min, total$ev, p_screen, onestep,
+                              screen_set = screen_set),
+                 error = function(e) list(method = paste("refit error:", conditionMessage(e)), refitted = TRUE, failed = TRUE))
+    }
+    total_onestep <- list(total = list(beta = total$beta, se = total$se, p = total$p_normal %||% total$p))
     if (identical(opts$assoc_model, "standard") || isTRUE(opts$total_only))
-        return(empty_result(ancestries, n_dose, mac, mac_stratum, if (is.na(total$p)) "error" else "ok", total, eaf, n - n_missing))
+        return(empty_result(ancestries, n_dose, mac, mac_stratum, if (is.na(total$p)) "error" else "ok", total, eaf, n - n_missing,
+                            exact = if (!is.na(total$p)) do_exact(NULL, NULL, character(), NULL, total$p, total_onestep)))
     testable <- ancestries[mac >= mac_min & apply(D[, paste0("Dose_", ancestries), drop = FALSE], 2, var) > 1e-10]
-    if (length(testable) == 0) return(empty_result(ancestries, n_dose, mac, mac_stratum, "mac", total, eaf, n - n_missing))
+    if (length(testable) == 0) return(empty_result(ancestries, n_dose, mac, mac_stratum, "mac", total, eaf, n - n_missing,
+                                                   exact = if (!is.na(total$p)) do_exact(NULL, NULL, character(), NULL, total$p, total_onestep)))
 
     # Drop LA columns with no variation (e.g. no AFR tracts in this chunk)
     la_cols <- la_names[apply(D[, la_names, drop = FALSE], 2, var) > 1e-10]
@@ -734,11 +1121,25 @@ test_variant_tractor <- function(
             I2 <- max(0, (Q - df_het) / Q * 100)
         } else { Q <- NA; df_het <- n_dose - 1; p_het <- NA; I2 <- NA }
 
+        # the layered rule: screen on the calibrated p-values, refit exactly below REFIT_SCREEN_P (exact_result()). P_JOINT
+        # joins the screen when it is the likelihood-ratio refit (calibrated; 11 Dec 2026): opposite effects of z 3.3 on two
+        # backgrounds give a P_TOTAL near 1 and each P_<anc> and P_JOINT_ACAT about 1e-3, but a 2-df joint p about 2e-5,
+        # a hit that must not go without exact columns.
+        # The score P_JOINT (P_JOINT_SCORE, inflated in tests/sim) never screens.
+        joint_lr <- grepl("lrt", joint_method) && !grepl("^score", joint_method)
+        evs_t <- vapply(testable, function(a) as.numeric(marginal[[a]]$ev), 0)
+        exact <- do_exact(if (length(iZ)) Dk[, iZ, drop = FALSE] else NULL, Dk[, iG, drop = FALSE], testable,
+                          if (all(is.na(evs_t))) NA_real_ else min(evs_t, na.rm = TRUE),
+                          c(total$p, p_tested, p_acat, if (joint_lr) p_joint_reported),
+                          onestep = c(list(beta = setNames(beta, testable), se = setNames(se, testable),
+                                           p = setNames(vapply(testable, function(a) marginal[[a]]$p_normal, 0), testable),
+                                           p_joint = p_joint, p_het = p_het), total_onestep),
+                          screen_set = paste0("P_TOTAL, P_<anc>, P_JOINT_ACAT", if (joint_lr) ", P_JOINT (likelihood-ratio refit)"))
         list(joint = list(stat = stat_joint, df = df_joint, p = p_joint_reported, p_score = p_joint, p_acat = p_acat, method = joint_method,
                           testable = joint_testable),
              marginal = marginal,
              het = list(Q = Q, df = df_het, p = p_het, I2 = I2),
-             n_eff = n - n_missing, mac = mac, mac_stratum = mac_stratum, total = total, eaf = eaf, status = "ok")
+             n_eff = n - n_missing, mac = mac, mac_stratum = mac_stratum, total = total, eaf = eaf, status = "ok", exact = exact)
     }, error = function(e) empty_result(ancestries, n_dose, mac, mac_stratum, "error", total, eaf, n - n_missing))
 
     res
@@ -747,7 +1148,9 @@ test_variant_tractor <- function(
 # result_row(var_info, res, ancestries, stratum, assoc_model): one output row (a list), STRATUM first.
 # The columns before 30 Nov 2026 keep their order; the correction columns follow them (docs/SUMSTATS_SCHEMA.md).
 # assoc_model "standard": the total-dose columns only (no local-ancestry, per-ancestry or joint column).
-result_row <- function(var_info, res, ancestries, stratum = NULL, assoc_model = "tractor") {
+# exact_cols (10 Dec 2026): NULL, or list(ph = TRUE / FALSE): the exact-refit columns follow every column that was there
+# before (exact_row_cols(); the proportional-hazards ones for survival traits only). The same for every row of a run.
+result_row <- function(var_info, res, ancestries, stratum = NULL, assoc_model = "tractor", exact_cols = NULL) {
     vi <- as.list(var_info)
     row <- list()
     if (!is.null(stratum)) row$STRATUM <- stratum
@@ -767,7 +1170,7 @@ result_row <- function(var_info, res, ancestries, stratum = NULL, assoc_model = 
         row$EV_CARRIER_TOTAL <- as.numeric(res$total$ev %||% NA)
         row$TESTABLE_TOTAL <- as.integer(res$total$testable %||% NA)
         row$SE_P_TOTAL <- se_from_p(row$BETA_TOTAL, row$P_TOTAL, row$SE_TOTAL)       # 1 Dec 2026 (SP-4)
-        return(row)
+        return(if (is.null(exact_cols)) row else c(row, exact_row_cols(res, ancestries, "standard", exact_cols$ph)))
     }
     row$STAT_JOINT <- as.numeric(res$joint$stat)
     row$DF_JOINT <- as.integer(res$joint$df)
@@ -799,8 +1202,37 @@ result_row <- function(var_info, res, ancestries, stratum = NULL, assoc_model = 
     row$TESTABLE_JOINT <- as.integer(res$joint$testable %||% NA)
     row$SE_P_TOTAL <- se_from_p(row$BETA_TOTAL, row$P_TOTAL, row$SE_TOTAL)
     for (anc in ancestries) row[[paste0("SE_P_", anc)]] <- se_from_p(row[[paste0("BETA_", anc)]], row[[paste0("P_", anc)]], row[[paste0("SE_", anc)]])
-    row
+    if (is.null(exact_cols)) row else c(row, exact_row_cols(res, ancestries, "tractor", exact_cols$ph))
 }
+
+# exact_row_cols(res, ancestries, assoc_model, ph): the exact-refit columns of one row (10 Dec 2026, the layered rule),
+# in this order: BETA_<anc>_EXACT SE_<anc>_EXACT P_<anc>_EXACT (each ancestry; tractor model only), BETA_TOTAL_EXACT
+# SE_TOTAL_EXACT P_TOTAL_EXACT, P_JOINT_LRT_EXACT P_HET_EXACT (tractor), P_PH_<anc> (tractor) P_PH_TOTAL P_PH_GLOBAL
+# (tractor) (survival only), REFIT_N_EVENTS_CARRIER, REFIT_METHOD. NA where the variant was not refitted; REFIT_METHOD
+# always says what happened.
+exact_row_cols <- function(res, ancestries, assoc_model = "tractor", ph = FALSE) {
+    ex <- res$exact; tr <- assoc_model == "tractor"
+    num <- function(x) if (is.null(x) || length(x) == 0) NA_real_ else as.numeric(x)[1]
+    out <- list()
+    if (tr) for (anc in ancestries) {
+        out[[paste0("BETA_", anc, "_EXACT")]] <- num(ex$beta[anc])
+        out[[paste0("SE_", anc, "_EXACT")]]   <- num(ex$se[anc])
+        out[[paste0("P_", anc, "_EXACT")]]    <- num(ex$p[anc])
+    }
+    out$BETA_TOTAL_EXACT <- num(ex$total$beta); out$SE_TOTAL_EXACT <- num(ex$total$se); out$P_TOTAL_EXACT <- num(ex$total$p)
+    if (tr) { out$P_JOINT_LRT_EXACT <- num(ex$p_joint); out$P_HET_EXACT <- num(ex$p_het) }
+    if (isTRUE(ph)) {
+        if (tr) for (anc in ancestries) out[[paste0("P_PH_", anc)]] <- num(ex$ph[anc])
+        out$P_PH_TOTAL <- num(ex$ph_total)
+        if (tr) out$P_PH_GLOBAL <- num(ex$ph_global)
+    }
+    out$REFIT_N_EVENTS_CARRIER <- num(if (tr) ex$n_ev else res$total$ev)
+    # free text, so cleaned of quote marks, '#', tabs and line breaks (.clean_text): an R warning pasted in must not break a reader
+    out$REFIT_METHOD <- .clean_text(if (is.null(ex)) paste0("not tested (", res$status %||% "error", ")") else as.character(ex$method %||% NA_character_))
+    out
+}
+# the exact columns' layout of a run (NULL: none, for a call without test_opts)
+exact_layout <- function(opts) if (is.null(opts)) NULL else list(ph = isTRUE(opts$exact_ph))
 
 # hapcount_sum_problem(ch, ancestries, tol): NULL when, at every variant of the chunk, each sample's
 # hapcounts over the modelled ancestries sum to 2 (a missing call, NA, is passed over; tol absorbs
@@ -832,7 +1264,7 @@ slice_chunk <- function(td, idx) list(
 
 # test_chunk(ch, ...): every variant of a chunk -> list(dt = its rows, status = per-variant status,
 # counts = SPA / refit counts for the run record; spagrm_na: filled by the adapter, SURVIVAL_RELATEDNESS=spagrm)
-CHUNK_COUNTS0 <- c(spa = 0, spa_failed = 0, refit = 0, firth = 0, spagrm_na = 0)
+CHUNK_COUNTS0 <- c(spa = 0, spa_failed = 0, refit = 0, firth = 0, spagrm_na = 0, exact = 0, exact_failed = 0, exact_warned = 0)
 test_chunk <- function(ch, null_ops, ancestries, ref_anc, mac_min, stratum = NULL, opts = NULL) {
     non_ref <- setdiff(ancestries, ref_anc)
     nv <- nrow(ch$variant_info)
@@ -844,13 +1276,16 @@ test_chunk <- function(ch, null_ops, ancestries, ref_anc, mac_min, stratum = NUL
         hap_vec  <- lapply(setNames(ancestries, ancestries), function(a) ch$hapcount[[a]][v, ])
         res <- test_variant_tractor(hap_vec[non_ref], dose_vec, hap_vec, null_ops, ancestries, ref_anc, mac_min, opts)
         status[v] <- res$status
-        rows[[v]] <- result_row(ch$variant_info[v], res, ancestries, stratum, am)
+        rows[[v]] <- result_row(ch$variant_info[v], res, ancestries, stratum, am, exact_layout(opts))
         tests <- c(list(res$total), if (am == "tractor") res$marginal)
         cnt[["spa"]] <- cnt[["spa"]] + sum(vapply(tests, function(t) isTRUE(t$spa), NA))
         cnt[["spa_failed"]] <- cnt[["spa_failed"]] + sum(vapply(tests, function(t) isTRUE(t$spa_failed), NA))
         jm <- res$joint$method %||% NA_character_
         cnt[["refit"]] <- cnt[["refit"]] + isTRUE(grepl("lrt", jm) && !grepl("^score", jm))
         cnt[["firth"]] <- cnt[["firth"]] + isTRUE(grepl("^firth_lrt", jm))
+        cnt[["exact"]] <- cnt[["exact"]] + isTRUE(res$exact$refitted)
+        cnt[["exact_failed"]] <- cnt[["exact_failed"]] + isTRUE(res$exact$failed)
+        cnt[["exact_warned"]] <- cnt[["exact_warned"]] + isTRUE(res$exact$warned)     # kept, with a warning in REFIT_METHOD
     }
     list(dt = data.table::rbindlist(rows), status = status, counts = cnt)
 }

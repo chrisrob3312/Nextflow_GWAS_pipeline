@@ -1610,7 +1610,7 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
             --trait os --model survival --time_col os_time --event_col os_event --ancestries EUR --ref_ancestry EUR \
             --covariates sex,age_at_diagnosis --stratum EUR --min_stratum_n 50 --chromosome 22 --output_prefix out/chr22 2>&1)"; rc=$?
     chk="$("${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages(library(data.table)); a <- fread(commandArgs(TRUE)[1])
-            cat(identical(unique(a$STRATUM), "EUR"), names(a)[1], length(setdiff(grep("^BETA_", names(a), value = TRUE), "BETA_TOTAL")), identical(a$P_JOINT, a$P_EUR), unique(a$DF_JOINT), "\n")' \
+            cat(identical(unique(a$STRATUM), "EUR"), names(a)[1], length(setdiff(grep("^BETA_[A-Za-z0-9]+$", names(a), value = TRUE), "BETA_TOTAL")), identical(a$P_JOINT, a$P_EUR), unique(a$DF_JOINT), "\n")' \
             "${TD}/out/chr22.tractor_genesis.genomic_order.tsv.gz" 2>&1)"
     [[ $rc -eq 0 && "$chk" == "TRUE STRATUM 1 TRUE 1 " ]] && has "$out" "EUR: (one ancestry: hapcount 2 for every sample), eur.dosage.EUR.txt.gz" && ! grep -qi "hapcount file\|no hapcount" <<< "$out" \
         && ok "EUR-only toy stratum: STRATUM=EUR first, one BETA_EUR/SE_EUR/P_EUR set, P_JOINT identical to P_EUR (1 df), no hapcount file needed" || bad "k=1: rc=$rc chk=$chk $(tail -3 <<< "$out")"
@@ -1629,9 +1629,9 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
         && grep -q '^## spa=retrospective SPA (SPAmix-local: .*given each background.s allele count: double saddlepoint) for |z| >= 2, its normal approximation below; P_\*_NORMAL = the model-based normal p (diagnostic only)$' <<< "$H" \
         && grep -q '^## p_joint=score test; below 1e-04 (two or more dose terms) replaced by the likelihood-ratio refit (coxph; Firth when .* < 10 events' <<< "$H" \
         && grep -qx '## validity_floor=TESTABLE_\* = 1 when MAC >= 20 and >= 1 expected events among the minor-allele carriers (carriers x events / N; the observed count is EV_CARRIER_\*); flags only, no p-value is changed' <<< "$H" \
-        && [[ "$(tr '\t' ' ' <<< "$HDR" | sed 's/.* I2 //')" == "P_JOINT_SCORE P_JOINT_METHOD P_JOINT_ACAT P_TOTAL_NORMAL P_AFR_NORMAL P_EUR_NORMAL EV_CARRIER_TOTAL EV_CARRIER_AFR EV_CARRIER_EUR TESTABLE_TOTAL TESTABLE_AFR TESTABLE_EUR TESTABLE_JOINT SE_P_TOTAL SE_P_AFR SE_P_EUR" ]] \
+        && [[ "$(tr '\t' ' ' <<< "$HDR" | sed 's/.* I2 //')" == "P_JOINT_SCORE P_JOINT_METHOD P_JOINT_ACAT P_TOTAL_NORMAL P_AFR_NORMAL P_EUR_NORMAL EV_CARRIER_TOTAL EV_CARRIER_AFR EV_CARRIER_EUR TESTABLE_TOTAL TESTABLE_AFR TESTABLE_EUR TESTABLE_JOINT SE_P_TOTAL SE_P_AFR SE_P_EUR BETA_AFR_EXACT SE_AFR_EXACT P_AFR_EXACT BETA_EUR_EXACT SE_EUR_EXACT P_EUR_EXACT BETA_TOTAL_EXACT SE_TOTAL_EXACT P_TOTAL_EXACT P_JOINT_LRT_EXACT P_HET_EXACT P_PH_AFR P_PH_EUR P_PH_TOTAL P_PH_GLOBAL REFIT_N_EVENTS_CARRIER REFIT_METHOD" ]] \
         && grep -qx $'assoc_model\ttractor' "${TD}/d/chr22.run_counts.tsv" && grep -qx $'spa_method\tretrospective' "${TD}/d/chr22.run_counts.tsv" && grep -qP '^n_spa\t\d+$' "${TD}/d/chr22.run_counts.tsv" \
-        && ok "default (tractor, survival): '## assoc_model / spa / p_joint / validity_floor', the correction columns after I2 (TESTABLE_JOINT and SE_P_* last, 1 Dec 2026), the counts in run_counts.tsv" || bad "spa default: rc=$rc $(tail -3 <<< "$out") | $H"
+        && ok "default (tractor, survival): '## assoc_model / spa / p_joint / validity_floor', the correction columns after I2 (TESTABLE_JOINT and SE_P_*, 1 Dec 2026), then the exact-refit columns (10 Dec 2026), the counts in run_counts.tsv" || bad "spa default: rc=$rc $(tail -3 <<< "$out") | $H"
     chk="$("${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages(library(data.table)); a <- fread(commandArgs(TRUE)[1])
             sc <- a$P_JOINT_METHOD == "score"; one <- a$DF_JOINT == 1 & !is.na(a$DF_JOINT)
             cat(all(a$P_JOINT[sc] == a$P_JOINT_SCORE[sc], na.rm = TRUE), all(a$P_JOINT_METHOD %in% c("score", "1df", "spa_1df", "lrt", "firth_lrt", NA)),
@@ -1663,12 +1663,25 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
     NR="$(awk '{print $4}' <<< "$chk")"
     [[ $rc -eq 0 && "$chk" == "TRUE TRUE TRUE ${NR} " ]] && grep -qx $'n_joint_refit\t'"${NR}" "${TD}/r/chr22.run_counts.tsv" \
         && ok "--joint_refit_p 1: every 2-df P_JOINT (${NR}) is replaced by the refit (lrt / firth_lrt), the score p kept in P_JOINT_SCORE; n_joint_refit ${NR}" || bad "refit all: rc=$rc $chk $(tail -2 <<< "$out")"
+    # the layered rule (10 Dec 2026): --refit_screen_p 1 refits every tested variant exactly; the screen's columns do not move
+    out="$(ad --refit_screen_p 1 --output_prefix x/chr22)"; rc=$?
+    chk="$("${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages({library(data.table); library(survival)}); a <- fread(commandArgs(TRUE)[1]); d <- fread(commandArgs(TRUE)[2])
+            old <- names(d)[seq_len(match("SE_P_EUR", names(d)))]; same <- identical(as.list(a[, ..old]), as.list(d[, ..old]))
+            ok <- a$DF_JOINT == 2 & !is.na(a$DF_JOINT); sc <- grepl("^screened", a$REFIT_METHOD)
+            ph <- c(a$P_PH_AFR, a$P_PH_EUR, a$P_PH_GLOBAL); ph <- ph[!is.na(ph)]
+            cat(same, sum(ok) > 0, all(sc[ok]), all(!is.na(a$BETA_AFR_EXACT[ok] + a$BETA_EUR_EXACT[ok])), length(ph) > 0 && all(ph >= 0 & ph <= 1),
+                all(!grepl("FAILED", a$REFIT_METHOD)), !any(grepl("[\"\x27#]", a$REFIT_METHOD)), sum(sc), "\n")' "${TD}/x/chr22.tractor_genesis.genomic_order.tsv.gz" "$O" 2>&1)"
+    NX="$(awk '{print $8}' <<< "$chk")"
+    [[ $rc -eq 0 && "$chk" == "TRUE TRUE TRUE TRUE TRUE TRUE TRUE ${NX} " ]] && grep -qx $'n_exact_refit\t'"${NX}" "${TD}/x/chr22.run_counts.tsv" \
+        && grep -qP '^n_exact_warned\t\d+$' "${TD}/x/chr22.run_counts.tsv" \
+        && grep -q '^## exact_refit=layered: every variant is screened with its calibrated p-values' <<< "$(zcat "${TD}/x/chr22.tractor_genesis.genomic_order.tsv.gz")" \
+        && ok "--refit_screen_p 1: every 2-df variant refitted (coxph / Firth), *_EXACT filled, P_PH_* in [0, 1], no quote or # in REFIT_METHOD (read.table-safe), the screen's columns identical to the default run's; n_exact_refit ${NX}, n_exact_warned" || bad "exact all: rc=$rc $chk $(tail -2 <<< "$out")"
     out="$(ad --assoc_model standard --output_prefix s/chr22)"; rc=$?
     S="${TD}/s/chr22.tractor_genesis.genomic_order.tsv.gz"
     chk="$("${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages(library(data.table)); a <- fread(commandArgs(TRUE)[1]); b <- fread(commandArgs(TRUE)[2]); m <- fread(commandArgs(TRUE)[3])
             cat(paste(names(a), collapse = " "), "|", identical(a$P_TOTAL, b$P_TOTAL[match(a$ID, b$ID)]), !is.unsorted(m$P_TOTAL, na.rm = TRUE), "\n")' \
             "$S" "$O" "${TD}/s/chr22.tractor_genesis.tsv.gz" 2>&1)"
-    [[ $rc -eq 0 && "$chk" == "STRATUM CHR POS ID REF ALT N MAC_STRATUM EAF BETA_TOTAL SE_TOTAL P_TOTAL P_TOTAL_NORMAL EV_CARRIER_TOTAL TESTABLE_TOTAL SE_P_TOTAL | TRUE TRUE " ]] \
+    [[ $rc -eq 0 && "$chk" == "STRATUM CHR POS ID REF ALT N MAC_STRATUM EAF BETA_TOTAL SE_TOTAL P_TOTAL P_TOTAL_NORMAL EV_CARRIER_TOTAL TESTABLE_TOTAL SE_P_TOTAL BETA_TOTAL_EXACT SE_TOTAL_EXACT P_TOTAL_EXACT P_PH_TOTAL REFIT_N_EVENTS_CARRIER REFIT_METHOD | TRUE TRUE " ]] \
         && grep -q '^## method=standard GWAS: total-dose 1-df score test, no local-ancestry term; null: Cox' <<< "$(zcat "$S")" && grep -qx $'assoc_model\tstandard' "${TD}/s/chr22.run_counts.tsv" \
         && has "$out" "Main results (sorted by P_TOTAL)" \
         && ok "--assoc_model standard: the total-dose columns only, P_TOTAL identical to the tractor run's, main file sorted on P_TOTAL, '## method=standard GWAS'" || bad "standard: rc=$rc $chk"
@@ -1694,13 +1707,28 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
     [[ $rc -ne 0 && $rc2 -ne 0 ]] && has "$out" "--assoc_model must be tractor or standard (got 'bogus')" && has "$out2" "--spa_method must be retrospective, empirical or none (got 'saddle')" \
         && ok "an unknown --assoc_model or --spa_method: refused, named" || bad "bad options: $rc $rc2"
     out="$(cd /tmp && DRY_RUN=1 bash "$G" EUR os survival 2>&1)"
-    has "$out" "--assoc_model tractor --spa_method retrospective --spa_cutoff 2 --joint_refit_p 1e-4 --firth_events_min 10 --valid_mac_min 20 --valid_events_min 1" \
-        && ok "submit_gwas_array.sh passes ASSOC_MODEL, SPA_METHOD, SPA_CUTOFF, JOINT_REFIT_P, FIRTH_EVENTS_MIN, VALID_MAC_MIN, VALID_EVENTS_MIN (settings file)" || bad "gwas args: $(grep -o -- '--assoc_model.*' <<< "$out")"
+    has "$out" "--assoc_model tractor --spa_method retrospective --spa_cutoff 2 --joint_refit_p 1e-4 --firth_events_min 10 --valid_mac_min 20 --valid_events_min 1 --refit_screen_p 1e-4" \
+        && ok "submit_gwas_array.sh passes ASSOC_MODEL, SPA_METHOD, SPA_CUTOFF, JOINT_REFIT_P, FIRTH_EVENTS_MIN, VALID_MAC_MIN, VALID_EVENTS_MIN, REFIT_SCREEN_P (settings file)" || bad "gwas args: $(grep -o -- '--assoc_model.*' <<< "$out")"
     out="$(cd /tmp && DRY_RUN=1 JOINT_REFIT=false ASSOC_MODEL=standard bash "$G" EUR os survival 2>&1)"
     has "$out" "--assoc_model standard" && has "$out" "--joint_refit_p 0 " && ok "ASSOC_MODEL=standard, JOINT_REFIT=false: --assoc_model standard --joint_refit_p 0" || bad "gwas args off: $(grep -o -- '--assoc_model.*' <<< "$out")"
     out="$(cd /tmp && env "${SITE[@]}" ASSOC_MODEL=bogus SPA_METHOD=saddle "$L" --dry-run 2>&1)"; rc=$?
     [[ $rc -eq 2 ]] && has "$out" "REFUSED: ASSOC_MODEL=bogus; use tractor or standard" && has "$out" "REFUSED: SPA_METHOD=saddle; use retrospective, empirical or none" \
         && ok "launcher: ASSOC_MODEL / SPA_METHOD outside their domains refused before anything is queued" || bad "launcher domains: rc=$rc $(grep REFUSED <<< "$out")"
+    # REFIT_SCREEN_P (11 Dec 2026): 0 is its off value (it has no on/off switch of its own), so 0 to 1 is accepted and
+    # anything else refused at launch (before, 0 was refused and 5 let through to fail in every array task)
+    out="$(cd /tmp && env "${SITE[@]}" REFIT_SCREEN_P=5 "$L" --dry-run 2>&1)"; rc=$?
+    out2="$(cd /tmp && env "${SITE[@]}" REFIT_SCREEN_P=-1 "$L" --dry-run 2>&1)"; rc2=$?
+    out3="$(cd /tmp && env "${SITE[@]}" REFIT_SCREEN_P=0 "$L" --dry-run 2>&1)"; rc3=$?
+    out4="$(cd /tmp && env "${SITE[@]}" "$L" --dry-run 2>&1)"; rc4=$?
+    [[ $rc -eq 2 && $rc2 -eq 2 && $rc3 -eq 0 && $rc4 -eq 0 ]] && has "$out" "REFUSED: REFIT_SCREEN_P=5; use a number from 0 to 1 (0 = off)" \
+        && has "$out2" "REFUSED: REFIT_SCREEN_P=-1; use a number from 0 to 1 (0 = off)" && ! has "$out3" "REFUSED" \
+        && grep -qP '^  REFIT_SCREEN_P\t0\tenvironment$' <<< "$out3" && grep -qP '^  SURVIVAL_ANALYSIS\t.*no GRM \(.*; no exact refit \(REFIT_SCREEN_P=0\)\)' <<< "$out3" \
+        && grep -qP '^  SURVIVAL_ANALYSIS\t.*exact refit \(coxph; Firth below FIRTH_EVENTS_MIN=10 carrier events\) of each variant whose smallest calibrated p is below REFIT_SCREEN_P=1e-4.*exact refit with coxme on the GRM below REFIT_SCREEN_P=1e-4' <<< "$out4" \
+        && grep -qP '^  BINARY_ANALYSIS\t.*exact refit \(glm; Firth below FIRTH_EVENTS_MIN=10 carrier cases\) .* below REFIT_SCREEN_P=1e-4.*no exact refit with a GRM either' <<< "$out4" \
+        && ok "launcher: REFIT_SCREEN_P=0 (off) accepted, 5 and -1 refused before anything is queued; SURVIVAL_ANALYSIS / BINARY_ANALYSIS say whether and from which p the exact refit runs" \
+        || bad "REFIT_SCREEN_P domain: rc=$rc/$rc2/$rc3/$rc4 $(grep -h 'REFUSED\|SURVIVAL_ANALYSIS' <<< "$out$out2$out3" | head -3)"
+    out="$(cd /tmp && DRY_RUN=1 REFIT_SCREEN_P=0 bash "$G" EUR os survival 2>&1)"
+    has "$out" "--refit_screen_p 0 " && ok "REFIT_SCREEN_P=0: the GWAS task passes --refit_screen_p 0 (the refit off)" || bad "gwas refit off: $(grep -o -- '--refit_screen_p [^ ]*' <<< "$out")"
     out="$("${REAL_RSCRIPT}" "${C}/tests/sim/check_vectorised.R" 2>&1)"
     [[ "$out" == "vectorised == cox_ops " ]] && ok "tests/sim: the simulations' vectorised Cox score and information equal cox_ops (so the calibration tables are the pipeline's statistic)" || bad "sim vectorised: $out"
 else
@@ -1929,6 +1957,24 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
         [[ $rc -eq 0 ]] && grep -qx '## n=120' <<< "$H" && grep -q '^## relatedness=frailty (SURVIVAL_RELATEDNESS=auto: 9 of 120 candidates (7.50 %) would leave' <<< "$H" \
             && grep -q 'no joint-test refit, and the saddlepoint' <<< "$H" && has "$out" "NOTE (relatives): the Cox frailty model on the GRM, everyone" \
             && ok "adapter, auto at 7.5 % (above 5 %): coxme on the GRM, everyone (120), no refit, and the table and the log say what the frailty route lacks" || bad "adapter auto frailty: rc=$rc $H"
+        # the exact refit on the frailty route (11 Dec 2026; it had never run against the real coxme): --refit_screen_p 1 refits
+        # every tested variant with coxme on the same GRM; the screen's columns stay those of the default run; P_PH_* NA
+        # (cox.zph is not defined for coxme); a coxme fit that warns is kept and counted (n_exact_warned)
+        out="$(ad --survival_relatedness auto --relatedness_decision rel9/unrelated.counts.tsv --unrelated_kinship kin9.rds --kinship grm.rds --refit_screen_p 1 --output_prefix a9x/chr22)"; rc=$?
+        chk="$("${REAL_RSCRIPT}" -e 'suppressPackageStartupMessages(library(data.table)); a <- fread(commandArgs(TRUE)[1]); d <- fread(commandArgs(TRUE)[2])
+                old <- names(d)[seq_len(match("SE_P_EUR", names(d)))]; same <- identical(as.list(a[, ..old]), as.list(d[, ..old]))
+                two <- a$DF_JOINT == 2 & !is.na(a$DF_JOINT); sc <- grepl("^screened", a$REFIT_METHOD)
+                cat(same, sum(two) > 0, all(sc[two]), all(grepl("tractor: coxme frailty on the GRM", a$REFIT_METHOD[two])),
+                    all(!is.na(a$BETA_AFR_EXACT[two] + a$SE_AFR_EXACT[two] + a$P_JOINT_LRT_EXACT[two] + a$BETA_TOTAL_EXACT[two])),
+                    all(is.na(c(a$P_PH_AFR, a$P_PH_EUR, a$P_PH_TOTAL, a$P_PH_GLOBAL))), !any(grepl("FAILED", a$REFIT_METHOD)),
+                    !any(grepl("[\"\x27#]", a$REFIT_METHOD)), sum(sc), "\n")' \
+                "${TD}/a9x/chr22.tractor_genesis.genomic_order.tsv.gz" "${TD}/a9/chr22.tractor_genesis.genomic_order.tsv.gz" 2>&1)"
+        NX="$(awk '{print $9}' <<< "$chk")"
+        [[ $rc -eq 0 && "$chk" == "TRUE TRUE TRUE TRUE TRUE TRUE TRUE TRUE ${NX} " ]] && grep -qx $'n_exact_refit\t'"${NX}" "${TD}/a9x/chr22.run_counts.tsv" \
+            && grep -qx $'n_exact_failed\t0' "${TD}/a9x/chr22.run_counts.tsv" && grep -qP '^n_exact_warned\t\d+$' "${TD}/a9x/chr22.run_counts.tsv" \
+            && grep -q '^## exact_refit=layered: .*coxme with the null.s frailty on the GRM' <<< "$(zcat "${TD}/a9x/chr22.tractor_genesis.genomic_order.tsv.gz" | grep '^##')" \
+            && ok "frailty route, --refit_screen_p 1: every 2-df variant (${NX} screened) refitted with coxme on the GRM, *_EXACT and P_JOINT_LRT_EXACT filled, P_PH_* NA, no FAILED, the screen's columns identical to the default run's; n_exact_refit / n_exact_failed / n_exact_warned in run_counts.tsv" \
+            || bad "frailty exact refit: rc=$rc $chk $(tail -3 <<< "$out")"
     fi
     # the decision must be this analysis's: another subset, another heterozygosity rule, no row: FAIL before any fit
     o1="$(ad "${AU[@]}" --sample_subset study_group=REDIAL --output_prefix m1/chr22)"; r1=$?
@@ -2838,8 +2884,8 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
             "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" "${TD}/EUR/chr22.tractor_genesis.genomic_order.tsv.gz" 2>&1)"
     [[ "$chk" == "TRUE 100 TRUE " ]] && ok "toy sumstats carry EAF, BETA_TOTAL / SE_TOTAL / P_TOTAL and EAF_<anc>; EUR-only stratum: BETA_TOTAL identical to BETA_EUR" || bad "total columns: $chk"
     hd="$(zcat "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" | grep '^##' | cut -d= -f1 | paste -sd' ' -)"
-    [[ "$hd" == "## stratum ## trait ## model ## n ## n_events ## method ## time_origin ## heterozygosity ## covariates ## assoc_model ## spa ## p_joint ## validity_floor ## relatedness ## study_term ## study_groups" ]] && grep -q '^## method=.*null: Cox proportional hazards (Breslow ties), no GRM$' <<< "$(zcat "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" | head -8)" \
-        && ok "'##' lines: stratum, trait, model, n, n_events, method (with the null actually fitted), time_origin, heterozygosity (1 Dec 2026), covariates, then (30 Nov 2026) assoc_model, spa, p_joint, validity_floor, then (1 Dec 2026) relatedness, study_term and study_groups" || bad "header lines: $hd"
+    [[ "$hd" == "## stratum ## trait ## model ## n ## n_events ## method ## time_origin ## heterozygosity ## covariates ## assoc_model ## spa ## p_joint ## validity_floor ## relatedness ## study_term ## study_groups ## exact_refit" ]] && grep -q '^## method=.*null: Cox proportional hazards (Breslow ties), no GRM$' <<< "$(zcat "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" | head -8)" \
+        && ok "'##' lines: stratum, trait, model, n, n_events, method (with the null actually fitted), time_origin, heterozygosity (1 Dec 2026), covariates, then (30 Nov 2026) assoc_model, spa, p_joint, validity_floor, then (1 Dec 2026) relatedness, study_term and study_groups, then (10 Dec 2026) exact_refit" || bad "header lines: $hd"
     zcat "${TD}/a.dosage.AFR.txt.gz" | awk -F'\t' 'NR > 1 {print $1 "\t" $3 "\t0\t" $2 "\t" $5 "\t" $4}' > "${TD}/a.bim"
     out="$(python3 -I "${C}/bin/sumstats_to_mrmega.py" --input "${TD}/AAA/chr22.tractor_genesis.genomic_order.tsv.gz" --output "${TD}/AAA.mrmega_in.tsv" --variants "${TD}/a.bim" 2>&1)"; rc=$?
     [[ $rc -eq 0 ]] && has "$out" "orientation: 100 of 100 rows checked against" && grep -qx '## beta_source=BETA_TOTAL' "${TD}/AAA.mrmega_in.tsv" \

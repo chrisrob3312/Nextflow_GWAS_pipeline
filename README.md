@@ -205,7 +205,12 @@ pipeline"); the run record is described in [docs/WORKFLOW.md](docs/WORKFLOW.md),
    corrections and the validity flags ([docs/methods/SPA_CORRECTION.md](docs/methods/SPA_CORRECTION.md)). Since
    1 Dec 2026 a survival or binary variant counts as a hit or a lead SNP only through a test whose validity flag is 1
    (each list says how many it left out), and the pooled file and MR-MEGA weight each stratum by `SE_P_*`, the SE that
-   agrees with its corrected p.
+   agrees with its corrected p. Since 10 Dec 2026 (the layered rule, `REFIT_SCREEN_P`, default 1e-4) a variant whose
+   calibrated p (`P_TOTAL`, `P_<anc>`, `P_JOINT_ACAT`, and `P_JOINT` where it is the likelihood-ratio refit) is below the threshold is refitted with the real model (coxph,
+   coxme on the frailty route, glm or lm) and its exact estimates written in new columns (`BETA_<anc>_EXACT`,
+   `SE_<anc>_EXACT`, `P_<anc>_EXACT`, `BETA_TOTAL_EXACT`, `P_JOINT_LRT_EXACT`, `P_HET_EXACT`, `P_PH_*` for the
+   proportional-hazards check, `REFIT_METHOD`): report effect sizes from those, not from the one-step `BETA` columns
+   ([docs/SUMSTATS_SCHEMA.md](docs/SUMSTATS_SCHEMA.md), [SPA_CORRECTION.md section 12](docs/methods/SPA_CORRECTION.md)).
    **Relatives in EFS and OS** (decided 30 Nov and 1 Dec 2026): `SURVIVAL_RELATEDNESS=auto` (this study's setting)
    adds step 1a, which chooses an unrelated set within each analysis (each stratum, within its `SAMPLE_SUBSET`, and
    POOLED) from the PC-Relate kinship before any survival fit (one of each pair above `SURVIVAL_KIN_THRESH`, 0.0884 =
