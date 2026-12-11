@@ -29,7 +29,10 @@
 #   6. prints the job ids, the run directory, the expected wall time, and where SUMMARY.md and sendback_tte.tgz
 #      will be.
 # ============================================================================
-set -euo pipefail
+set -Eeuo pipefail
+# Any command that fails stops this script (set -e). Name it, so a stop is never silent: on 11 Dec two real submissions
+# on mab ended after the activate_env line with nothing printed and nothing submitted.
+trap 'rc=$?; echo "STOP: submit_tte_sims.sh line ${LINENO}: \"${BASH_COMMAND}\" exited ${rc}; nothing after it ran (run directory: ${OUT:-not set yet})" >&2' ERR
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODE=full; FAMILIES="A,B,C,D,E,F"; DRY_RUN=0; LOCAL=0; OUT=""; RESUME=0
@@ -108,19 +111,30 @@ elif [[ "${DRY_RUN}" == 1 ]]; then
     echo "[DRY-RUN] mkdir -p ${CODE}/tests; cp -R ${REPO}/tests/sim ${CODE}/tests/; cp -R ${REPO}/bin ${REPO}/envs ${REPO}/envs.tsv ${CODE}/"
     echo "[DRY-RUN] manifest -> ${OUT}/cells.tsv"
 else
-    if [[ -e "${OUT}/cells.tsv" ]]; then
+    if [[ -s "${OUT}/cells.tsv" ]]; then
         echo "STOP: ${OUT} already holds a run (cells.tsv). Use --resume to finish it, or --out <new directory>." >&2
         exit 1
+    elif [[ -e "${OUT}/cells.tsv" || -d "${CODE}" ]]; then
+        # an earlier submission stopped before its manifest was written: nothing of it was submitted, so start over here
+        echo "NOTE: ${OUT} holds an earlier submission that stopped before its manifest; starting it again (its code/ is replaced)"
+        rm -f "${OUT}/cells.tsv" "${OUT}/cells.tsv.tmp"
+        rm -rf "${CODE}"
     fi
+    echo "Run directory: ${OUT} (copying the code, then the manifest)"
     mkdir -p "${CODE}/tests" "${OUT}/logs" "${OUT}/arrays" "${OUT}/cells"
     cp -R "${REPO}/tests/sim" "${CODE}/tests/"
     cp -R "${REPO}/bin" "${REPO}/envs" "${REPO}/envs.tsv" "${CODE}/"
+    # provenance only: a git that fails here (none on PATH, a memory cap) is recorded, and does not stop the run
     {
         echo "commit $(git -C "${REPO}" rev-parse HEAD 2>&1) on branch $(git -C "${REPO}" rev-parse --abbrev-ref HEAD 2>&1), copied $(date '+%F %T')"
-        echo "uncommitted changes at copy time:"; git -C "${REPO}" status --porcelain 2>&1
+        echo "uncommitted changes at copy time:"
+        git -C "${REPO}" status --porcelain --untracked-files=no 2>&1 || echo "(git status failed: exit $?; the commit line above is what is known)"
     } > "${CODE}/VERSION"
     echo "${MODE}" > "${OUT}/MODE"
-    Rscript "${CODE}/tests/sim/sim_tte_grid.R" --list-cells --families "${FAMILIES}" "$(grid_flag)" > "${OUT}/cells.tsv"
+    # written to a temporary name first, so a manifest that failed half-way is never mistaken for a run
+    Rscript "${CODE}/tests/sim/sim_tte_grid.R" --list-cells --families "${FAMILIES}" "$(grid_flag)" > "${OUT}/cells.tsv.tmp"
+    [[ -s "${OUT}/cells.tsv.tmp" ]] || { echo "STOP: sim_tte_grid.R --list-cells wrote nothing to ${OUT}/cells.tsv.tmp" >&2; exit 1; }
+    mv "${OUT}/cells.tsv.tmp" "${OUT}/cells.tsv"
     MANIFEST_TEXT="$(cat "${OUT}/cells.tsv")"
     echo "Code snapshot: ${CODE} ($(head -1 "${CODE}/VERSION"))"
 fi

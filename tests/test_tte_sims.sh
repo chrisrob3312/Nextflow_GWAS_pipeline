@@ -8,7 +8,9 @@
 #      writes every table (with at least one data row), every figure (PNG and PDF), SUMMARY.md and sendback_tte.tgz;
 #   2. the summary lists a cell whose output is missing instead of failing;
 #   3. --dry-run prints one sbatch array per family and the summary job (afterany, mail END,FAIL) and creates nothing;
-#   4. a ~/gwas_site.sh without SLURM_ACCOUNT is refused with a message naming it.
+#   4. a ~/gwas_site.sh without SLURM_ACCOUNT is refused with a message naming it;
+#   5. a real submission (stand-in sbatch) goes on when git status fails, names a command that fails, and starts
+#      again in a folder whose earlier submission stopped before its manifest.
 # Needs R with survival, Matrix and ggplot2. Prints "  ok ..." / "  FAIL ..." per check, then a count; exits 1 on
 # any failure. The scratch directory is left in place (its path is printed) so the outputs can be looked at.
 # ============================================================================
@@ -77,6 +79,31 @@ if [[ ${st} -eq 0 && ${n_arr} -ge 6 ]] && grep -q -- "--dependency=afterany:dry1
     ok "--dry-run: ${n_arr} arrays (one per family, more if a family is split), summary afterany + mail, nothing created"
 else bad "--dry-run output unexpected (exit ${st}):"; echo "${DRY}"; fi
 if grep -q "tte_sims_[0-9]\{8\}_full" <<< "${DRY}"; then ok "default run directory \$GWAS_SCRATCH/tte_sims_<date>_full"; else bad "default run directory not as documented"; fi
+
+# 5. a real (not dry) submission, with stand-in sbatch, scontrol and git (11 Dec: two submissions on mab stopped
+#    after the activate_env line with nothing printed and nothing submitted)
+FB="${W}/fakebin"; mkdir -p "${FB}" "${W}/fakebin_r"
+printf '#!/bin/bash\necho "$@" >> "%s/sbatch_calls.txt"; echo $(( RANDOM + 1000 ))\n' "${W}" > "${FB}/sbatch"
+printf '#!/bin/bash\nexit 0\n' > "${FB}/scontrol"
+GIT_REAL="$(command -v git)"
+printf '#!/bin/bash\nfor a in "$@"; do [ "$a" = status ] && { echo "fatal: stand-in failure" >&2; exit 128; }; done\nexec "%s" "$@"\n' "${GIT_REAL}" > "${FB}/git"
+printf '#!/bin/bash\necho "Error: stand-in R failure" >&2; exit 1\n' > "${W}/fakebin_r/Rscript"
+chmod +x "${FB}"/* "${W}/fakebin_r/Rscript"
+R5="${W}/real_run"
+MSG="$(HOME="${FH}" PATH="${FB}:${PATH}" bash "${SUB}" --families A --out "${R5}" 2>&1)"; st=$?
+if [[ ${st} -eq 0 ]] && grep -q "^Run directory: ${R5} (copying" <<< "${MSG}" && grep -q "git status failed" "${R5}/code/VERSION" \
+   && [[ $(grep -c -- "--array=" "${W}/sbatch_calls.txt") -ge 1 ]]; then
+    ok "a real submission goes on when git status fails (recorded in code/VERSION) and submits its arrays"
+else bad "real submission with a failing git status (exit ${st}):"; echo "${MSG}"; cat "${R5}/code/VERSION" 2>&1; fi
+R6="${W}/real_run_rfail"
+MSG="$(HOME="${FH}" PATH="${W}/fakebin_r:${FB}:${PATH}" bash "${SUB}" --families A --out "${R6}" 2>&1)"; st=$?
+if [[ ${st} -ne 0 ]] && grep -q "^STOP: submit_tte_sims.sh line [0-9]*: .*sim_tte_grid.R.* exited 1" <<< "${MSG}" && [[ ! -e "${R6}/cells.tsv" ]]; then
+    ok "a command that fails is named (STOP: line, command, exit code); no cells.tsv is left behind"
+else bad "a failing manifest was not named (exit ${st}):"; echo "${MSG}"; fi
+MSG="$(HOME="${FH}" PATH="${FB}:${PATH}" bash "${SUB}" --families A --out "${R6}" 2>&1)"; st=$?
+if [[ ${st} -eq 0 ]] && grep -q "^NOTE: .* stopped before its manifest; starting it again" <<< "${MSG}" && [[ -s "${R6}/cells.tsv" ]]; then
+    ok "submitting again into a folder whose submission stopped before its manifest starts it again"
+else bad "a half-made run folder was not started again (exit ${st}):"; echo "${MSG}"; fi
 
 # 4. a missing site variable is refused, by name
 grep -v SLURM_ACCOUNT "${FH}/gwas_site.sh" > "${FH}/site2"; cp "${FH}/site2" "${FH}/gwas_site.sh"
