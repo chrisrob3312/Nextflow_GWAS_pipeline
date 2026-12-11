@@ -32,6 +32,8 @@ echo "task ${TASK} -> manifest row ${ROW}: family ${FAMILY}, cell ${CELL} ($(dat
 if [[ -s "${OUTFILE}" ]]; then echo "already done: ${OUTFILE}"; exit 0; fi
 
 # 2. The R environment (cluster jobs): the gwas-r conda env, from the snapshot's own copy of bin/activate_env.sh
+# One BLAS/OpenMP thread: the job has one core, and OpenBLAS fails to start under a small memory cap.
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 if [[ "${TTE_ACTIVATE:-0}" == 1 ]]; then
     # shellcheck disable=SC1091
     source "${CODE}/bin/activate_env.sh" gwas-r

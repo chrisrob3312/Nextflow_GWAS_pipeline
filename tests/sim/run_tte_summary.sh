@@ -9,6 +9,8 @@
 set -euo pipefail
 : "${TTE_OUT:?TTE_OUT (the run directory) must be exported by slurm/submit_tte_sims.sh}"
 CODE="${TTE_OUT}/code"
+# One BLAS/OpenMP thread: the job has one core, and OpenBLAS fails to start under a small memory cap.
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 if [[ "${TTE_ACTIVATE:-0}" == 1 ]]; then
     # shellcheck disable=SC1091
     source "${CODE}/bin/activate_env.sh" gwas-r

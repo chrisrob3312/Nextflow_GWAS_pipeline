@@ -85,6 +85,10 @@ CODE="${OUT}/code"
 grid_flag() { case "${MODE}" in quick) echo --quick ;; smoke) echo --smoke ;; *) echo --full-grid ;; esac; }
 
 # R for the manifest (here, on the login node: a few seconds, little memory)
+# One BLAS/OpenMP thread: mab's login node caps each program at about 1 GB of address space, and OpenBLAS's
+# default per-thread buffers do not fit there ("OpenBLAS error: Memory allocation still failed after 10
+# retries", 11 Dec). Listing the cells needs no threads; exported, so the cell and summary jobs (1 core each) inherit it.
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 if ! command -v Rscript > /dev/null 2>&1; then
     [[ -n "${GWAS_ENVS_DIR:-}" ]] || { echo "STOP: no Rscript on PATH and GWAS_ENVS_DIR is not set" >&2; exit 1; }
     # shellcheck disable=SC1091
