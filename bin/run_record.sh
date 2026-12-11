@@ -306,8 +306,11 @@ rr_params_tsv() {
     if [[ -n "${RR_EXTRA_PARAMS:-}" ]]; then printf '%s\n' "${RR_EXTRA_PARAMS}"; fi
 }
 
-_rr_git_sha()   { git -C "${_RR_REPO}" rev-parse HEAD 2>/dev/null || echo nogit; }
-_rr_git_short() { git -C "${_RR_REPO}" rev-parse --short=7 HEAD 2>/dev/null || echo nogit; }
+# git in the repo, as `cd && git` rather than `git -C`: after a conda activation the system git can be the one on PATH,
+# and on mab it is older than 1.8.5 and has no -C, which made every record say "nogit" without a word (11 Dec 2026)
+_rr_git()       { (cd "${_RR_REPO}" && git "$@"); }
+_rr_git_sha()   { _rr_git rev-parse HEAD 2>/dev/null || echo nogit; }
+_rr_git_short() { _rr_git rev-parse --short=7 HEAD 2>/dev/null || echo nogit; }
 
 # rr_claim_run_dir ROOT [STAMP]: create ROOT/<run_id> and print the run_id. STAMP defaults to the
 # current minute (yyyymmdd-HHMM).
@@ -339,8 +342,8 @@ rr_preview_run_id() {
 rr_write_launch_record() {
     local dir="$1"; shift
     local dirty=unknown
-    if git -C "${_RR_REPO}" rev-parse HEAD >/dev/null 2>&1; then
-        if [[ -n "$(git -C "${_RR_REPO}" status --porcelain --untracked-files=no 2>/dev/null)" ]]; then dirty=yes; else dirty=no; fi
+    if _rr_git rev-parse HEAD >/dev/null 2>&1; then
+        if [[ -n "$(_rr_git status --porcelain --untracked-files=no 2>/dev/null)" ]]; then dirty=yes; else dirty=no; fi
     fi
     mkdir -p "${dir}/trace.d"
     rr_params_tsv > "${dir}/params.tsv"

@@ -17,8 +17,8 @@
 #      small for the run stops it before anything is submitted; an sbatch refusal part-way stops with the queued job
 #      ids and the scancel line, and no summary job; --resume is refused while a job of the run is still queued, and
 #      goes ahead (with new rows files, the old ones kept) once none is;
-#   6. a real submission (stand-in sbatch) goes on when git status fails, names a command that fails, and starts
-#      again in a folder whose earlier submission stopped before its manifest.
+#   6. a real submission (stand-in sbatch) goes on when git status fails, names a command that fails, starts again in a
+#      folder whose earlier submission stopped before its manifest, and records the commit with a git that has no -C.
 # Needs R with survival, Matrix and ggplot2. Prints "  ok ..." / "  FAIL ..." per check, then a count; exits 1 on
 # any failure. The scratch directory is left in place (its path is printed) so the outputs can be looked at.
 # ============================================================================
@@ -239,6 +239,19 @@ MSG="$(HOME="${FH6}" PATH="${FB6}:${PATH}" bash "${SUB}" --families A --out "${R
 if [[ ${st} -eq 0 ]] && grep -q "^NOTE: .* stopped before its manifest; starting it again" <<< "${MSG}" && [[ -s "${R6}/cells.tsv" ]]; then
     ok "submitting again into a folder whose submission stopped before its manifest starts it again"
 else bad "a half-made run folder was not started again (exit ${st}):"; echo "${MSG}"; fi
+
+# a git older than 1.8.5, which has no -C (mab's system git, 11 Dec: code/VERSION held "Unknown option: -C"): the commit
+# is still recorded, and no false STOP line is printed by a run that goes on
+FBO="${W}/fakebin_oldgit"; mkdir -p "${FBO}"
+cp "${FB6}/sbatch" "${FB6}/scontrol" "${FBO}/"
+printf '#!/bin/bash\n[ "$1" = -C ] && { echo "Unknown option: -C" >&2; exit 129; }\nexec "%s" "$@"\n' "${GIT_REAL}" > "${FBO}/git"
+chmod +x "${FBO}"/*
+R7="${W}/real_run_oldgit"
+MSG="$(HOME="${FH6}" PATH="${FBO}:${PATH}" bash "${SUB}" --families A --out "${R7}" 2>&1)"; st=$?
+if [[ ${st} -eq 0 ]] && head -n 1 "${R7}/code/VERSION" | grep -qE '^commit [0-9a-f]{40} on branch ' && ! grep -q 'Unknown option' "${R7}/code/VERSION" \
+   && ! grep -q '^STOP' <<< "${MSG}"; then
+    ok "a git without -C (older than 1.8.5): code/VERSION still records the commit, and no false STOP line"
+else bad "old git (exit ${st}):"; echo "${MSG}"; cat "${R7}/code/VERSION" 2>&1; fi
 
 echo "test_tte_sims passed ${pass}, failed ${failn} (outputs kept in ${W})"
 [[ ${failn} -eq 0 ]]

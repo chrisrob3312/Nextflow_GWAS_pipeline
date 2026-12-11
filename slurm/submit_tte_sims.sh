@@ -110,11 +110,17 @@ case "${OUT}" in /*) ;; *) OUT="$(pwd)/${OUT}" ;; esac
 CODE="${OUT}/code"
 grid_flag() { case "${MODE}" in quick) echo --quick ;; smoke) echo --smoke ;; *) echo --full-grid ;; esac; }
 
-# R for the manifest (here, on the login node: a few seconds, little memory; one BLAS thread, set at the top)
-if ! command -v Rscript > /dev/null 2>&1; then
-    [[ -n "${GWAS_ENVS_DIR:-}" ]] || { echo "STOP: no Rscript on PATH and GWAS_ENVS_DIR is not set" >&2; exit 1; }
+# R for the manifest (here, on the login node: a few seconds, little memory; one BLAS thread, set at the top): the
+# pinned gwas-r env when it is installed, as every job uses; otherwise an Rscript already on PATH (a laptop, the tests).
+# Activating swaps PATH, so a newer git from the caller's env can be gone afterwards and the system git used instead;
+# mab's is older than 1.8.5 and has no `git -C` (11 Dec: code/VERSION held "Unknown option: -C"), so the git calls
+# below run as `cd <repo> && git ...`, which every git understands.
+if [[ -n "${GWAS_ENVS_DIR:-}" && -d "${GWAS_ENVS_DIR}/gwas-r" ]]; then
     # shellcheck disable=SC1091
     source "${REPO}/bin/activate_env.sh" gwas-r
+elif ! command -v Rscript > /dev/null 2>&1; then
+    echo "STOP: no gwas-r env under GWAS_ENVS_DIR (${GWAS_ENVS_DIR:-not set}) and no Rscript on PATH" >&2
+    exit 1
 fi
 
 # rows of the manifest per family (1-based data rows); with --resume only those without output (written whole: the
@@ -275,9 +281,10 @@ else
     cp -R "${REPO}/bin" "${REPO}/envs" "${REPO}/envs.tsv" "${CODE}/"
     # provenance only: a git that fails here (none on PATH, a memory cap) is recorded, and does not stop the run
     {
-        echo "commit $(git -C "${REPO}" rev-parse HEAD 2>&1) on branch $(git -C "${REPO}" rev-parse --abbrev-ref HEAD 2>&1), copied $(date '+%F %T')"
+        # each git call sits in an || list, so a failure is written here and never sets off the ERR trap's STOP line
+        echo "commit $(cd "${REPO}" && git rev-parse HEAD 2>&1 || echo "(git rev-parse failed: exit $?)") on branch $(cd "${REPO}" && git rev-parse --abbrev-ref HEAD 2>&1 || echo "(failed: exit $?)"), copied $(date '+%F %T')"
         echo "uncommitted changes at copy time:"
-        git -C "${REPO}" status --porcelain --untracked-files=no 2>&1 || echo "(git status failed: exit $?; the commit line above is what is known)"
+        (cd "${REPO}" && git status --porcelain --untracked-files=no) 2>&1 || echo "(git status failed: exit $?; the commit line above is what is known)"
     } > "${CODE}/VERSION"
     echo "${MODE}" > "${OUT}/MODE"
     # written to a temporary name first, so a manifest that failed half-way is never mistaken for a run
