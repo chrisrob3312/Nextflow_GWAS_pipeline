@@ -15,6 +15,12 @@ if [[ "${TTE_ACTIVATE:-0}" == 1 ]]; then
     # shellcheck disable=SC1091
     source "${CODE}/bin/activate_env.sh" gwas-r
 fi
+# BLAS / OpenMP: one thread per R process (this task has one core), as bin/slurm_utils.sh single_threaded_math_libs
+# does for the house jobs; set after the activation so nothing the env sets can override it
+for v in OMP_NUM_THREADS OPENMP_NUM_THREADS MKL_NUM_THREADS OPENBLAS_NUM_THREADS GOTO_NUM_THREADS \
+         BLIS_NUM_THREADS VECLIB_MAXIMUM_THREADS NUMEXPR_NUM_THREADS; do
+    export "${v}=1"
+done
 echo "summary of ${TTE_OUT} ($(date '+%F %T'), host $(hostname))"
 # cells whose task log reports an error (shown in full in the job log, so nothing is hidden)
 if compgen -G "${TTE_OUT}/logs/*.err" > /dev/null; then
