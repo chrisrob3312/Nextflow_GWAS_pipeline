@@ -9,7 +9,8 @@
 # rows file) is SLURM_ARRAY_TASK_ID inside an array, or the second argument. The manifest is <run dir>/cells.tsv.
 # Settings come from the environment the submitter exports: TTE_OUT (the run dir), TTE_MODE (full, quick or smoke),
 # TTE_SEED, TTE_ACTIVATE (1 = activate the gwas-r conda env first; the cluster jobs).
-# A cell whose output already exists is not run again (so a resubmission only runs what is missing).
+# A cell whose output already exists is not run again (so a resubmission only runs what is missing). sim_tte_grid.R
+# writes its output under a temporary name and renames it when complete, so an output that exists is whole.
 # ============================================================================
 set -euo pipefail
 ROWS_FILE="${1:?rows file required}"
@@ -36,6 +37,13 @@ if [[ "${TTE_ACTIVATE:-0}" == 1 ]]; then
     # shellcheck disable=SC1091
     source "${CODE}/bin/activate_env.sh" gwas-r
 fi
+
+# BLAS / OpenMP: one thread per R process (this task has one core), as bin/slurm_utils.sh single_threaded_math_libs
+# does for the house jobs; set after the activation so nothing the env sets can override it
+for v in OMP_NUM_THREADS OPENMP_NUM_THREADS MKL_NUM_THREADS OPENBLAS_NUM_THREADS GOTO_NUM_THREADS \
+         BLIS_NUM_THREADS VECLIB_MAXIMUM_THREADS NUMEXPR_NUM_THREADS; do
+    export "${v}=1"
+done
 
 # 3. The cell
 ARGS=(--family "${FAMILY}" --cell-id "${CELL}" --out "${TTE_OUT}" --seed "${TTE_SEED:-20261210}")

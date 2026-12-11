@@ -39,7 +39,7 @@ value <- function(name, default = NULL) {
     if (i[1] == length(argv)) stop("option ", name, " needs a value")
     argv[i[1] + 1]
 }
-SMOKE    <- flag("--smoke")                 # the test's grid: the quick cells with 3 replicates (B: 1500 variants)
+SMOKE    <- flag("--smoke")                 # the test's grid: the quick cells with 3 replicates (B: one block of 4000 variants)
 QUICK    <- flag("--quick") || SMOKE
 families <- strsplit(value("--families", "A,B,C,D,E,F"), ",")[[1]]
 FAMILY   <- value("--family")
@@ -64,6 +64,16 @@ MAF_SCEN <- data.frame(
     q_focal = c(0.20, 0.10, 0.10, 0.05), q_eur = c(0.05, 0.01, 0.10, 0.20), q_third = c(0.10, 0.05, 0.10, 0.10),
     stringsAsFactors = FALSE)
 
+# MRD level shares: the pipeline's mrd_level has FIXED clinical cut points (level 1 < 0.01 %, 2 0.01-0.099 %,
+# 3 0.1-0.99 %, 4 >= 1 %; slurm/submit_gwas_array.sh header), and most patients sit in level 1. Family F cuts the
+# simulated continuous outcome at the quantiles that give these shares, so the "4-level MRD" analysis carries as little
+# information as the real one (four equal-sized levels would carry the most, and would flatter its power).
+# PLACEHOLDER shares, to be confirmed by the owner from her data: level 1 = 0.74 (her 25-27 % MRD-positive at the
+# end of induction, as bin/make_synthetic_clinical.R --mrd-pos 0.26); levels 2-4 split the positives as that
+# generator's log10(MRD %) ~ N(-1, 0.8) truncated to [-2, 2] does (44 %, 44 %, 12 % of them).
+MRD_LEVEL_PROPS <- c(0.74, 0.115, 0.115, 0.03)
+stopifnot(length(MRD_LEVEL_PROPS) == 4, abs(sum(MRD_LEVEL_PROPS) - 1) < 1e-9, all(MRD_LEVEL_PROPS > 0))
+
 # Rough seconds per replicate on one core per 1000 people (measured locally, 10 Dec 2026), used
 # only to print an expected wall time and to set each array's --time
 sec_per_rep <- function(family, n) {
@@ -85,7 +95,9 @@ grid_family <- function(fam, quick) {
         B = {
             # sim_tractor.R's grid: n x event fraction x base MAF, each split into shards (different seeds) so that one
             # task stays well under an hour on one core; nv = variants per shard (measured 10 Dec: about 0.04 s per
-            # variant at n = 3000, 0.03 s at n = 1000 with four jobs sharing a laptop; estimated below at 0.06 / 0.03)
+            # variant at n = 3000, 0.03 s at n = 1000 with four jobs sharing a laptop; estimated below at 0.06 / 0.03).
+            # sim_tractor.R works in whole blocks of 4000 variants (while (done < nv)), so nv is in effect rounded UP to a
+            # multiple of 4000: 60 000 and 40 000 are exact; the quick cell runs 8000 and the smoke cell one block, 4000.
             g <- expand.grid(model = "LAT3", n = c(1000, 3000), ev = c(0.18, 0.10, 0.05), base_maf = c(0.01, 0.05), shard = 1:6,
                              stringsAsFactors = FALSE)
             g$nv <- ifelse(g$n == 1000, 60000, 40000); g$n_refit_all <- 250; g$reps <- 1
@@ -94,7 +106,8 @@ grid_family <- function(fam, quick) {
         },
         C = {
             g <- expand.grid(model = "LAT3", n = 3000, ev = c(0.30, 0.18, 0.10), ph = c("PH", "early", "late"), stringsAsFactors = FALSE)
-            g$maf <- "S1"; g$eff <- "focal"; g$hr <- 1.5; g$reps <- 300
+            # the spec: HR 1.5 throughout under PH; HR 2.0 in one half of follow-up (and 1.0 in the other) when it is not
+            g$maf <- "S1"; g$eff <- "focal"; g$hr <- ifelse(g$ph == "PH", 1.5, 2.0); g$reps <- 300
             if (quick) { g <- g[g$ev == 0.18, ]; g$reps <- 30 }
             g
         },
@@ -122,13 +135,15 @@ grid_family <- function(fam, quick) {
         },
         stop("unknown family '", fam, "' (A, B, C, D, E or F)"))
     g <- as.data.frame(g, stringsAsFactors = FALSE)
+    # (smoke B: nv 1500 asks for less than one block, so sim_tractor.R runs one whole block of 4000 variants)
     if (SMOKE) { if (fam == "B") { g$nv <- 1500; g$n_refit_all <- 10 } else g$reps <- 3 }
     # every column every family may use, so the manifest has one shape
     for (col in c("model", "maf", "eff", "ph")) if (is.null(g[[col]])) g[[col]] <- NA_character_
     for (col in c("n", "ev", "hr", "h2", "base_maf", "shard", "nv", "n_refit_all")) if (is.null(g[[col]])) g[[col]] <- NA_real_
     g <- g[do.call(order, g[c("model", "n", "ev", "hr", "h2", "maf", "eff", "ph", "base_maf", "shard")]), , drop = FALSE]
     g$family <- fam; g$cell_id <- seq_len(nrow(g))
-    g$est_sec <- if (fam == "B") round(g$nv * ifelse(g$n == 1000, 0.03, 0.06)) else round(g$reps * sec_per_rep(fam, g$n))
+    # (B: the variants sim_tractor.R really runs, nv rounded up to whole blocks of 4000)
+    g$est_sec <- if (fam == "B") round(ceiling(g$nv / 4000) * 4000 * ifelse(g$n == 1000, 0.03, 0.06)) else round(g$reps * sec_per_rep(fam, g$n))
     g[c("family", "cell_id", "reps", "est_sec", "model", "n", "ev", "hr", "h2", "maf", "eff", "ph", "base_maf", "shard", "nv", "n_refit_all")]
 }
 
@@ -149,20 +164,30 @@ est_per_rep <- cell$est_sec / max(1, cell$reps)
 if (!is.na(REPS_ARG)) cell$reps <- REPS_ARG
 out_dir <- file.path(OUT, "cells", FAMILY); dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 out_file <- file.path(out_dir, sprintf("%s_%04d.rds", FAMILY, CELL_ID))
+# Write the cell's output under a temporary name first, then rename it: a rename is all-or-nothing, so a task killed
+# by its time limit in the middle of writing leaves no half-written <cell>.rds behind (which the submitter's "is this
+# cell done?" check and the summary would otherwise take for a finished cell). The process id keeps two tasks apart.
+save_atomic <- function(obj, path) {
+    tmp <- sprintf("%s.tmp%d", path, Sys.getpid())
+    saveRDS(obj, tmp)
+    if (!file.rename(tmp, path)) stop("could not rename ", tmp, " to ", path)
+    invisible(path)
+}
 seed <- SEED0 + match(FAMILY, LETTERS) * 100000L + CELL_ID * 101L
-cat(sprintf("[cell] family %s cell %d: %s | reps %d | seed %d\n", FAMILY, CELL_ID,
-            paste(names(cell), unlist(cell), sep = "=", collapse = " "), cell$reps, seed))
+cat(sprintf("[cell] family %s cell %d: %s | reps %d | seed %d | BLAS threads: OPENBLAS_NUM_THREADS=%s OMP_NUM_THREADS=%s\n", FAMILY, CELL_ID,
+            paste(names(cell), unlist(cell), sep = "=", collapse = " "), cell$reps, seed,
+            Sys.getenv("OPENBLAS_NUM_THREADS", "(unset)"), Sys.getenv("OMP_NUM_THREADS", "(unset)")))
 t_start <- Sys.time()
 
 # Family B is the existing null simulation, run as it is (its own output format; summarised by summarise_tte_grid.R)
 if (FAMILY == "B") {
-    tmp <- paste0(out_file, ".tractor.rds")
+    tmp <- sprintf("%s.tractor%d.rds", out_file, Sys.getpid())
     args <- c(file.path(SIM_DIR, "sim_tractor.R"), "survival", cell$n, cell$ev, cell$base_maf, cell$nv, tmp, seed, cell$n_refit_all)
     cat("[cell] Rscript", args, "\n")
     st <- system2(file.path(R.home("bin"), "Rscript"), args)       # its stdout / stderr go to this job's log, unfiltered
     if (st != 0 || !file.exists(tmp)) stop("sim_tractor.R exited with status ", st, " (its messages are just above)")
     r <- readRDS(tmp); r$cell <- cell; r$family <- "B"; r$quick <- QUICK; r$smoke <- SMOKE; r$secs_cell <- as.numeric(difftime(Sys.time(), t_start, units = "secs"))
-    saveRDS(r, out_file); file.remove(tmp)
+    save_atomic(r, out_file); file.remove(tmp)
     cat(sprintf("[cell] done in %.0f s -> %s\n", r$secs_cell, out_file))
     quit(status = 0)
 }
@@ -287,12 +312,18 @@ run_tractor <- function(g, nul, ancestries, prefix = "") {
 # SE, 95 % CI per background, the joint likelihood-ratio test of all dose terms (vs covariates + LA), the Wald
 # heterogeneity Q (BETA_a - BETA_first, full covariance), and (survival, zph = TRUE) cox.zph per dose term and global.
 # The dose terms are those the pipeline tests (background MAC >= MAC_MIN and the dose varies).
-run_exact <- function(y, X, g, ancestries, survival = TRUE, zph = FALSE, prefix = "") {
+# firth = TRUE (family A): also the Firth-penalized Cox fit of the same model, with the pipeline's own cox_fit_firth()
+# (bin/tractor_model.R; the fit the pipeline's joint refit switches to when a background has fewer than 10 carrier
+# events). Its estimate exists even when the ordinary ML estimate is infinite (no events among a background's
+# carriers). bf_<anc> / sef_<anc>: its BETA and Wald SE (from the information at the Firth estimate, as coxphf
+# reports it); firth_conv: 1 if its Newton iterations converged.
+run_exact <- function(y, X, g, ancestries, survival = TRUE, zph = FALSE, prefix = "", firth = FALSE) {
     non_ref <- setdiff(ancestries, REF)
     mac <- sapply(ancestries, function(a) mac_minor(sum(g$dose[[a]]), sum(g$hap[[a]])))
     tested <- ancestries[mac >= MAC_MIN & sapply(ancestries, function(a) var(g$dose[[a]]) > 0)]
     o <- c(setNames(rep(NA_real_, 5 * length(ancestries)), c(t(outer(c("bx_", "sex_", "pw_", "zph_", "inx_"), ancestries, paste0)))),
            p_lrt = NA, q_hetx = NA, p_hetx = NA, zph_global = NA, exact_ok = 0, exact_warn = 0)
+    if (firth) o <- c(o, setNames(rep(NA_real_, 2 * length(ancestries)), c(t(outer(c("bf_", "sef_"), ancestries, paste0)))), firth_conv = NA)
     o[paste0("inx_", ancestries)] <- as.numeric(ancestries %in% tested)
     if (length(tested) == 0) return(if (prefix != "") setNames(o, paste0(prefix, names(o))) else o)
     LA <- sapply(non_ref, function(a) g$hap[[a]]); LA <- matrix(LA, nrow(X)); colnames(LA) <- paste0("LA_", non_ref)
@@ -325,6 +356,18 @@ run_exact <- function(y, X, g, ancestries, survival = TRUE, zph = FALSE, prefix 
         o
     }, error = function(e) { cat("[rep] exact refit failed:", conditionMessage(e), "\n"); o })
     res["exact_warn"] <- warn
+    if (firth && survival) {
+        # the same design as the ML fit (covariates, LA, doses), penalized; tryCatch so a failure leaves NA, not a lost replicate
+        res <- tryCatch({
+            A <- as.matrix(d); ff <- cox_fit_firth(y$time, y$event, A, firth = TRUE)
+            info <- .cox_eval(ff$beta, A, .cox_parts(y$time, y$event, NULL), firth = FALSE)$info
+            Vf <- tryCatch(solve(info), error = function(e) ginv_sym(info))
+            j <- match(colnames(G), colnames(A))
+            res[paste0("bf_", tested)] <- ff$beta[j]; res[paste0("sef_", tested)] <- sqrt(diag(Vf)[j])
+            res["firth_conv"] <- as.numeric(ff$converged)
+            res
+        }, error = function(e) { cat("[rep] Firth fit failed:", conditionMessage(e), "\n"); res })
+    }
     if (prefix != "") names(res) <- paste0(prefix, names(res))
     res
 }
@@ -358,9 +401,10 @@ one_rep_admixed <- function(cell) {
         y <- nong + as.numeric(D %*% beta) + rnorm(cell$n)
         nul <- null_lin(y, X)
         o <- c(run_tractor(g, nul, ancestries), run_exact_total(y, X, G, survival = FALSE), run_exact(y, X, g, ancestries, survival = FALSE))
-        # MRD is reported in 4 log levels: the same outcome cut into 4 ordered levels (quartiles of y), analysed as a
-        # quantitative 0-3 score, as the pipeline would analyse it
-        y4 <- as.numeric(cut(y, quantile(y, c(0, 0.25, 0.5, 0.75, 1)), include.lowest = TRUE)) - 1
+        # MRD is reported in 4 log levels with fixed clinical cut points, most patients in the lowest: the same outcome
+        # cut into 4 ordered levels at the quantiles that give the shares MRD_LEVEL_PROPS (section 1), analysed as a
+        # quantitative 0-3 score (the pipeline's mrd_level is 1-4 as a linear trend: the same test, shifted by 1)
+        y4 <- as.numeric(cut(y, quantile(y, c(0, cumsum(MRD_LEVEL_PROPS))), include.lowest = TRUE)) - 1
         nul4 <- null_lin(y4, X)
         o <- c(o, run_tractor(g, nul4, ancestries, prefix = "l4_"), run_exact(y4, X, g, ancestries, survival = FALSE, prefix = "l4_"))
         o <- c(o, setNames(beta, paste0("true_", ancestries)), events = NA, var_G = var(G), freq_G = mean(G) / 2)
@@ -377,8 +421,11 @@ one_rep_admixed <- function(cell) {
     y <- censor(draw_time(E, lp0, lg, ph, tstar), cell$ev)
     nul <- null_surv(y$time, y$event, X)
     o <- c(run_tractor(g, nul, ancestries), run_exact_total(y, X, G),
-           run_exact(y, X, g, ancestries, survival = TRUE, zph = FAMILY %in% c("A", "C")))
-    c(o, setNames(beta, paste0("true_", ancestries)), events = sum(y$event), var_G = var(G), freq_G = mean(G) / 2)
+           run_exact(y, X, g, ancestries, survival = TRUE, zph = FAMILY %in% c("A", "C"), firth = FAMILY == "A"))
+    # var_Gres: the variance of the total dose left after regressing it on the covariates the Cox model adjusts for
+    # (global ancestry, x2), i.e. var(G) (1 - R^2); the Hsieh-Lavori power formula for an adjusted model uses it
+    c(o, setNames(beta, paste0("true_", ancestries)), events = sum(y$event), var_G = var(G), freq_G = mean(G) / 2,
+      var_Gres = var(qr.resid(qr(cbind(1, X)), G)))
 }
 
 # ---------------------------------------------------------------------------
@@ -449,8 +496,8 @@ cols <- unique(unlist(lapply(rows[ok], names)))
 res <- as.data.frame(do.call(rbind, lapply(rows[ok], function(v) { v <- v[cols]; names(v) <- cols; v })))
 res$rep <- which(ok)
 secs <- as.numeric(difftime(Sys.time(), t_start, units = "secs"))
-saveRDS(list(family = FAMILY, cell = cell, seed = seed, quick = QUICK, smoke = SMOKE, reps = res, n_failed = sum(!ok),
-             secs_cell = secs, sec_per_rep = mean(t_rep)), out_file)
+save_atomic(list(family = FAMILY, cell = cell, seed = seed, quick = QUICK, smoke = SMOKE, reps = res, n_failed = sum(!ok),
+                 secs_cell = secs, sec_per_rep = mean(t_rep), mrd_level_props = if (FAMILY == "F") MRD_LEVEL_PROPS), out_file)
 cat(sprintf("[cell] done: %d reps (%d failed) in %.1f s (%.3f s per rep; the grid assumed %.3f) -> %s\n",
             sum(ok), sum(!ok), secs, mean(t_rep), est_per_rep, out_file))
 if (sum(!ok) > 0.1 * cell$reps) { cat("[cell] ERROR: more than 10 % of the replicates failed\n"); quit(status = 1) }
