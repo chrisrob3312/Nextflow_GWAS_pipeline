@@ -167,7 +167,8 @@ tasks now, the rest with a later `--resume`), `--mail-user`.
 Safety checks it makes:
 
 - **Submit limit.** Before submitting anything it reads the per-user submit limit (`sacctmgr`: the
-  association's MaxSubmitJobs and its QOS's MaxSubmitPU; every array task counts as one job) and the jobs
+  association's MaxSubmitJobs and its QOS's MaxSubmitPU, read as MaxSubmitJobsPerUser where an older
+  `sacctmgr` does not know that field, as on mab; every array task counts as one job) and the jobs
   already queued, and stops if the run does not fit, saying how many cells each family has. The full
   grid is about 1360 tasks; family E alone is 1024, so at a limit of 1000 even `--families E` does not
   fit and `--max-tasks` is the way: e.g. `--max-tasks 900`, then `--resume --out <run dir>` once those

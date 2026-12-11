@@ -141,9 +141,14 @@ if [[ ${st} -ne 0 ]] && grep -q "STOP: not set: SLURM_ACCOUNT" <<< "${MSG}"; the
 FB="${W}/fakebin"; mkdir -p "${FB}"
 cat > "${FB}/sacctmgr" <<'EOF'
 #!/bin/bash
-case "$*" in
+# FAKE_OLD_SACCTMGR: 0 knows format=MaxSubmitPU (newer Slurm); 1 knows only MaxSubmitJobsPerUser (older Slurm, as on mab
+# on 11 Dec: "Unknown field 'maxsubmitpu'"); 2 knows neither. FAKE_QOS_LIMIT: the QOS's per-user submit limit.
+case "${FAKE_OLD_SACCTMGR:-0}:$*" in
     *"show assoc"*) echo "${FAKE_LIMIT:-}||normal" ;;
-    *"show qos"*) echo "" ;;
+    0:*"show qos"*"format=MaxSubmitPU") echo "${FAKE_QOS_LIMIT:-}" ;;
+    1:*"show qos"*"format=MaxSubmitJobsPerUser") echo "${FAKE_QOS_LIMIT:-}" ;;
+    [12]:*"show qos"*"format=MaxSubmitPU") echo " Unknown field 'maxsubmitpu'" >&2; exit 1 ;;
+    2:*"show qos"*"format=MaxSubmitJobsPerUser") echo " Unknown field 'maxsubmitjobsperuser'" >&2; exit 1 ;;
     *) echo "fake sacctmgr: unexpected call: $*" >&2; exit 1 ;;
 esac
 EOF
@@ -207,6 +212,24 @@ if [[ ${st} -eq 0 ]] && grep -q "Summary job:   9010" <<< "${MSG}" && grep -q "^
    && [[ ${n_rows_before} -eq 3 && ${n_rows_after} -eq 9 ]]; then
     ok "--resume with nothing queued submits the 6 arrays and the summary; rows files ${n_rows_before} -> ${n_rows_after} (old ones kept)"
 else bad "--resume after the jobs ended (exit ${st}; rows files ${n_rows_before} -> ${n_rows_after}):"; echo "${MSG}"; ls "${FR}/arrays"; fi
+
+# 5e. an older sacctmgr that knows only MaxSubmitJobsPerUser (mab, 11 Dec: "Unknown field 'maxsubmitpu'" stopped both
+# submissions): the QOS limit (20) is still read under the older name, and enforced
+MSG="$(FAKE_OLD_SACCTMGR=1 FAKE_QOS_LIMIT=20 FAKE_LIMIT= FAKE_QUEUE="" FAKE_FAIL_AT=0 sub_fake --smoke --out "${W}/fake_oldqos")"; st=$?
+if [[ ${st} -ne 0 ]] && grep -q "NOTE: this sacctmgr does not know the field MaxSubmitPU" <<< "${MSG}" \
+   && grep -q "STOP: this run would queue 25 jobs, more than the 20" <<< "${MSG}" && ! grep -q "could not read the submit limit" <<< "${MSG}" \
+   && [[ ! -e "${W}/fake_oldqos" ]]; then
+    ok "an older sacctmgr (no MaxSubmitPU field): the QOS limit is read as MaxSubmitJobsPerUser and enforced"
+else bad "older sacctmgr (exit ${st}):"; echo "${MSG}"; fi
+
+# 5f. a sacctmgr that knows neither name: said by name, and the run goes on under the account limit
+n_calls_before=$(head -n 1 "${FAKE_COUNTER}")
+MSG="$(FAKE_OLD_SACCTMGR=2 FAKE_QOS_LIMIT=20 FAKE_LIMIT=1000 FAKE_QUEUE="" FAKE_FAIL_AT=0 sub_fake --smoke --out "${W}/fake_noqos")"; st=$?
+n_calls_after=$(head -n 1 "${FAKE_COUNTER}")
+if [[ ${st} -eq 0 ]] && grep -q "NOTE: the per-user submit limit of QOS normal was not checked" <<< "${MSG}" \
+   && grep -q "^Submit limit: 1000 jobs per user" <<< "${MSG}" && grep -q "Summary job:" <<< "${MSG}" && (( n_calls_after > n_calls_before )); then
+    ok "a sacctmgr that knows neither field name: the QOS limit is said to be unchecked, and the run is submitted under the account limit"
+else bad "sacctmgr without either field (exit ${st}):"; echo "${MSG}"; fi
 
 # 6. a real (not dry) submission, with stand-in sbatch, scontrol and git (11 Dec: two submissions on mab stopped
 #    after the activate_env line with nothing printed and nothing submitted)

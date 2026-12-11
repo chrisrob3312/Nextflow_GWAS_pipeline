@@ -172,8 +172,32 @@ submit_limits() {
     fi
     qos_names="$(tr ',' '\n' <<< "${qos_names}" | awk 'NF' | sort -u | paste -sd, -)"
     if [[ -n "${qos_names}" ]]; then
-        sacctmgr -nP show qos where name="${qos_names}" format=MaxSubmitPU | awk '$1 ~ /^[0-9]+$/' || return 1
+        qos_submit_pu "${qos_names}" || return 1
     fi
+    return 0
+}
+# qos_submit_pu NAMES: the per-user submit limit of the named QOS (comma-separated), one number per line. The format= key
+# that selects it differs by Slurm version: newer sacctmgr takes MaxSubmitPU, older ones only MaxSubmitJobsPerUser (on mab,
+# 11 Dec 2026, MaxSubmitPU stopped the submission with "Unknown field 'maxsubmitpu'"). Each key is tried in turn. A key
+# this sacctmgr does not know is said in a NOTE; any other failure returns 1 with sacctmgr's message shown. When no key is
+# known, the QOS limit is said, by name, not to be checked, and the run goes on: an sbatch refusal part-way then stops the
+# script with the queued ids and the scancel line (step 5), and --resume submits the rest.
+qos_submit_pu() {
+    local key out
+    for key in MaxSubmitPU MaxSubmitJobsPerUser; do
+        if out="$(sacctmgr -nP show qos where name="$1" format="${key}" 2>&1)"; then
+            awk '$1 ~ /^[0-9]+$/' <<< "${out}"
+            return 0
+        fi
+        if grep -qi 'unknown field' <<< "${out}"; then
+            echo "NOTE: this sacctmgr does not know the field ${key} ($(tr '\n' ' ' <<< "${out}" | sed 's/  */ /g; s/ $//')); trying the next name" >&2
+            continue
+        fi
+        echo "${out}" >&2
+        return 1
+    done
+    echo "NOTE: the per-user submit limit of QOS ${1} was not checked: this sacctmgr knows neither MaxSubmitPU nor MaxSubmitJobsPerUser." >&2
+    echo "      If sbatch refuses part-way, this script stops and lists the queued ids and the scancel line; --resume submits the rest." >&2
     return 0
 }
 # check_submit_limit: sets N_TASKS (cells to run), N_NOW (what this call submits: N_TASKS, or --max-tasks if smaller) and
