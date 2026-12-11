@@ -575,8 +575,11 @@ process CROSS_ANCESTRY_GWAS_PLOTS {
     library(ggplot2)
     library(dplyr)
 
-    # Read GWAS summaries
-    gwas <- read.table("${gwas_summaries}", header=TRUE, sep="\\t", stringsAsFactors=FALSE)
+    # Read GWAS summaries.
+    # quote = "": a text column (REFIT_METHOD) may hold a word with an apostrophe or a quoted error, and the
+    # default quote set would read it as the start of a quoted field and shift every column after it.
+    # The comment character stays "#" so the "## key=value" lines at the top of the table are skipped.
+    gwas <- read.table("${gwas_summaries}", header=TRUE, sep="\\t", quote="", stringsAsFactors=FALSE)
 
     ancestry_colors <- c(
         "EUR" = "#4DAF4A", "AFR" = "#FF7F00", "EAS" = "#377EB8",

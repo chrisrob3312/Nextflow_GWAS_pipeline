@@ -63,6 +63,7 @@ _RR_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # exists when the job starts) or derived by the launcher (STRATA_LIST, COVARIATES: set_by bundle).
 # DOMAIN is what the launcher accepts (rr_check_domains, before anything is queued):
 #   bool  true | false          int1  a whole number >= 1          num  a number > 0
+#   p01   a number from 0 to 1 (a p-value threshold where 0 means off)
 #   enum:a,b,...  one of these   names  comma-separated names (letters, digits, _ .; names0: may be empty)
 #   props  LABEL:number,...      any  not checked here (a path, or checked where it is used)
 #   factors  column:reference_level,...  (may be empty)
@@ -107,7 +108,7 @@ RR_SWITCHES=(
     "SPA_CUTOFF|2|abs(z) from which the saddlepoint replaces the normal approximation (--spa_cutoff)|num"
     "JOINT_REFIT|true|replace P_JOINT (two or more dose terms, no GRM in the null) by a likelihood-ratio refit (coxph / glm, or Firth) below JOINT_REFIT_P; false = the score test throughout|bool"
     "JOINT_REFIT_P|1e-4|score P_JOINT below which the joint test is refitted (--joint_refit_p)|num"
-    "REFIT_SCREEN_P|1e-4|the layered rule (10 Dec 2026): a variant whose smallest calibrated p (P_TOTAL, P_<anc>, P_JOINT_ACAT) is below this is refitted exactly (coxph / coxme / glm / lm, Firth per FIRTH_EVENTS_MIN) and its exact estimates written in the *_EXACT, P_PH_* and REFIT_* columns (--refit_screen_p); 0 = off|num"
+    "REFIT_SCREEN_P|1e-4|the layered rule (10 Dec 2026): a variant whose smallest calibrated p (P_TOTAL, P_<anc>, P_JOINT_ACAT, P_JOINT where it is the likelihood-ratio refit) is below this is refitted exactly (coxph / coxme / glm / lm, Firth per FIRTH_EVENTS_MIN) and its exact estimates written in the *_EXACT, P_PH_* and REFIT_* columns (--refit_screen_p); 0 = off|p01"
     "FIRTH_EVENTS_MIN|10|the refit is Firth-penalized when a tested background has fewer events / cases than this among its minor-allele carriers (--firth_events_min)|int1"
     "VALID_MAC_MIN|20|validity floor: TESTABLE_<test> = 1 only from this minor allele count (--valid_mac_min; tests/sim: survival calibrated to P 1e-5 from MAC 20, binary from 10); a flag, never a filter|int1"
     "VALID_EVENTS_MIN|1|validity floor (survival / binary): and from this many EXPECTED events / cases among the minor-allele carriers, carriers x events / N (--valid_events_min)|int1"
@@ -201,6 +202,9 @@ rr_domain_problem() {
         bool) [[ "$value" == true || "$value" == false ]] || echo "use true or false" ;;
         int1) [[ "$value" =~ ^[1-9][0-9]*$ ]] || echo "use a whole number >= 1" ;;
         num)  { [[ "$value" =~ $re_num ]] && awk -v v="$value" 'BEGIN {exit !(v + 0 > 0)}'; } || echo "use a number > 0" ;;
+        # p01: a p-value threshold that 0 switches off (REFIT_SCREEN_P has no separate on/off switch): 0 to 1, both ends
+        # allowed; above 1 is refused here, before anything is queued, not in every array task (11 Dec 2026)
+        p01)  { [[ "$value" =~ $re_num ]] && awk -v v="$value" 'BEGIN {exit !(v + 0 >= 0 && v + 0 <= 1)}'; } || echo "use a number from 0 to 1 (0 = off)" ;;
         enum:*)
             x="${domain#enum:}"
             [[ ",${x}," == *",${value},"* ]] || { x="${x//,/, }"; echo "use ${x%, *} or ${x##*, }"; } ;;

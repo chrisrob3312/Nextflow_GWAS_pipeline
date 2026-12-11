@@ -1323,14 +1323,26 @@ spa_method <- if (opt$model == "survival") opt$spa_method else if (opt$model == 
 #   binary, no GRM                      glm (Firth as for survival, counting cases)
 #   binary, the GRM (logistic mixed)    screened but not refitted: no per-variant logistic mixed-model refit is available here
 #   quantitative, no GRM / the GRM      lm / the one-step estimate itself (for a linear model it IS the GLS estimate)
+# With REFIT_SCREEN_P = 0 nothing is refitted, so no specification (and no dense copy of the GRM) is built. The frailty
+# route's dense GRM is built once (exact_grm()) and shared by the main null's and the sensitivity null's specification:
+# R copies a matrix only when one of its holders changes it, and neither does (11 Dec 2026: before, two n x n copies).
+# The 'why' texts end up in REFIT_METHOD: no quote marks in them (read.table takes an apostrophe for a quote).
+exact_K <- NULL
+exact_grm <- function() {
+    if (is.null(exact_K)) {
+        K <- as.matrix(kinship); dimnames(K) <- list(common_samples, common_samples)      # the null's frailty covariance, as given
+        exact_K <<- K
+    }
+    exact_K
+}
 exact_spec_for <- function(X, strata) {
+    if (opt$refit_screen_p <= 0) return(list(type = "off", why = "REFIT_SCREEN_P = 0"))
     if (spagrm_on) return(list(type = "off", why = paste("SURVIVAL_RELATEDNESS=spagrm: relatives are kept without a frailty, so a coxph refit",
-                                                          "would treat them as independent; SPAGRM's P_TOTAL is this table's test")))
+                                                          "would treat them as independent; P_TOTAL from SPAGRM is the test of this table")))
     if (opt$model == "survival") {
         base <- list(time = as.numeric(pheno[[opt$time_col]]), event = outcome_events, strata = strata, X = X)
         if (!has_grm) return(c(list(type = "cox"), base))
-        K <- as.matrix(kinship); dimnames(K) <- list(common_samples, common_samples)      # the null's frailty covariance, as given
-        return(c(list(type = "coxme", K = K, ids = common_samples), base))
+        return(c(list(type = "coxme", K = exact_grm(), ids = common_samples), base))
     }
     if (opt$model == "binary") {
         if (has_grm) return(list(type = "none", why = paste("the null is the GENESIS logistic mixed model with the GRM: there is no per-variant",
@@ -1418,19 +1430,21 @@ cat("  Association model:", correction_header[["assoc_model"]], "\n  1-df tests:
 if (opt$assoc_model == "tractor") cat("  Joint test:", correction_header[["p_joint"]], "\n")
 # '## exact_refit=': the layered rule in words (10 Dec 2026): what screens, from which p a variant is refitted, with which fit
 exact_fit_words <- switch(exact_main$type,
-    cox = sprintf("coxph with the null's covariates, Cox strata and time origin, Breslow ties (Firth-penalized when a tested background has < %d events among its minor-allele carriers, or the ML fit fails); P_PH_* from survival::cox.zph", opt$firth_events_min),
-    coxme = "coxme with the null's frailty on the GRM (re-estimated with the variant's terms), covariates, Cox strata and time origin, Breslow ties; no Firth exists for coxme; P_PH_* NA (cox.zph is not defined for a coxme fit)",
-    binary = sprintf("glm (logistic) with the null's covariates (Firth-penalized when a tested background has < %d cases among its minor-allele carriers, or the ML fit fails)", opt$firth_events_min),
-    gaussian = "lm with the null's covariates (for a linear model the one-step estimate already equals least squares)",
-    gls = "none needed: with the GRM's linear mixed model the one-step estimate IS the GLS estimate given the null's variance components, so it is copied",
+    cox = sprintf("coxph with the null's covariates, Cox strata and time origin, Breslow ties (Firth-penalized when a tested background has < %d events among its minor-allele carriers, or the ML fit fails or diverges; on a Firth fit each P_<anc>_EXACT / P_TOTAL_EXACT is the penalized likelihood-ratio test of that dose); P_PH_* from survival::cox.zph", opt$firth_events_min),
+    coxme = "coxme with the null's frailty on the GRM (re-estimated with the variant's terms), covariates, Cox strata and time origin, Breslow ties; no Firth exists for coxme; a fit that warns is kept, the warning in REFIT_METHOD (n_exact_warned); P_PH_* NA (cox.zph is not defined for a coxme fit)",
+    binary = sprintf("glm (logistic) with the null's covariates (Firth-penalized when a tested background has < %d cases among its minor-allele carriers, or the ML fit fails or diverges; on a Firth fit each P_<anc>_EXACT / P_TOTAL_EXACT is the penalized likelihood-ratio test of that dose)", opt$firth_events_min),
+    gaussian = "lm with the null's covariates (for a linear model the one-step estimate already equals least squares; P_JOINT_LRT_EXACT is the F test)",
+    gls = "none needed: with the linear mixed model of the GRM the one-step estimate IS the GLS estimate given the variance components of the null, so it is copied",
     none = paste("none:", exact_main$why), off = paste("none:", exact_main$why))
 exact_note <- if (opt$refit_screen_p <= 0) "off (REFIT_SCREEN_P=0): the *_EXACT, P_PH_* and REFIT_* columns are NA, REFIT_METHOD says off" else
-    sprintf(paste("layered: every variant is screened with its calibrated p-values (P_TOTAL, P_<anc>, P_JOINT_ACAT); one whose smallest is",
+    sprintf(paste("layered: every variant is screened with its calibrated p-values (%s); one whose smallest is",
                   "below %s is refitted exactly: %s. The exact estimates are in %s; NA otherwise, REFIT_METHOD says why.",
+                  "95%% CI = BETA_EXACT +/- 1.96 SE_EXACT (Wald; at the penalized estimate on a Firth row).",
                   "The one-step BETA_<anc> / BETA_TOTAL and every p-value of the screen are unchanged"),
+            if (opt$assoc_model == "standard") "P_TOTAL" else "P_TOTAL, P_<anc>, P_JOINT_ACAT, and P_JOINT when it is the likelihood-ratio refit",
             format(opt$refit_screen_p), exact_fit_words,
-            if (opt$assoc_model == "standard") paste0("BETA_/SE_/P_TOTAL_EXACT (the total dose, Wald)", if (opt$model == "survival") ", P_PH_TOTAL (cox.zph)" else "")
-            else paste0("BETA_/SE_/P_<anc>_EXACT (Wald), BETA_/SE_/P_TOTAL_EXACT (the total dose, no local-ancestry term), P_JOINT_LRT_EXACT",
+            if (opt$assoc_model == "standard") paste0("BETA_/SE_/P_TOTAL_EXACT (the total dose; Wald, or penalized LR on a Firth fit)", if (opt$model == "survival") ", P_PH_TOTAL (cox.zph)" else "")
+            else paste0("BETA_/SE_/P_<anc>_EXACT (Wald, or penalized LR on a Firth fit), BETA_/SE_/P_TOTAL_EXACT (the total dose, no local-ancestry term), P_JOINT_LRT_EXACT",
                         " (likelihood ratio, dose terms given local ancestry), P_HET_EXACT (Wald Q of the exact betas with their covariance, k-1 df)",
                         if (opt$model == "survival") ", P_PH_<anc> / P_PH_TOTAL / P_PH_GLOBAL (cox.zph)" else ""))
 cat("  Exact refit:", exact_note, "\n")
@@ -1658,8 +1672,8 @@ n_status <- c(ok = sum(st == "ok"), mac = sum(st == "mac"), error = sum(st == "e
 corr_counts <- Reduce(`+`, lapply(out, `[[`, "counts"), CHUNK_COUNTS0)
 cat(sprintf("  1-df tests with the saddlepoint: %d (%d fell back to the normal approximation); joint refits: %d (%d Firth)\n",
             corr_counts[["spa"]], corr_counts[["spa_failed"]], corr_counts[["refit"]], corr_counts[["firth"]]))
-cat(sprintf("  Exact refits of screened variants (REFIT_SCREEN_P %s): %d (%d with a failed fit: NA, REFIT_METHOD says why)\n",
-            format(opt$refit_screen_p), corr_counts[["exact"]], corr_counts[["exact_failed"]]))
+cat(sprintf("  Exact refits of screened variants (REFIT_SCREEN_P %s): %d (%d with a failed fit: NA, REFIT_METHOD says why; %d kept with a warning, said in REFIT_METHOD)\n",
+            format(opt$refit_screen_p), corr_counts[["exact"]], corr_counts[["exact_failed"]], corr_counts[["exact_warned"]]))
 if (spagrm_on) cat(sprintf("  SPAGRM: P_TOTAL of %d variant(s) from its saddlepoint (|z| >= %s), the rest from its normal approximation; %d variant(s) without a SPAGRM p (minor allele frequency below %s)\n",
                            corr_counts[["spa"]], format(spagrm_cutoff), corr_counts[["spagrm_na"]], format(SPAGRM_MIN_MAF)))
 n_variants <- length(st)
@@ -1854,7 +1868,8 @@ cat("                 >50% = substantial heterogeneity, >75% = considerable\n")
 cat("\n")
 cat("  BETA_<anc>, BETA_TOTAL : one-step screen estimates (too large for a Cox / logistic hit)\n")
 cat("  *_EXACT      : the exact refit of a screened variant (P below ", format(opt$refit_screen_p), "): the effect sizes to report;\n", sep = "")
-cat("                 95% CI = BETA_EXACT +/- 1.96 SE_EXACT; REFIT_METHOD says how, or why not\n")
+cat("                 95% CI = BETA_EXACT +/- 1.96 SE_EXACT (Wald); on a Firth row P_*_EXACT is the penalized\n")
+cat("                 likelihood-ratio p and the CI is Wald at the penalized estimate; REFIT_METHOD says how, or why not\n")
 if (opt$model == "survival") cat("  P_PH_*       : proportional-hazards check of that fit (cox.zph); small = the hazard ratio changes over time\n")
 cat("─────────────────────────────────────────────────────────────────────\n")
 
@@ -1871,6 +1886,7 @@ run_counts$n_joint_firth <- corr_counts[["firth"]]
 run_counts$refit_screen_p <- opt$refit_screen_p           # the layered rule (10 Dec 2026): variants refitted exactly, and failed fits
 run_counts$n_exact_refit <- corr_counts[["exact"]]
 run_counts$n_exact_failed <- corr_counts[["exact_failed"]]
+run_counts$n_exact_warned <- corr_counts[["exact_warned"]]  # kept although a fit warned (e.g. coxme's frailty variance): REFIT_METHOD says which
 if (spagrm_on) {     # SURVIVAL_RELATEDNESS=spagrm (2 Dec 2026): the relatives SPAGRM modelled, and the variants it gave no p
     run_counts$spagrm_pairs    <- spg$fam$n_pairs
     run_counts$spagrm_families <- spg$fam$n_families

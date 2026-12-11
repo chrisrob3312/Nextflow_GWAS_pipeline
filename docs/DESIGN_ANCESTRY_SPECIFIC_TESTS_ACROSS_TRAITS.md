@@ -221,7 +221,7 @@ pairs above kinship 0.0442 that are split between strata (phase 4). We recommend
 | | `P_TOTAL`, `P_TOTAL_NORMAL` | the blend's p, the p of record; the normal p, a diagnostic |
 | | `TESTABLE_TOTAL`, `EV_CARRIER_TOTAL`, `MAC_STRATUM`, `EAF`, `N` | the floor flag; events observed among the minor-allele carriers; copies, frequency and children in the stratum |
 | across strata | MR-MEGA's association p and heterogeneity p's; the pooled file's IVW log hazard ratio and SE | the cross-ancestry test (leads at P < 1e-5); a descriptive summary |
-| at the leads (new) | `REFIT_BETA_TOTAL`, `REFIT_SE_TOTAL`, `REFIT_P_TOTAL`, `REFIT_HR_TOTAL` with its 95 % CI, `REFIT_METHOD`, per stratum | coxme with the total dose and the kinship frailty on the frailty branch; `coxph`, Firth below `FIRTH_EVENTS_MIN` events, on the unrelated set |
+| at the screened variants (built 10 Dec 2026; these names replace the proposed `REFIT_BETA_TOTAL`, `REFIT_HR_TOTAL`) | `BETA_TOTAL_EXACT`, `SE_TOTAL_EXACT`, `P_TOTAL_EXACT`, `P_PH_TOTAL`, `REFIT_METHOD`, per stratum; the hazard ratio and its 95 % CI are `exp()` of `BETA ± 1.96 SE`, no column of their own | coxme with the total dose and the kinship frailty on the frailty branch; `coxph`, Firth below `FIRTH_EVENTS_MIN` events, on the unrelated set |
 | study-cohort check | as today | the lead refitted in the whole cohort with and without study group; it holds with the same direction and P < 0.05 |
 
 MRD level and MRD write the same columns, with the effect per allele in MRD-level units or as a log odds ratio.
@@ -628,15 +628,18 @@ section 11). At the hits the refit's heterogeneity Wald test is reported beside 
   uses its own variance), the estimates and `SE_P` are not.
 - **Built 10 Dec 2026, the layered rule (agreed with the owner; SPA_CORRECTION.md section 12).** The refit runs inside
   the scan, not in a separate driver: every variant whose smallest calibrated p (`P_TOTAL`, `P_<anc>`,
-  `P_JOINT_ACAT`; not the inflated `P_JOINT_SCORE`) is below `REFIT_SCREEN_P` (1e-4) is refitted in its stratum, and the
+  `P_JOINT_ACAT`, and since 11 Dec 2026 `P_JOINT` where it is the likelihood-ratio refit; not the inflated
+  `P_JOINT_SCORE`) is below `REFIT_SCREEN_P` (1e-4) is refitted in its stratum, and the
   stratum's tables carry the result in `BETA_<anc>_EXACT`, `SE_<anc>_EXACT`, `P_<anc>_EXACT`, `BETA_TOTAL_EXACT`,
   `SE_TOTAL_EXACT`, `P_TOTAL_EXACT`, `P_JOINT_LRT_EXACT`, `P_HET_EXACT`, `P_PH_<anc>` / `P_PH_TOTAL` / `P_PH_GLOBAL`
   (survival, `cox.zph`), `REFIT_N_EVENTS_CARRIER` and `REFIT_METHOD` (these names replace the `REFIT_*` ones proposed
   below). Routes built: `coxph` (ML or Firth) on the unrelated set, `coxme` with the null's frailty on the GRM, `glm`
   (ML or Firth), `lm`; a quantitative trait with the GRM copies the one-step estimate, which for a linear mixed model is
-  the GLS estimate given the null's variance components. Not built: a GENESIS logistic mixed-model refit (MRD on the
+  the GLS estimate given the variance components of the null. Not built: a GENESIS logistic mixed-model refit (MRD on the
   GRM route says `not refitted`), REML re-estimation of the variance components for MRD level, `cox.zph` on the coxme
-  route, and the refit of B's MR-MEGA leads in strata where they were not screened. The text below is the plan as
+  route, the refit of B's MR-MEGA leads in strata where they were not screened, HR and CI columns (exp of
+  BETA ± 1.96 SE; see SUMSTATS_SCHEMA), and the profile penalized-likelihood interval on a Firth row (its p is the
+  penalized likelihood-ratio test, its interval Wald; SPA_CORRECTION.md section 12). The text below is the plan as
   proposed on 4 Dec.
 - **At the hits: exact refits, and these are the effect sizes to publish.** In A, every variant with a counted
   `P_TOTAL`, `P_JOINT` or `P_<anc>` below 1e-5 (the value of this study's lead-SNP threshold `LEAD_SNP_P`,
@@ -845,7 +848,7 @@ description of `SURVIVAL_RELATEDNESS`, were corrected in the commit that first a
 | GATE's single variance ratio | a biobank shortcut that misstates rare variants' variance (3.3) | A.2 computes the variance exactly |
 | COXMEG's score test | not needed: coxme's projection gives the scan, coxme the refits; whether its per-variant functions take several terms was not verifiable | none |
 | a coxme fit per SNP genome-wide | seconds to a minute per fit (an estimate) × millions of SNPs | refits at the hits only |
-| the k-df score test as `P_JOINT`, replaced by the refit below 1e-4 | 4-50 × at 1e-4 before the refit; no refit with relatives genome-wide | `P_JOINT_SCORE` (diagnostic), `REFIT_P_JOINT` (hits); question 1 |
+| the k-df score test as `P_JOINT`, replaced by the refit below 1e-4 | 4-50 × at 1e-4 before the refit; no refit with relatives genome-wide | `P_JOINT_SCORE` (diagnostic), `P_JOINT_LRT_EXACT` (screened variants, built 10 Dec 2026; the proposed `REFIT_P_JOINT`); question 1 |
 | the retrospective saddlepoint for MRD by default (this note's first version) | fastSPA, decided 30 Nov, meets the target so far (3.4) | phase 1 compares the two; a switch only on evidence |
 | retiring `auto`, and one kinship threshold for everything (this note's first version) | contradicted your 1-2 Dec decisions | withdrawn; 0.0442 only lists the pairs the ratio counts (section 9) |
 | Tractor-Mix's unconditional analysis as primary | its estimates do not mean "the effect on this background given local ancestry"; Tractor's and ours do | phase 1 comparator, to show what conditioning costs near fixation |

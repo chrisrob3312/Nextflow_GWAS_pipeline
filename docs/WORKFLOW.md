@@ -190,7 +190,8 @@ each says how many it left out, and `top_hits.tsv` keeps the top 1000 with their
 the model SE where none does: `BETA` 0, p 1 or 0): the pooled file and the MR-MEGA inputs weight each stratum by it
 (`## se_source=`), since the saddlepoint changes p and not `BETA` / `SE`. **Since 10 Dec 2026 (the layered rule)** the
 `BETA` columns are a screen, not the effect sizes to report (the one-step estimate was 7-36 % too large in the
-time-to-event simulations): a variant whose smallest calibrated p (`P_TOTAL`, `P_<anc>`, `P_JOINT_ACAT`) is below
+time-to-event simulations): a variant whose smallest calibrated p (`P_TOTAL`, `P_<anc>`, `P_JOINT_ACAT`, and
+`P_JOINT` where it is the likelihood-ratio refit) is below
 `REFIT_SCREEN_P` (1e-4; 0 = off) is refitted with the real model (coxph with Firth per `FIRTH_EVENTS_MIN`; coxme on
 the frailty route; glm; lm) and gets `BETA_<anc>_EXACT` / `SE_<anc>_EXACT` / `P_<anc>_EXACT`, the total-dose
 `*_TOTAL_EXACT`, `P_JOINT_LRT_EXACT`, `P_HET_EXACT`, the proportional-hazards checks `P_PH_<anc>` / `P_PH_TOTAL` /

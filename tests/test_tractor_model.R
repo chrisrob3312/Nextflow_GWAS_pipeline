@@ -683,13 +683,25 @@ check("exact (quantitative with the GRM, gls): the screen's one-step numbers are
 K_ex <- diag(nv2); ids_ex <- sprintf("S%04d", seq_len(nv2)); dimnames(K_ex) <- list(ids_ex, ids_ex)
 spec_me <- list(type = "coxme", time = tm2v, event = ev2v, strata = NULL, X = X2v, K = K_ex, ids = ids_ex)
 if (requireNamespace("coxme", quietly = TRUE)) {
-    r_me <- tv2(modifyList(o_ex, list(exact = spec_me)))
-    dme <- data.frame(tm2v, ev2v, x = X2v[, 1], la2v, dA2v, dE2v, sid = ids_ex)
-    fme <- coxme::coxme(Surv(tm2v, ev2v) ~ x + la2v + dA2v + dE2v + (1 | sid), data = dme, ties = "breslow", varlist = coxme::coxmeMlist(list(K_ex), rescale = FALSE))
-    bme <- coxme::fixef(fme)[c("dA2v", "dE2v")]
-    check(sprintf("exact (frailty, coxme installed): BETA_AFR_EXACT %.4f = a direct coxme fit's %.4f with the same GRM; P_PH_* NA, said in REFIT_METHOD",
-                  r_me$exact$beta[["AFR"]], bme[[1]]),
-          max(abs(r_me$exact$beta[c("AFR", "EUR")] - bme)) < 1e-6 && all(is.na(r_me$exact$ph)) && grepl("cox.zph is not defined for a coxme fit", r_me$exact$method))
+    # the real coxme, on a GRM that is not the identity (50 sib pairs at 0.5) and carries sample names, as the adapter
+    # passes the null's GRM (11 Dec 2026: before, only the betas were compared, on K = identity). Every number the route
+    # writes is compared with direct coxme fits: the betas, their SEs (sqrt(diag(vcov))), P_JOINT_LRT_EXACT (2 x the
+    # difference of the integrated log-likelihoods of the full and the reduced model, 2 df) and the total-dose fit.
+    K_rel <- K_ex; for (i in seq(1, 99, by = 2)) K_rel[i, i + 1] <- K_rel[i + 1, i] <- 0.5
+    r_me <- tv2(modifyList(o_ex, list(exact = modifyList(spec_me, list(K = K_rel)))))
+    dme <- data.frame(tm2v, ev2v, x = X2v[, 1], la2v, dA2v, dE2v, tot = dA2v + dE2v, sid = ids_ex)
+    vl <- coxme::coxmeMlist(list(K_rel), rescale = FALSE)
+    fme  <- coxme::coxme(Surv(tm2v, ev2v) ~ x + la2v + dA2v + dE2v + (1 | sid), data = dme, ties = "breslow", varlist = vl)
+    fme0 <- coxme::coxme(Surv(tm2v, ev2v) ~ x + la2v + (1 | sid), data = dme, ties = "breslow", varlist = vl)
+    fmt  <- coxme::coxme(Surv(tm2v, ev2v) ~ x + tot + (1 | sid), data = dme, ties = "breslow", varlist = vl)
+    bme <- coxme::fixef(fme)[c("dA2v", "dE2v")]; sme <- sqrt(diag(as.matrix(vcov(fme))))[3:4]
+    p_lr_me <- pchisq(2 * (fme$loglik[["Integrated"]] - fme0$loglik[["Integrated"]]), 2, lower.tail = FALSE)
+    check(sprintf("exact (frailty, coxme installed; GRM with 50 sib pairs): BETA_AFR_EXACT %.4f (SE %.4f) = a direct coxme fit's %.4f (%.4f); SE, P_JOINT_LRT_EXACT %.3g (integrated LR) and the total-dose fit too; P_PH_* NA",
+                  r_me$exact$beta[["AFR"]], r_me$exact$se[["AFR"]], bme[[1]], sme[[1]], r_me$exact$p_joint),
+          max(abs(r_me$exact$beta[c("AFR", "EUR")] - bme)) < 1e-6 && max(abs(r_me$exact$se[c("AFR", "EUR")] - sme)) < 1e-6 &&
+          abs(r_me$exact$p_joint - p_lr_me) < 1e-8 * max(1, p_lr_me) &&
+          abs(r_me$exact$total$beta - coxme::fixef(fmt)[["tot"]]) < 1e-6 && abs(r_me$exact$total$se - sqrt(as.matrix(vcov(fmt))[2, 2])) < 1e-6 &&
+          all(is.na(r_me$exact$ph)) && grepl("cox.zph is not defined for a coxme fit", r_me$exact$method) && isTRUE(r_me$exact$refitted) && !isTRUE(r_me$exact$failed))
 } else {
     r_me <- tv2(modifyList(o_ex, list(exact = spec_me)))
     check(sprintf("exact (frailty, coxme NOT installed here): every *_EXACT NA, REFIT_METHOD '%s'", substr(r_me$exact$method, regexpr("tractor", r_me$exact$method), 200)),
@@ -722,6 +734,100 @@ ch_ex <- list(variant_info = data.table::data.table(CHR = "22", POS = 1:2, ID = 
 tc_ex <- test_chunk(ch_ex, ops2v, c("AFR", "EUR"), "EUR", 5, NULL, o_ex)
 check("test_chunk: a tested and a below-the-MAC-gate variant bind into one table; REFIT_METHOD 'not tested (mac)' for the second; counts exact = 1",
       nrow(tc_ex$dt) == 2 && tc_ex$dt$REFIT_METHOD[2] == "not tested (mac)" && !is.na(tc_ex$dt$BETA_AFR_EXACT[1]) && tc_ex$counts[["exact"]] == 1)
+
+# --- the exact refit after the review of 11 Dec 2026 ----------------------------------------------------------------
+# 1. A Firth row's P_<anc>_EXACT is the penalized likelihood-ratio test of that one dose (the model refitted with that
+#    dose held at 0, the penalty from the full design), not the Wald p at the penalized estimate, which is least
+#    reliable exactly where Firth is used (few carrier events).
+f0_fi <- cox_fit_firth(tm2v, ev2v, cbind(X2v, la2v, dAr, dE2v), fixed = c(FALSE, FALSE, TRUE, FALSE), firth = TRUE)
+p_lr_fi <- pchisq(2 * (ff$loglik - f0_fi$loglik), 1, lower.tail = FALSE)
+I_fi <- .cox_eval(ff$beta, cbind(X2v, la2v, dAr, dE2v), .cox_parts(tm2v, ev2v, NULL), firth = FALSE)$info
+p_wald_fi <- 2 * pnorm(-abs(ff$beta[3] / sqrt(solve(I_fi)[3, 3])))
+check(sprintf("exact (Cox, Firth): P_AFR_EXACT %.3g is the penalized LR test of the AFR dose (%.3g), not the Wald p at the Firth estimate (%.3g); SE stays the information SE; said in REFIT_METHOD",
+              r_fi$exact$p[["AFR"]], p_lr_fi, p_wald_fi),
+      abs(r_fi$exact$p[["AFR"]] - p_lr_fi) < 1e-10 &&
+      abs(r_fi$exact$se[["AFR"]] - sqrt(solve(I_fi)[3, 3])) < 1e-6 && grepl("tractor: coxph Firth \\([0-9]+ carrier events < 10\\), p by penalized likelihood ratio", r_fi$exact$method))
+# where it matters: 9 carriers of a rare AFR allele, every one of them an event (as in the review's case of 10). On this
+# draw the Wald p at the Firth estimate is about 5 times smaller than the penalized likelihood supports (the review's
+# toy: about 400 times). The direction is not fixed: at an extreme estimate the Wald test can be the more conservative
+# one, so the check is that the p is the penalized LR, not that it is larger.
+set.seed(44); car9 <- sample(which(la2v > 0 & ev2v == 1), 9); dA9 <- integer(nv2); dA9[car9] <- 1L
+x9 <- exact_refit(spec_cox, cbind(la2v), cbind(dA9, dE2v), NULL, ev_min = 9, ev_total = NA, firth_events = 10, ph = FALSE)$tractor
+A9 <- cbind(X2v, la2v, dA9, dE2v); f9 <- cox_fit_firth(tm2v, ev2v, A9, firth = TRUE)
+I9 <- .cox_eval(f9$beta, A9, .cox_parts(tm2v, ev2v, NULL), firth = FALSE)$info; p_wald9 <- 2 * pnorm(-abs(f9$beta[3] / sqrt(solve(I9)[3, 3])))
+f9_0 <- cox_fit_firth(tm2v, ev2v, A9, fixed = c(FALSE, FALSE, TRUE, FALSE), firth = TRUE)
+check(sprintf("exact (Cox, Firth), 9 carriers all with events: P_AFR_EXACT %.2g = the penalized LR p, %.1f times the Wald p %.2g at the same Firth estimate (BETA %.3f)",
+              x9$p[1], x9$p[1] / p_wald9, p_wald9, x9$beta[1]),
+      isTRUE(x9$firth) && abs(x9$beta[1] - f9$beta[3]) < 1e-6 && abs(x9$p[1] - pchisq(2 * (f9$loglik - f9_0$loglik), 1, lower.tail = FALSE)) < 1e-10 &&
+      x9$p[1] > 2 * p_wald9)
+fl <- exact_refit(list(type = "binary", y = yb, X = X2v), cbind(la2v), cbind(dA2v, dE2v), NULL, ev_min = 3, ev_total = NA, firth_events = 10)$tractor
+A1_fl <- cbind(1, X2v, la2v, dA2v, dE2v)
+g1 <- logit_fit_firth(yb, A1_fl, firth = TRUE); g0 <- logit_fit_firth(yb, A1_fl, fixed = c(FALSE, FALSE, FALSE, TRUE, FALSE), firth = TRUE)
+check(sprintf("exact (binary, Firth forced by 3 carrier cases): P_AFR_EXACT %.3g = the penalized LR p of logit_fit_firth with the AFR dose held at 0 (%.3g)",
+              fl$p[1], pchisq(2 * (g1$loglik - g0$loglik), 1, lower.tail = FALSE)),
+      isTRUE(fl$firth) && abs(fl$beta[1] - g1$beta[4]) < 1e-6 && abs(fl$p[1] - pchisq(2 * (g1$loglik - g0$loglik), 1, lower.tail = FALSE)) < 1e-10 &&
+      grepl("^glm Firth \\(3 carrier cases < 10\\), p by penalized likelihood ratio", fl$label))
+# 2. The divergence rule (|coefficient| > 15) reads the variant's own columns as they are and the covariates per SD. A
+#    PC-AiR eigenvector is written unscaled (SD about 1 / sqrt(n)): an HR of 2.2 per SD at n = 600 is a coefficient
+#    near 19 on that scale; before, it sent the refit (and the P_JOINT refit) to Firth as 'diverged'.
+set.seed(39); zpc <- rnorm(nv2); pc_raw <- zpc / sqrt(nv2)
+tpc <- rexp(nv2, 0.1 * exp(0.9 * dA2v + 0.8 * zpc)); cpc <- runif(nv2, 0, 15); tmpc <- pmin(tpc, cpc); evpc <- as.integer(tpc <= cpc)
+fpc <- coxph(Surv(tmpc, evpc) ~ pc_raw + la2v + dA2v + dE2v, ties = "breslow")
+spec_pc <- list(type = "cox", time = tmpc, event = evpc, strata = NULL, X = cbind(pc = pc_raw))
+xp <- exact_refit(spec_pc, cbind(la2v), cbind(dA2v, dE2v), dA2v + dE2v, ev_min = 100, ev_total = 100, firth_events = 10, ph = FALSE)
+jr_pc <- joint_refit(list(type = "cox", time = tmpc, event = evpc, strata = NULL, X = cbind(pc_raw)), cbind(la2v), cbind(dA2v, dE2v), firth = FALSE)
+check(sprintf("exact (Cox): a raw-scale PC covariate (coefficient %.1f, %.2f per SD) is not a divergence: the ML fit is kept ('%s'), equal to coxph; the P_JOINT refit stays '%s'",
+              coef(fpc)[["pc_raw"]], coef(fpc)[["pc_raw"]] * sd(pc_raw), xp$tractor$label, jr_pc$method),
+      coef(fpc)[["pc_raw"]] > 15 && identical(xp$tractor$label, "coxph") && identical(xp$total$label, "coxph") && identical(jr_pc$method, "lrt") &&
+      max(abs(xp$tractor$beta - coef(fpc)[c("dA2v", "dE2v")])) < 1e-8)
+A_dv <- cbind(pc = pc_raw, la = la2v, d = dA2v)
+check(".diverged: a dose coefficient of 20 is a divergence, a raw-scale covariate's of 20 (0.8 per SD) is not, the same covariate at 20 per SD is",
+      .diverged(c(0.5, 0.1, 20), A_dv, 2:3) && !.diverged(c(20, 0.1, 0.5), A_dv, 2:3) && .diverged(c(20 / sd(pc_raw), 0.1, 0.5), A_dv, 2:3))
+# 3. Fits per screened variant: the total-dose fit needs no reduced model (only its own BETA / SE / p are written), so
+#    the coxph route runs three Cox fits (Tractor full, Tractor reduced, total) and the frailty route three coxme fits
+n_cph <- 0; invisible(suppressMessages(trace("coxph", tracer = quote(n_cph <<- n_cph + 1), where = asNamespace("survival"), print = FALSE)))
+invisible(exact_refit(spec_cox, cbind(la2v), cbind(dA2v, dE2v), dA2v + dE2v, ev_min = 100, ev_total = 100, firth_events = 10, ph = TRUE))
+invisible(suppressMessages(untrace("coxph", where = asNamespace("survival"))))
+n_me <- 0
+r_cnt <- exact_refit(modifyList(spec_me, list(fitter = function(...) { n_me <<- n_me + 1; structure(mock_coxme(...), class = "mock_me") })),
+                     cbind(la2v), cbind(dA2v, dE2v), dA2v + dE2v, ev_min = 100, ev_total = 100, firth_events = 10)
+check(sprintf("exact: %d coxph fits and %d coxme fits per screened variant (was 4 and 4: the total-dose reduced model is no longer fitted)", n_cph, n_me),
+      n_cph == 3 && n_me == 3 && isTRUE(r_cnt$total$ok) && is.na(r_cnt$total$lr))
+# 4. P_JOINT_LRT_EXACT on the lm route is the F test of the dose columns (the exact form of the LR test for a linear model)
+lq0j <- lm(yq ~ X2v + la2v)
+check(sprintf("exact (quantitative, lm): P_JOINT_LRT_EXACT %.4g = anova()'s F test %.4g (the chi-square of the LR statistic would give %.4g)",
+              r_q$exact$p_joint, anova(lq0j, lq)[["Pr(>F)"]][2], pchisq(2 * (logLik(lq) - logLik(lq0j))[1], 2, lower.tail = FALSE)),
+      abs(r_q$exact$p_joint - anova(lq0j, lq)[["Pr(>F)"]][2]) < 1e-12)
+# 5. A variant whose only hit is P_JOINT, the likelihood-ratio refit (opposite effects on the two backgrounds: P_TOTAL
+#    weak, each 1-df p and their ACAT larger than the 2-df joint p), is screened through P_JOINT
+set.seed(41); tjo <- rexp(nv2, 0.1 * exp(0.55 * dA2v - 0.55 * dE2v)); cjo <- runif(nv2, 0, 15); tmjo <- pmin(tjo, cjo); evjo <- as.integer(tjo <= cjo)
+fjo <- coxph(Surv(tmjo, evjo) ~ X2v, ties = "breslow"); opsjo <- cox_ops(tmjo, evjo, as.numeric(fjo$linear.predictors), X2v)
+o_jo <- test_opts(spa = spa_prepare("retrospective", resid = opsjo$PY), refit = list(type = "cox", time = tmjo, event = evjo, strata = NULL, X = X2v),
+                  refit_p = 1, firth_events = 10, events = evjo, exact = list(type = "cox", time = tmjo, event = evjo, strata = NULL, X = X2v), exact_ph = TRUE)
+tvjo <- function(o) test_variant_tractor(list(AFR = la2v), list(AFR = dA2v, EUR = dE2v), list(AFR = la2v, EUR = 2 - la2v), opsjo, c("AFR", "EUR"), "EUR", 5, o)
+r_jo0 <- tvjo(modifyList(o_jo, list(exact_p = 1e-300)))
+p_others <- min(r_jo0$total$p, r_jo0$marginal$AFR$p, r_jo0$marginal$EUR$p, r_jo0$joint$p_acat)
+thr_jo <- sqrt(r_jo0$joint$p * p_others)                     # between the joint p and the smallest of the others
+r_jo <- tvjo(modifyList(o_jo, list(exact_p = thr_jo)))
+check(sprintf("exact: P_JOINT (lrt) %.3g below the screen %.3g, every other screen p above it (smallest %.3g): screened through P_JOINT, *_EXACT filled; REFIT_METHOD names it",
+              r_jo0$joint$p, thr_jo, p_others),
+      identical(r_jo0$joint$method, "lrt") && r_jo0$joint$p < p_others && grepl("P_JOINT \\(likelihood-ratio refit\\)", r_jo0$exact$method) &&
+      grepl("^screened", r_jo$exact$method) && !is.na(r_jo$exact$beta[["AFR"]]) && isTRUE(r_jo$exact$refitted))
+# 6. REFIT_METHOD holds no quote mark, '#', tab or line break (read.table took one apostrophe for an open quote and lost
+#    every later row; review, 11 Dec 2026), even when an R error or warning text with them is pasted in
+r_q1 <- tv2(modifyList(o_ex, list(exact = modifyList(spec_me, list(fitter = function(...) stop("can't fit \"this\" #3\tnow\nat all"))))))
+row_q1 <- result_row(vi_ex, r_q1, c("AFR", "EUR"), "LAT1", exact_cols = exact_layout(o_ex))
+row_sg <- result_row(vi_ex, tv2(modifyList(o_ex, list(exact = list(type = "off", why = "SPAGRM's p is this table's test")))), c("AFR", "EUR"), "LAT1", exact_cols = exact_layout(o_ex))
+rm_all <- c(row_q1$REFIT_METHOD, row_sg$REFIT_METHOD, row_new$REFIT_METHOD, row_ns$REFIT_METHOD, row_off$REFIT_METHOD, row_b$REFIT_METHOD, row_sx$REFIT_METHOD,
+            tc_ex$dt$REFIT_METHOD, result_row(vi_ex, r_g, c("AFR", "EUR"), NULL, exact_cols = list(ph = FALSE))$REFIT_METHOD)
+check(sprintf("REFIT_METHOD: no ' \" # tab or line break in any value (%d checked), a pasted error text included: '%s'", length(rm_all), substr(row_q1$REFIT_METHOD, regexpr("FAILED", row_q1$REFIT_METHOD), 200)),
+      !any(grepl("['\"#\t\n\r]", rm_all)) && grepl("coxme failed: cant fit this 3 now at all", row_q1$REFIT_METHOD) && grepl("SPAGRMs p is this tables test", row_sg$REFIT_METHOD))
+# 7. A coxme fit that warns is kept, its warning said in REFIT_METHOD and counted (n_exact_warned in run_counts.tsv)
+o_wm <- modifyList(o_ex, list(exact = modifyList(spec_me, list(fitter = function(...) { warning("the frailty variance did not converge"); structure(mock_coxme(...), class = "mock_me") }))))
+tc_wm <- test_chunk(ch_ex, ops2v, c("AFR", "EUR"), "EUR", 5, NULL, o_wm)
+check("exact (frailty route): a coxme fit that warns is kept with '(warned: ...)' in REFIT_METHOD and counted: counts exact_warned = 1, exact_failed = 0",
+      tc_wm$counts[["exact_warned"]] == 1 && tc_wm$counts[["exact_failed"]] == 0 && grepl("coxme frailty on the GRM \\(warned: the frailty variance did not converge\\)", tc_wm$dt$REFIT_METHOD[1]) &&
+      !is.na(tc_wm$dt$BETA_AFR_EXACT[1]) && tc_ex$counts[["exact_warned"]] == 0)
 
 # --- SPAGRM (SURVIVAL_RELATEDNESS=spagrm, 2 Dec 2026; bin/spagrm.R): the plumbing without GRAB, then GRAB itself -----
 source(file.path(here, "..", "bin", "spagrm.R"))
