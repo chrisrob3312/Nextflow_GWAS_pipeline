@@ -72,7 +72,7 @@ process PRS_LA_PARTIAL {
 
     // Local-ancestry partial PRS: PRS_anc,i = sum_j w_anc,j * Dose_anc,ij
     // Weights = ancestry-specific effects (Tractor-GENESIS BETA_<anc>, or
-    // PRS-CSx per-ancestry posterior weights); dosages = Tractor ancdose files.
+    // PRS-CSx per-ancestry posterior weights); dosages = the Tractor <id>.dosage.<LABEL>.txt.gz files.
     conda "conda-forge::r-data.table conda-forge::r-optparse"
     container "${ workflow.containerEngine == 'singularity' && !task.ext.singularity_pull_docker_container ?
         'docker://your-registry/prs-admixed:latest' :

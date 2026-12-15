@@ -431,7 +431,7 @@ workflow GWAS_WORKFLOW {
     emit:
     summary_stats     = ch_gwas_results                    // channel: [ meta, sumstats ]
     tractor_results   = ch_tractor_results                 // channel: [ meta, tractor_genesis.tsv.gz ]
-    tractor_dosages   = ch_tractor_dosages                 // channel: [ meta, ancdose files ] (PRS LA-partial, GxG)
+    tractor_dosages   = ch_tractor_dosages                 // channel: [ meta, <id>.dosage.<LABEL>.txt.gz files ] (PRS LA-partial)
     survival_results  = ch_survival_results                // channel: [ meta, survival_sumstats ]
     common_practice_pooled = ch_cp_pooled                  // channel: [ trait_meta, POOLED.ivw_descriptive.sumstats.gz ] (gwas_tool 'common_practice')
     filtered_results  = GWAS_FILTER.out.filtered           // channel: [ meta, filtered_sumstats ]

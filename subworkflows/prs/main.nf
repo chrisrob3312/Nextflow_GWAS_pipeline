@@ -26,7 +26,7 @@ workflow PRS_WORKFLOW {
     ch_local_ancestry    // channel: [ meta, msp ] or empty
     ch_phenotype         // channel: [ meta, phenotype_with_pcs ]
     ch_tractor_sumstats  // channel: [ meta(trait), tractor_genesis.tsv.gz ] ancestry-specific weights, or empty
-    ch_tractor_dosages   // channel: [ meta, ancdose files ] or empty
+    ch_tractor_dosages   // channel: [ meta, Tractor <id>.dosage.<LABEL>.txt.gz files ] or empty
     prs_methods          // list: e.g. ['prs_csx','gaudi','disco_divas','sdpr_admix','mussel','prosper']
     ld_ref               // file: LD reference dir (PRS-CSx / SDPR), or []
     run_validation       // boolean

@@ -75,10 +75,11 @@ process TRACTOR_GENESIS {
     }
     def kinship_arg  = (kinship_matrix && !(model == 'survival' && surv_rel == 'unrelated' && rel_counts) && !(model == 'binary' && bin_rel == 'unrelated' && rel_counts)) ? "--kinship ${kinship_matrix}" : ''
     def ref_arg      = meta.ref_ancestry ? "--ref_ancestry ${meta.ref_ancestry}" : ''
-    // TRACTOR_EXTRACT_TRACTS writes <id>.ancdose.<k>.tsv.gz / <id>.hapcount.<k>.tsv.gz, numbered in
-    // the order of meta.tractor_pops (declared as the RFMix coding order). The adapter no longer
-    // assumes that order: it is written out below as an explicit index map.
-    def tractor_prefix = ancestry_dosages[0].name.replaceAll(/\.ancdose\..*$/, '')
+    // TRACTOR_EXTRACT_TRACTS writes <id>.dosage.<LABEL>.txt.gz / <id>.hapcount.<LABEL>.txt.gz, named by
+    // ancestry label (the SLURM route's names, bin/la_to_tractor.sh), so bin/tractor_io.R finds them by
+    // label. The index map below (meta.tractor_pops in order) is used only for files numbered by
+    // position, which this pipeline no longer writes; it never decides which file is which label here.
+    def tractor_prefix = ancestry_dosages[0].name.replaceAll(/\.dosage\..*$/, '')
     """
     printf 'anc_index\\tlabel\\n' > ancestry_index_map.tsv
     i=0; for a in \$(echo "${meta.tractor_pops}" | tr ',' ' '); do printf '%s\\t%s\\n' "\$i" "\$a" >> ancestry_index_map.tsv; i=\$((i + 1)); done
