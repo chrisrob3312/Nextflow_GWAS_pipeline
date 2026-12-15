@@ -18,7 +18,7 @@
 #   sbatch <site args> slurm/submit_common_practice.sh <stratum> <trait> <model>     one stratum x trait (all chromosomes)
 #   sbatch <site args> slurm/submit_common_practice.sh meta <trait> [STRATA]          the strata of one trait, pooled
 #
-#   sbatch <site args> slurm/submit_common_practice.sh EUR  mrd binary
+#   sbatch <site args> slurm/submit_common_practice.sh EUR  mrd_level quantitative
 #   sbatch <site args> slurm/submit_common_practice.sh LAT1 os  survival
 #   sbatch <site args> --dependency=afterok:<ids> slurm/submit_common_practice.sh meta os EUR,AAC,LAT1,LAT2
 #

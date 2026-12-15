@@ -21,7 +21,7 @@
 #   sbatch <site args> slurm/submit_gxg_array.sh <trait> [model]
 #   sbatch <site args> slurm/submit_gxg_array.sh os  survival
 #   sbatch <site args> slurm/submit_gxg_array.sh efs survival
-#   sbatch <site args> slurm/submit_gxg_array.sh mrd binary
+#   sbatch <site args> slurm/submit_gxg_array.sh mrd_level quantitative
 # ============================================================================
 
 set -euo pipefail

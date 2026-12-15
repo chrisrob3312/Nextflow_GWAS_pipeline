@@ -25,7 +25,7 @@
 # Example:
 #   sbatch <site args> slurm/submit_prs_array.sh os
 #   sbatch <site args> slurm/submit_prs_array.sh efs
-#   sbatch <site args> slurm/submit_prs_array.sh mrd
+#   sbatch <site args> slurm/submit_prs_array.sh mrd_level
 # ============================================================================
 
 set -euo pipefail

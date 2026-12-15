@@ -44,7 +44,7 @@
 #
 #   sbatch <site args> slurm/submit_gwas_array.sh LAT1 os  survival
 #   sbatch <site args> slurm/submit_gwas_array.sh LAT1 efs survival
-#   sbatch <site args> slurm/submit_gwas_array.sh LAT1 mrd binary
+#   sbatch <site args> slurm/submit_gwas_array.sh LAT1 <binary trait> binary   (another study's; this study declares none since 11 Dec 2026, D1)
 #   sbatch <site args> slurm/submit_gwas_array.sh LAT1 mrd_level quantitative
 #
 # A survival trait reads columns <trait>_time and <trait>_event (efs_time/efs_event, os_time/os_event,

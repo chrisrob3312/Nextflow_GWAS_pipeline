@@ -370,6 +370,10 @@ grep -q -- '--sample_subset ${SAMPLE_SUBSET}' "${C}/slurm/submit_gxg_array.sh" &
 # MRD arms (decided 17 Nov 2026): the whole cohort with mrd_level as a trend term, then MRD+ and MRD-
 out="$(cd /tmp && env "${SITE[@]}" SAMPLE_SUBSET=mrd=1 RUN_LABEL=x "$L" --dry-run 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "so mrd_level cannot be a trait inside it (set TRAITS_LIST=efs,os)" && ok "an MRD subset with the MRD trait (mrd_level; mrd stays in SUBSET_LINKED_COLUMNS after 11 Dec 2026, D1): refused, saying TRAITS_LIST=efs,os" || bad "mrd trait in subset: rc=$rc $(grep REFUSED <<< "$out")"
+# the subset column itself as a trait inside its own subset, with a linked column, both named in one refusal: SB declares
+# trait.mrd = binary again, as a study with a binary trait would (this study's settings have no mrd trait since D1)
+out="$(cd /tmp && env "${SITE[@]}" SETTINGS_FILE="$SB" SAMPLE_SUBSET=mrd=1 RUN_LABEL=x "$L" --dry-run 2>&1)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "so mrd mrd_level cannot be a trait inside it (set TRAITS_LIST=efs,os)" && ok "an MRD subset with the subset column itself (mrd) and a linked column (mrd_level) as traits (SB): refused, naming both, saying TRAITS_LIST=efs,os" || bad "subset column as a trait in its own subset (SB): rc=$rc $(grep REFUSED <<< "$out")"
 out="$(cd /tmp && env "${SITE[@]}" SAMPLE_SUBSET=mrd=0 RUN_LABEL=x TRAITS_LIST=efs,os "$L" --dry-run 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "so mrd_level cannot be a covariate inside it (set COX_EXTRA_COVARIATES=)" && ok "an MRD subset with the MRD trend covariate: refused, saying COX_EXTRA_COVARIATES=" || bad "mrd covariate in subset: rc=$rc $(grep REFUSED <<< "$out")"
 out="$(cd /tmp && env "${SITE[@]}" ARM=mrd_pos "$L" --dry-run 2>&1)"; rc=$?
