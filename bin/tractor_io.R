@@ -11,9 +11,10 @@ suppressPackageStartupMessages(library(data.table))
 # ---------------------------------------------------------------------------
 # Which file holds which ancestry
 # ---------------------------------------------------------------------------
-# Files named by ancestry LABEL are used as they are (bin/la_to_tractor.sh names them so, for RFMix v2
-# and FLARE alike). Files named by a NUMBER (Tractor's extract_tracts*.py output, anc0..ancK-1, the
-# Nextflow extraction module) are used only through an index map that says which number is which
+# Files named by ancestry LABEL are used as they are (bin/la_to_tractor.sh on SLURM and
+# bin/extract_tractor_tracts.py in Nextflow name them so, for RFMix v2 and FLARE alike). Files named
+# by a NUMBER (Tractor's own extract_tracts*.py output, anc0..ancK-1, before bin/la_to_tractor.sh
+# renames it) are used only through an index map that says which number is which
 # label (header anc_index<TAB>label): for a FLARE bundle its local_ancestry/flare_index_map.tsv; for
 # an RFMix v2 bundle, the msp's own code line as bin/la_rfmix2_msp.py codes writes it. The position of an ancestry in
 # --ancestries is never taken to be its number: that list is alphabetical, the caller numbers by the

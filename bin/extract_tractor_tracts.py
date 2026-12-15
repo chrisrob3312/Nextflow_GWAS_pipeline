@@ -9,7 +9,8 @@ file converted with flare_to_msp.py) and writes, for each requested ancestry LAB
     <prefix>.dosage.<LABEL>.txt.gz     copies of the ALT allele carried on haplotypes of that ancestry
 
 Columns: CHROM POS ID REF ALT <sample1> <sample2> ...   (one row per biallelic variant;
-a missing GT is NA in both files)
+a missing allele in a phased or haploid GT, '.|.' or '.', is NA in both files; a record with
+any '/' GT, './.' included, counts as unphased and is skipped)
 
 These are the names and the header that bin/la_to_tractor.sh writes on the SLURM route (CP-16) and
 that every reader takes: bin/tractor_io.R (tractor_genesis_adapter.R, calculate_prs_admixed.R),

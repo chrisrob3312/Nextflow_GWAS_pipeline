@@ -317,7 +317,7 @@ workflow GWAS_WORKFLOW {
             tractor_lat_pops
         )
         ch_versions = ch_versions.mix(TRACTOR_EXTRACT_TRACTS.out.versions.first())
-        ch_tractor_dosages = TRACTOR_EXTRACT_TRACTS.out.ancestry_dosages   // reused by PRS (LA partial scores) and GxG
+        ch_tractor_dosages = TRACTOR_EXTRACT_TRACTS.out.ancestry_dosages   // reused by PRS (LA partial scores); GxG's local-ancestry mode is not wired (docs/WORKFLOW.md section 11)
 
         // The survival traits' unrelated set of each analysis (each Tractor group: AAC, LATINO), and the model it
         // implies, with the same script and rules as the SLURM path's step 1a (RL-4, 1 Dec 2026): one UNRELATED_SET per
