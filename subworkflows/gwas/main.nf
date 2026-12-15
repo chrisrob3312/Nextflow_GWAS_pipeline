@@ -58,6 +58,8 @@ workflow GWAS_WORKFLOW {
     ch_tractor_dosages = Channel.empty()
     ch_survival_results = Channel.empty()
     ch_cp_pooled = Channel.empty()
+    ch_tractor_null_models = Channel.empty()
+    ch_tractor_vcfs = Channel.empty()
 
     // =========================================================================
     // INPUT VALIDATION
@@ -307,6 +309,8 @@ workflow GWAS_WORKFLOW {
             'tractor'
         )
 
+        ch_tractor_vcfs = PLINK_TO_VCF.out.vcf     // the genotypes each Tractor analysis tested: MultiSuSiE's in-sample LD
+
         ch_tractor_extract_input = PLINK_TO_VCF.out.vcf
             .join(ch_tractor_groups.map { meta, bed, bim, fam, la -> [meta, la] })
             .map { meta, vcf, vcf_idx, la_files -> [meta, vcf, la_files] }
@@ -371,6 +375,7 @@ workflow GWAS_WORKFLOW {
             covariate_cols
         )
         ch_tractor_results = ch_tractor_results.mix(TRACTOR_GENESIS.out.sumstats)
+        ch_tractor_null_models = TRACTOR_GENESIS.out.null_model   // kept when fine-mapping by MultiSuSiE (the module says when)
         ch_versions = ch_versions.mix(TRACTOR_GENESIS.out.versions.first())
     }
 
@@ -432,6 +437,8 @@ workflow GWAS_WORKFLOW {
     summary_stats     = ch_gwas_results                    // channel: [ meta, sumstats ]
     tractor_results   = ch_tractor_results                 // channel: [ meta, tractor_genesis.tsv.gz ]
     tractor_dosages   = ch_tractor_dosages                 // channel: [ meta, ancdose files ] (PRS LA-partial, GxG)
+    tractor_null_models = ch_tractor_null_models           // channel: [ meta, null_model.rds ] (MultiSuSiE; optional output)
+    tractor_vcfs      = ch_tractor_vcfs                    // channel: [ meta, vcf.gz, vcf.gz.tbi ] (MultiSuSiE's in-sample LD)
     survival_results  = ch_survival_results                // channel: [ meta, survival_sumstats ]
     common_practice_pooled = ch_cp_pooled                  // channel: [ trait_meta, POOLED.ivw_descriptive.sumstats.gz ] (gwas_tool 'common_practice')
     filtered_results  = GWAS_FILTER.out.filtered           // channel: [ meta, filtered_sumstats ]

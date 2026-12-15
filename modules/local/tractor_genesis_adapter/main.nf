@@ -75,6 +75,13 @@ process TRACTOR_GENESIS {
     }
     def kinship_arg  = (kinship_matrix && !(model == 'survival' && surv_rel == 'unrelated' && rel_counts) && !(model == 'binary' && bin_rel == 'unrelated' && rel_counts)) ? "--kinship ${kinship_matrix}" : ''
     def ref_arg      = meta.ref_ancestry ? "--ref_ancestry ${meta.ref_ancestry}" : ''
+    // MultiSuSiE fine-mapping (single_trait_fm / multi_ancestry_fm = 'multisusie'; docs/methods/MULTISUSIE.md) reads each
+    // stratum's null model (its tested samples, N, events, residual variance): kept as <prefix>.null_model.rds then, as
+    // the SLURM path keeps results/gwas/<trait>/<stratum>/null_model.rds. task.ext.keep_null_model overrides
+    def fm_multi     = params.related_traits ? params.multi_ancestry_fm : params.single_trait_fm
+    def keep_null    = task.ext.keep_null_model != null ? task.ext.keep_null_model :
+                       (params.fine_mapping && fm_multi == 'multisusie' && model in ['survival', 'quantitative'])
+    def null_arg     = keep_null ? "--null_model_rds ${prefix}.null_model.rds" : ''
     // TRACTOR_EXTRACT_TRACTS writes <id>.ancdose.<k>.tsv.gz / <id>.hapcount.<k>.tsv.gz, numbered in
     // the order of meta.tractor_pops (declared as the RFMix coding order). The adapter no longer
     // assumes that order: it is written out below as an explicit index map.
@@ -98,6 +105,7 @@ process TRACTOR_GENESIS {
         --mac_min ${params.tractor_mac_min ?: 10} \\
         --min_stratum_n ${params.min_stratum_n ?: 50} \\
         --output_prefix ${prefix} \\
+        ${null_arg} \\
         --threads ${task.cpus} \\
         --verbose \\
         ${args}
