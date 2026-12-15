@@ -38,6 +38,7 @@ rm -rf "${C:?}" "${W:?}/slurm" "${W:?}/envs" "${W:?}/scratch"; mkdir -p "$C"
 tar -C "$REPO" --exclude=./.git --exclude=./results --exclude=./logs --exclude=./data --exclude=./work -cf - . | tar -C "$C" -xf -
 REAL_RSCRIPT="$(command -v Rscript || true)"     # before the fakes go on PATH
 REAL_BCFTOOLS="$(command -v bcftools || true)"   # the lai stub hands real work to it (the RFMix v2 site restriction)
+REAL_PYTHON3="$(command -v python3 || true)"      # the gwas-py stub hands real work to it
 export FAKE_SLURM_DIR="${W}/slurm"; mkdir -p "$FAKE_SLURM_DIR"
 export PATH="${C}/tests/fakes:${PATH}"
 export GWAS_ENVS_DIR="${W}/envs" GWAS_SCRATCH="${W}/scratch"
@@ -119,6 +120,23 @@ if [[ "${1:-}" == */ingest_structure.R || "${1:-}" == */genesis_pcair_pcrelate.R
 fi
 exit "${FAKE_RSCRIPT_EXIT:-0}"
 EOF
+# Stub python3 inside the gwas-py env: emulates bin/check_envs.sh's import check (modules in FAKE_PY_MISSING are
+# missing; numba and MultiSuSiE are not on this machine's python3) and hands every other call to the real python3.
+cat > "${W}/envs/gwas-py/bin/python3" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == -c && "\${2:-}" == *importlib.import_module* ]]; then
+    shift 2; bad=0
+    for m in "\$@"; do
+        if [[ " \${FAKE_PY_MISSING:-} " == *" \$m "* ]]; then echo "MISSING \$(printf '%-12s' "\$m") No module named '\$m'"; bad=1
+        else echo "ok      \$(printf '%-12s' "\$m") 0.0 (stub)"; fi
+    done
+    echo "python 3.13 (stub) at \$0"
+    exit "\$bad"
+fi
+[[ -n "${REAL_PYTHON3}" ]] && exec "${REAL_PYTHON3}" "\$@"
+echo "python3 (gwas-py stub): no real python3 on this machine for: \$*" >&2; exit 1
+EOF
+chmod +x "${W}/envs/gwas-py/bin/python3"
 printf '#!/bin/sh\necho "openjdk version \\"21.0.10\\" (stub)" >&2\n' > "${W}/envs/lai/bin/java"
 # stub MR-MEGA: with -o <root>, writes <root>.result (a header and one row) as MR-MEGA does
 cat > "${W}/envs/mrmega/bin/MR-MEGA" <<'EOF'
@@ -254,6 +272,11 @@ out="$(FAKE_R_MISSING="hyprcoloc" bash "${C}/bin/check_envs.sh" 2>&1)"; rc=$?
 [[ $rc -eq 0 ]] && has "$out" "note    hyprcoloc    not installed" && ok "hyprcoloc missing: noted, not a failure (installed by hand, RUN_COLOC only)" || bad "hyprcoloc note: rc=$rc"
 out="$(FAKE_R_MISSING="coloc" bash "${C}/bin/check_envs.sh" 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "MISSING coloc" && ok "coloc missing: fails" || bad "coloc missing: rc=$rc"
+out="$(FAKE_PY_MISSING="MultiSuSiE" bash "${C}/bin/check_envs.sh" 2>&1)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "MISSING MultiSuSiE" && has "$out" "check_envs: FAIL (gwas-py)" \
+    && ok "MultiSuSiE missing from gwas-py: fails (bin/run_multisusie.py needs it)" || bad "MultiSuSiE missing: rc=$rc $(tail -3 <<< "$out")"
+out="$(FAKE_PY_MISSING="numba" bash "${C}/bin/check_envs.sh" 2>&1)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "MISSING numba" && has "$out" "check_envs: FAIL (gwas-py)" && ok "numba missing from gwas-py: fails" || bad "numba missing: rc=$rc"
 mv "${W}/envs/lai/bin/bcftools" "${W}/bcftools.away"
 out="$(bash "${C}/bin/check_envs.sh" 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "MISSING bcftools" && has "$out" "check_envs: FAIL (lai)" && ok "bcftools missing from lai: fails (a copy elsewhere on PATH does not count)" || bad "bcftools lai: rc=$rc $(tail -2 <<< "$out")"
@@ -296,7 +319,7 @@ nsb="$(wc -l <<< "$sb")"
 [[ "$(grep -c -- '--partition=testpart --account=testacct' <<< "$sb")" -eq "$nsb" ]] && ok "partition and account from the environment on all ${nsb} sbatch lines" || bad "site args missing on some line"
 logs="$(grep -o -- '--\(output\|error\)=[^ ]*' <<< "$sb")"
 [[ -n "$logs" ]] && ! grep -qv -- "=${C}/logs/" <<< "$logs" && ok "every --output/--error is absolute, under ${C}/logs" || bad "log paths: $(grep -v -- "=${C}/logs/" <<< "$logs" | head -3)"
-has "$out" "deferred: PRS COLOC VALIDATION GXG MRMEGA (RUN_*=false)" && ok "prints 'deferred: PRS COLOC VALIDATION GXG MRMEGA (RUN_*=false)'" || bad "deferred line missing"
+has "$out" "deferred: PRS COLOC VALIDATION GXG MRMEGA MULTISUSIE (RUN_*=false)" && ok "prints 'deferred: PRS COLOC VALIDATION GXG MRMEGA MULTISUSIE (RUN_*=false)'" || bad "deferred line missing"
 grep -q 'submit_prs_array\|colocalization\|PRS validation\|submit_gxg_array' <<< "$sb" && bad "a deferred step was submitted" || ok "no sbatch for PRS, coloc, validation or GxG"
 has "$sb" "run record finalise: sbatch" && grep -q -- '--dependency=afterany:dry1:dry2:' <<< "$(grep 'finalise' <<< "$sb")" && ok "finalise job waits on every job (afterany)" || bad "finalise line"
 [[ ! -e "${C}/results" ]] && ok "a dry run creates no run record" || bad "dry run wrote ${C}/results"
@@ -304,13 +327,13 @@ has "$sb" "run record finalise: sbatch" && grep -q -- '--dependency=afterany:dry
 section "CP-03: RUN_* gates"
 out="$(cd /tmp && env "${SITE[@]}" RUN_PRS=true "$L" --dry-run 2>&1)"
 grep -q 'submit_prs_array.sh os' <<< "$(grep '\[DRY-RUN\]' <<< "$out")" && ok "RUN_PRS=true prints the PRS sbatch" || bad "RUN_PRS=true: no PRS sbatch"
-has "$out" "deferred: COLOC VALIDATION GXG MRMEGA (RUN_*=false)" && ok "RUN_PRS=true: deferred list shrinks" || bad "deferred with RUN_PRS"
+has "$out" "deferred: COLOC VALIDATION GXG MRMEGA MULTISUSIE (RUN_*=false)" && ok "RUN_PRS=true: deferred list shrinks" || bad "deferred with RUN_PRS"
 out="$(cd /tmp && env "${SITE[@]}" RUN_GXG=true "$L" --dry-run 2>&1)"
 gx="$(grep '\[DRY-RUN\] GxG' <<< "$out")"
 [[ "$(grep -c -- '--dependency=afterok:dry19:dry20:dry21:dry22 ' <<< "$gx")" -eq 4 ]] && grep -q -- '--array=0-4 ' <<< "$gx" \
     && ok "RUN_GXG without PRS: GxG (one job per trait, four traits) waits on the four combine jobs (dry19-22: step 1a, the unrelated set, is dry2); one task for POOLED + each of the 4 bundle strata" || bad "GxG dependency: $gx"
 grep -q -- 'afterok: \|afterok::\|afterok:$\|--dependency= ' <<< "$out" && bad "an empty job id in a dependency" || ok "no empty job id in any dependency"
-out="$(cd /tmp && env "${SITE[@]}" RUN_PRS=true RUN_COLOC=true RUN_VALIDATION=true RUN_GXG=true RUN_MRMEGA=true "$L" --dry-run 2>&1)"
+out="$(cd /tmp && env "${SITE[@]}" RUN_PRS=true RUN_COLOC=true RUN_VALIDATION=true RUN_GXG=true RUN_MRMEGA=true RUN_MULTISUSIE=true "$L" --dry-run 2>&1)"
 has "$out" "deferred: none" && [[ "$(grep -c '\[DRY-RUN\] \(PRS\|colocalization\|PRS validation\|GxG\)' <<< "$out")" -eq 13 ]] && ok "all RUN_*=true: every step submitted (PRS, coloc and GxG once per trait for four traits, validation once)" || bad "all on: $(grep -c '\[DRY-RUN\] \(PRS\|colocalization\|PRS validation\|GxG\)' <<< "$out") jobs"
 out="$(cd /tmp && env "${SITE[@]}" RUN_VALIDATION=true "$L" --dry-run 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "RUN_VALIDATION=true needs RUN_PRS=true" && ok "RUN_VALIDATION without RUN_PRS: refused" || bad "validation alone: rc=$rc"
@@ -3499,6 +3522,59 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
     [[ $rc -eq 0 ]] || bad "tests/test_synthetic_clinical.R exited $rc: $(tail -3 <<< "$out")"
 else
     echo "  (R with data.table, optparse, survival and Matrix not available here: tests/test_synthetic_clinical.R skipped)"
+fi
+
+# ============================================================================
+section "MultiSuSiE fine-mapping, STEP 2c (RUN_MULTISUSIE; slurm/submit_multisusie.sh; docs/methods/MULTISUSIE.md)"
+out="$(cd /tmp && env "${SITE[@]}" "$L" --dry-run 2>&1)"
+has "$out" "STEP 2c: MultiSuSiE deferred (RUN_MULTISUSIE=false)" && ! grep -q 'submit_multisusie\.sh' <<< "$out" \
+    && ok "default: STEP 2c deferred, nothing submitted" || bad "default STEP 2c: $(grep -i multisusie <<< "$out")"
+out="$(cd /tmp && env "${SITE[@]}" RUN_MULTISUSIE=true RUN_MRMEGA=true "$L" --dry-run 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] && ok "RUN_MULTISUSIE=true: the launch dry run exits 0" || bad "RUN_MULTISUSIE=true: rc=$rc $(tail -3 <<< "$out")"
+nms=0
+for t in $(grep -o '\[DRY-RUN\] MultiSuSiE [A-Za-z0-9_]*:' <<< "$out" | awk '{print $3}' | tr -d ':'); do
+    ms="$(grep "\[DRY-RUN\] MultiSuSiE ${t}: " <<< "$out")"
+    mm="$(grep "\[DRY-RUN\] MR-MEGA ${t}: " <<< "$out")"
+    dms="$(grep -o -- '--dependency=afterok:[^ ]*' <<< "$ms")"; dmm="$(grep -o -- '--dependency=afterok:[^ ]*' <<< "$mm")"
+    [[ -n "$dms" && "$dms" == "$dmm" ]] && grep -q -- "submit_multisusie\.sh ${t}$" <<< "$ms" && grep -q -- "--output=${C}/logs/multisusie_${t}_%j.out" <<< "$ms" \
+        && ok "MultiSuSiE ${t}: one plan job, afterok on the trait's combine job (as MR-MEGA: ${dms#--dependency=afterok:}), logs under ${C}/logs" \
+        || bad "MultiSuSiE ${t}: $ms (MR-MEGA: $dmm)"
+    nms=$((nms + 1))
+done
+has "$out" "MultiSuSiE mrd_level" && has "$out" "MultiSuSiE efs" && has "$out" "MultiSuSiE os" \
+    && ok "STEP 2c submits the survival and quantitative traits (efs, os, mrd_level; ${nms} plan jobs)" || bad "STEP 2c traits: $(grep MultiSuSiE <<< "$out")"
+has "$out" "MultiSuSiE mrd: not run (binary trait)" && ! grep -q '\[DRY-RUN\] MultiSuSiE mrd:' <<< "$out" \
+    && ok "binary mrd: not run, said" || bad "binary mrd: $(grep 'MultiSuSiE mrd' <<< "$out")"
+has "$out" "MultiSuSiE: one plan job per survival / quantitative trait" && ok "the launch summary names STEP 2c" || bad "summary line missing"
+# the finalise job waits on the plan jobs (the window arrays they submit are noted in the run record, not waited on);
+# a submitted job's dry-run id is its place among the "[DRY-RUN] <label>: sbatch" lines
+fdep=":$(grep '\[DRY-RUN\] run record finalise' <<< "$out" | grep -o -- '--dependency=afterany:[^ ]*' | sed 's/^--dependency=afterany://'):"
+mids="$(grep '^  \[DRY-RUN\] .*: sbatch' <<< "$out" | awk '/\[DRY-RUN\] MultiSuSiE / {print "dry" NR}')"
+miss=""; for j in $mids; do [[ "$fdep" == *":${j}:"* ]] || miss+=" $j"; done
+[[ -n "$mids" && -z "$miss" ]] && ok "the finalise job waits on the MultiSuSiE plan jobs ($(echo $mids))" || bad "finalise does not wait on:${miss:- (no plan jobs)}"
+# the script itself: a dry run with no GWAS tables (nothing to fine-map) and a setting out of its domain
+out="$(cd /tmp && env "${SITE[@]}" GWAS_REPO="$C" GWAS_RESULTS="${W}/msus_results" DRY_RUN=1 bash "${C}/slurm/submit_multisusie.sh" efs 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] && has "$out" "excluded: K=0 < 2" && [[ ! -e "${W}/msus_results/multisusie" ]] \
+    && ok "submit_multisusie.sh without the trait's tables: K=0 < 2, exit 0, nothing written" || bad "no tables: rc=$rc $(tail -3 <<< "$out")"
+out="$(cd /tmp && env "${SITE[@]}" GWAS_REPO="$C" GWAS_RESULTS="${W}/msus_results" MSUS_L=0 DRY_RUN=1 bash "${C}/slurm/submit_multisusie.sh" efs 2>&1)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "MSUS_L" && ok "MSUS_L=0 refused before anything runs" || bad "MSUS_L=0: rc=$rc $(tail -3 <<< "$out")"
+out="$(cd /tmp && env "${SITE[@]}" GWAS_REPO="$C" bash "${C}/slurm/submit_multisusie.sh" efs nosuchstep 2>&1)"; rc=$?
+[[ $rc -eq 2 ]] && has "$out" "use plan, window or merge" && ok "an unknown step is refused (exit 2)" || bad "unknown step: rc=$rc $out"
+# the MultiSuSiE checks themselves (tests/test_multisusie.sh --fast), with a Python that imports MultiSuSiE: MSUS_PYTHON,
+# else this machine's python3 when it has it. The Cox simulation (sim_cox.py, ~1 min) runs in the full file only.
+MPY="${MSUS_PYTHON:-}"
+if [[ -z "$MPY" && -n "${REAL_PYTHON3}" ]] && "${REAL_PYTHON3}" -c 'import MultiSuSiE, numba' >/dev/null 2>&1; then MPY="${REAL_PYTHON3}"; fi
+if [[ -n "$MPY" ]]; then
+    MW="${W}/msus"; rm -rf "${MW:?}"
+    out="$(env -u GWAS_ENVS_DIR -u GWAS_SCRATCH -u FAKE_SLURM_DIR PATH="${PATH#"${C}/tests/fakes:"}" MSUS_PYTHON="$MPY" MSUS_ALLOW_SKIP=1 \
+           bash "${C}/tests/test_multisusie.sh" --fast "$MW" 2>&1)"; rc=$?
+    while IFS= read -r line; do
+        case "$line" in "  ok   "*) ok "multisusie: ${line#  ok   }" ;; "  FAIL "*) bad "multisusie: ${line#  FAIL }" ;; "  SKIP "*) echo "  (multisusie: ${line#  SKIP } skipped)" ;; esac
+    done <<< "$out"
+    [[ $rc -eq 0 ]] || has "$out" "  FAIL " || bad "tests/test_multisusie.sh exited $rc without a FAIL line: $(tail -3 <<< "$out")"
+    rm -rf "${MW:?}"
+else
+    echo "  (no Python with MultiSuSiE and numba here (set MSUS_PYTHON): tests/test_multisusie.sh skipped; run it where envs/gwas-py.yml is installed)"
 fi
 
 # ============================================================================

@@ -55,6 +55,7 @@ if [[ $parsable == 1 ]]; then echo "$id"; else echo "Submitted batch job $id"; f
 tasks=()
 if [[ -n "$array" ]]; then
     for part in ${array//,/ }; do
+        part="${part%%\%*}"                # a throttle (1-40%5) limits how many run at once: here they run one by one
         if [[ "$part" == *-* ]]; then tasks+=($(seq "${part%-*}" "${part#*-}")); else tasks+=("$part"); fi
     done
 else
