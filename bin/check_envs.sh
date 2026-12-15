@@ -38,7 +38,7 @@ done
 # SURVIVAL_RELATEDNESS=spagrm (SPAGRM, 2 Dec 2026).
 R_PACKAGES=(GENESIS SeqArray SeqVarTools SNPRelate GWASTools coxme survival metafor
             data.table R.utils optparse argparse qqman ggplot2 Matrix coloc susieR GRAB)
-PY_GWAS=(pandas numpy scipy)
+PY_GWAS=(pandas numpy scipy numba MultiSuSiE)   # numba + MultiSuSiE: bin/run_multisusie.py (fine-mapping)
 PY_LAI=(numpy pandas argparse contextlib gzip logging re os)   # Tractor's extract_tracts.py / extract_tracts_flare.py: stdlib only
 
 PY_CHECK='import importlib, sys
