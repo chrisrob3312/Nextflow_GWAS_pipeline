@@ -60,29 +60,33 @@ process COLOC_DIVERGENCE_ANALYSIS {
     ancestry_files <- strsplit("${ancestry_coloc_files}", " ")[[1]]
     ancestry_files <- ancestry_files[file.exists(ancestry_files)]
 
-    ancestry_results <- lapply(ancestry_files, function(f) {
-        tryCatch({
-            df <- read.table(f, header = TRUE, sep = "\\t", stringsAsFactors = FALSE)
-            # Extract ancestry from filename or metadata
-            ancestry <- gsub(".*\\\\.([A-Z]+)\\\\.coloc.*", "\\\\1", basename(f))
-            if (ancestry == basename(f)) ancestry <- "UNKNOWN"
-            df\$ancestry <- ancestry
-            df
-        }, error = function(e) NULL)
-    })
+    # 9 Dec 2026: <prefix>.coloc_susie.tsv (bin/run_colocalization.R) has PP4, not PP.H4.abf, so every
+    # filter below failed and the tryCatch turned each file into NULL: nothing was ever classified. A file
+    # that cannot be read now stops the task; a header-only file (no gene tested) is 0 rows. The ancestry
+    # is the second dot field of COLOC_RUN's prefix <id>.<ancestry>.<trait> (the old pattern wanted an
+    # upper-case field right before ".coloc" and gave UNKNOWN). Each QTL dataset stays its own locus.
+    read_coloc <- function(f, ancestry) {
+        df <- read.delim(f, stringsAsFactors = FALSE, check.names = FALSE, colClasses = "character")
+        if (!"PP.H4.abf" %in% names(df)) {
+            if (!"PP4" %in% names(df)) stop(f, ": no PP4 / PP.H4.abf column (it has: ", paste(names(df), collapse = ", "), ")")
+            df\$PP.H4.abf <- df\$PP4
+        }
+        if (!"dataset" %in% names(df)) df\$dataset <- rep("all", nrow(df))
+        df\$ancestry <- rep(ancestry, nrow(df))
+        df\$PP.H4.abf <- as.numeric(df\$PP.H4.abf)
+        df[, c("gene", "qtl_type", "dataset", "ancestry", "PP.H4.abf")]
+    }
+    ancestry_of <- function(f) sub("^[^.]+\\\\.([^.]+)\\\\..*\$", "\\\\1", basename(f))
 
-    ancestry_df <- bind_rows(ancestry_results[!sapply(ancestry_results, is.null)])
+    ancestry_df <- bind_rows(c(list(data.frame(gene = character(), qtl_type = character(), dataset = character(),
+                                               ancestry = character(), PP.H4.abf = numeric())),
+                               lapply(ancestry_files, function(f) read_coloc(f, ancestry_of(f)))))
 
     # =========================================================================
     # READ META-ANALYSIS RESULTS
     # =========================================================================
 
-    meta_df <- tryCatch({
-        read.table("${meta_coloc_file}", header = TRUE, sep = "\\t", stringsAsFactors = FALSE)
-    }, error = function(e) {
-        data.frame(gene = character(), qtl_type = character(), PP.H4.abf = numeric())
-    })
-    meta_df\$ancestry <- "META"
+    meta_df <- read_coloc("${meta_coloc_file}", "META")
 
     # =========================================================================
     # DEFINE COLOCALIZED LOCI
@@ -93,12 +97,12 @@ process COLOC_DIVERGENCE_ANALYSIS {
     # Get colocalized gene-QTL pairs by ancestry
     ancestry_coloc <- ancestry_df %>%
         filter(PP.H4.abf >= pp4_threshold) %>%
-        select(gene, qtl_type, ancestry, PP.H4.abf) %>%
+        select(gene, qtl_type, dataset, ancestry, PP.H4.abf) %>%
         distinct()
 
     meta_coloc <- meta_df %>%
         filter(PP.H4.abf >= pp4_threshold) %>%
-        select(gene, qtl_type, PP.H4.abf) %>%
+        select(gene, qtl_type, dataset, PP.H4.abf) %>%
         mutate(ancestry = "META") %>%
         distinct()
 
@@ -108,10 +112,10 @@ process COLOC_DIVERGENCE_ANALYSIS {
 
     # Create gene-QTL identifiers
     ancestry_coloc <- ancestry_coloc %>%
-        mutate(locus = paste(gene, qtl_type, sep = ":"))
+        mutate(locus = paste(gene, qtl_type, dataset, sep = "|"))
 
     meta_coloc <- meta_coloc %>%
-        mutate(locus = paste(gene, qtl_type, sep = ":"))
+        mutate(locus = paste(gene, qtl_type, dataset, sep = "|"))
 
     # Count how many ancestries show colocalization per locus
     ancestry_counts <- ancestry_coloc %>%
@@ -147,20 +151,20 @@ process COLOC_DIVERGENCE_ANALYSIS {
 
     # Shared colocalizations (universal mechanisms)
     shared_out <- shared_loci %>%
-        separate(locus, into = c("gene", "qtl_type"), sep = ":", remove = FALSE) %>%
+        separate(locus, into = c("gene", "qtl_type", "dataset"), sep = "\\\\|", remove = FALSE) %>%
         left_join(meta_coloc %>% select(locus, PP.H4.abf) %>% rename(meta_pp4 = PP.H4.abf), by = "locus")
 
     write.table(shared_out, "${trait}.shared_coloc.tsv", sep = "\\t", row.names = FALSE, quote = FALSE)
 
     # Divergent colocalizations (population-specific)
     divergent_out <- divergent_loci %>%
-        separate(locus, into = c("gene", "qtl_type"), sep = ":", remove = FALSE)
+        separate(locus, into = c("gene", "qtl_type", "dataset"), sep = "\\\\|", remove = FALSE)
 
     write.table(divergent_out, "${trait}.divergent_coloc.tsv", sep = "\\t", row.names = FALSE, quote = FALSE)
 
     # Meta-only colocalizations
     meta_only_out <- meta_only_loci %>%
-        separate(locus, into = c("gene", "qtl_type"), sep = ":", remove = FALSE)
+        separate(locus, into = c("gene", "qtl_type", "dataset"), sep = "\\\\|", remove = FALSE)
 
     write.table(meta_only_out, "${trait}.meta_only_coloc.tsv", sep = "\\t", row.names = FALSE, quote = FALSE)
 
@@ -283,27 +287,28 @@ process COLOC_ANCESTRY_HEATMAP {
     coloc_files <- strsplit("${coloc_files}", " ")[[1]]
     coloc_files <- coloc_files[file.exists(coloc_files)]
 
+    # 9 Dec 2026: the coloc tables have PP4 (not PP.H4.abf) and a dataset column; a file that cannot be read
+    # stops the task (it was dropped silently, and the heatmap said "No colocalization data"). The analysis
+    # label is the second dot field of COLOC_RUN's prefix <id>.<ancestry>.<trait> (META for the meta GWAS)
     all_results <- lapply(coloc_files, function(f) {
-        tryCatch({
-            df <- read.table(f, header = TRUE, sep = "\\t", stringsAsFactors = FALSE)
-            # Extract ancestry/analysis type from filename
-            if (grepl("meta", tolower(basename(f)))) {
-                analysis <- "META"
-            } else {
-                analysis <- gsub(".*\\\\.([A-Z]+)\\\\.coloc.*", "\\\\1", basename(f))
-                if (analysis == basename(f)) analysis <- "UNKNOWN"
-            }
-            df\$analysis <- analysis
-            df
-        }, error = function(e) NULL)
+        df <- read.delim(f, stringsAsFactors = FALSE, check.names = FALSE, colClasses = "character")
+        if (!"PP.H4.abf" %in% names(df)) {
+            if (!"PP4" %in% names(df)) stop(f, ": no PP4 / PP.H4.abf column (it has: ", paste(names(df), collapse = ", "), ")")
+            df\$PP.H4.abf <- df\$PP4
+        }
+        if (!"dataset" %in% names(df)) df\$dataset <- rep("all", nrow(df))
+        df\$analysis <- rep(sub("^[^.]+\\\\.([^.]+)\\\\..*\$", "\\\\1", basename(f)), nrow(df))
+        df\$PP.H4.abf <- as.numeric(df\$PP.H4.abf)
+        df[, c("gene", "qtl_type", "dataset", "analysis", "PP.H4.abf")]
     })
 
-    combined <- bind_rows(all_results[!sapply(all_results, is.null)])
+    combined <- bind_rows(all_results)
+    if (nrow(combined) == 0) cat("No gene was tested in any of", length(coloc_files), "coloc table(s): the PP4 matrix is header-only\\n")
 
-    if (nrow(combined) > 0 && "PP.H4.abf" %in% colnames(combined)) {
+    if (nrow(combined) > 0) {
         # Create gene-QTL x ancestry matrix of PP4 values
         pp4_wide <- combined %>%
-            mutate(locus = paste(gene, qtl_type, sep = ":")) %>%
+            mutate(locus = paste(gene, qtl_type, dataset, sep = "|")) %>%
             select(locus, analysis, PP.H4.abf) %>%
             group_by(locus, analysis) %>%
             summarize(PP4 = max(PP.H4.abf), .groups = "drop") %>%
@@ -337,10 +342,10 @@ process COLOC_ANCESTRY_HEATMAP {
         dev.off()
     } else {
         # Empty outputs
-        write.table(data.frame(), "${trait}.coloc_pp4_matrix.tsv", sep = "\\t")
+        writeLines("locus", "${trait}.coloc_pp4_matrix.tsv")   # header only: no gene tested (log line above)
         pdf("${trait}.coloc_ancestry_heatmap.pdf", width = 8, height = 6)
         plot.new()
-        text(0.5, 0.5, "No colocalization data", cex = 2)
+        text(0.5, 0.5, "No gene was tested (every coloc table is header-only)", cex = 1.4)
         dev.off()
     }
 

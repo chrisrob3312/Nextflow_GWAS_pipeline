@@ -1,23 +1,35 @@
 #!/bin/bash
 #SBATCH --job-name=tractor_inputs
 #SBATCH --array=1-22
-#SBATCH --partition=normal
 #SBATCH --time=8:00:00
 #SBATCH --mem=32G
 #SBATCH --cpus-per-task=4
-#SBATCH --output=logs/tractor_inputs_%A_%a.out
-#SBATCH --error=logs/tractor_inputs_%A_%a.err
+# --partition, --account, --output and --error come from the sbatch command line
 
 # ============================================================================
-# STEP 0b: Tractor inputs per stratum x chromosome
+# NOT CALLED BY slurm/submit_full_pipeline.sh. The SLURM route to the Tractor files is
+# steps 0b-0d there (CP-16, RUN_TRACTOR_PREP=true): slurm/submit_la_extract.sh
+# (bin/la_to_tractor.sh, from the bundle's local ancestry) then slurm/submit_tractor_layout.sh
+# (per stratum). This script came with the base branch's Tractor tools (7 Dec 2026) and is kept
+# as a by-hand helper only. As written it does not fit this repo's SLURM chassis:
+#   - it finds the repo from its own path, which under sbatch is Slurm's spool copy (the chassis
+#     scripts use GWAS_REPO / SLURM_SUBMIT_DIR), so a plain sbatch stops at the 'source' line;
+#   - it activates no environment (extract_tractor_tracts.py needs a Python with numpy, and both
+#     scripts must be on PATH); give --partition, --account, --output and --error to sbatch;
+#   - it reads data/lai/chr<N>.{msp.tsv,anc.vcf.gz} and data/vcf/<stratum>/chr<N>.vcf.gz, which
+#     nothing in the chassis writes, and fixes each stratum's ancestries (AAC: EUR,AFR; else
+#     EUR,AFR,AMR) instead of reading its ancestries.txt (step 0c).
+# Its output names are the repo's one convention (as bin/la_to_tractor.sh writes them).
+# ============================================================================
+# Tractor inputs per stratum x chromosome (by hand)
 # ============================================================================
 # Local ancestry comes from the genotyping pipeline:
 #   RFMix v2 (default)  data/lai/chr<N>.msp.tsv
 #   FLARE               data/lai/chr<N>.anc.vcf.gz   (converted here to .msp.tsv)
 # Phased genotypes per stratum:  data/vcf/<stratum>/chr<N>.vcf.gz
 # Output (read by submit_gwas_array.sh / Tractor-GENESIS, PRS LA-partial, GxG):
-#   data/tractor/<stratum>/chr<N>.ancdose.<anc>.tsv.gz
-#   data/tractor/<stratum>/chr<N>.hapcount.<anc>.tsv.gz
+#   data/tractor/<stratum>/chr<N>.dosage.<anc>.txt.gz
+#   data/tractor/<stratum>/chr<N>.hapcount.<anc>.txt.gz
 #
 # Usage:
 #   sbatch prepare_tractor_inputs.sh <stratum> [rfmix|flare]
@@ -68,4 +80,4 @@ extract_tractor_tracts.py \
     --populations "${ANCESTRIES}" \
     --output-prefix "${OUT_DIR}/chr${CHR}"
 
-echo "Tractor inputs ready: ${OUT_DIR}/chr${CHR}.{ancdose,hapcount}.{$(echo ${ANCESTRIES} | tr ',' ',')}.tsv.gz"
+echo "Tractor inputs ready: ${OUT_DIR}/chr${CHR}.{dosage,hapcount}.{${ANCESTRIES}}.txt.gz"

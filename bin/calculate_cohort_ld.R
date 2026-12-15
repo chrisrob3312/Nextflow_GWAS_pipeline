@@ -252,9 +252,11 @@ calculate_ld_matrix <- function(gds, samples, chr, start, end, window_kb, r2_thr
     # Use sparse representation
     # Only store r2 > threshold and within window
 
+    # The SIGNED correlation r is stored (9 Dec 2026: r^2 was, and coloc.susie / SuSiE-RSS need r: with r^2
+    # every negative correlation came out positive). Pairs with r^2 below r2_threshold are stored as 0.
     ld_i <- integer()
     ld_j <- integer()
-    ld_r2 <- numeric()
+    ld_r <- numeric()
 
     for (i in 1:(n_var - 1)) {
         # Find variants within window
@@ -281,7 +283,7 @@ calculate_ld_matrix <- function(gds, samples, chr, start, end, window_kb, r2_thr
             if (r2 >= r2_threshold) {
                 ld_i <- c(ld_i, i)
                 ld_j <- c(ld_j, j)
-                ld_r2 <- c(ld_r2, r2)
+                ld_r <- c(ld_r, r)
             }
         }
     }
@@ -290,7 +292,7 @@ calculate_ld_matrix <- function(gds, samples, chr, start, end, window_kb, r2_thr
     ld_sparse <- Matrix::sparseMatrix(
         i = c(ld_i, ld_j),
         j = c(ld_j, ld_i),
-        x = c(ld_r2, ld_r2),
+        x = c(ld_r, ld_r),
         dims = c(n_var, n_var),
         symmetric = TRUE
     )
@@ -310,6 +312,7 @@ calculate_ld_matrix <- function(gds, samples, chr, start, end, window_kb, r2_thr
 
     list(
         ld_matrix = ld_sparse,
+        value = "r",            # signed correlation of the ref-allele dosages (the same r as of the alt's)
         variants = var_info,
         n_samples = length(samples),
         region = paste0(chr, ":", min(pos), "-", max(pos))
@@ -394,7 +397,7 @@ for (grp in names(results)) {
             ld_df <- ld_df[ld_df$i < ld_df$j, ]  # Upper triangle only
             ld_df$snp1 <- ld_data$variants$var_id[ld_df$i]
             ld_df$snp2 <- ld_data$variants$var_id[ld_df$j]
-            ld_df$r <- sqrt(ld_df$x)
+            ld_df$r <- ld_df$x            # signed r (was sqrt(r^2), which lost the sign)
 
             ld_file <- paste0(out_base, ".ld.tsv.gz")
             fwrite(ld_df[, .(snp1, snp2, r)], ld_file, sep = "\t", compress = "gzip")
@@ -403,10 +406,20 @@ for (grp in names(results)) {
         } else if (opt$format == "coloc") {
             # Coloc format: needs full LD matrix as RDS
             ld_file <- paste0(out_base, ".ld.rds")
+            # bin/run_colocalization.R (ld_prepare in bin/coloc_match.R) matches these rows to the GWAS by
+            # chr:pos and ref/alt and orients the signs to the GWAS effect allele. 9 Dec 2026: only `snps`
+            # (SeqArray variant.id indices, which no GWAS ID matches) and pos were written, and LD held r^2
+            M <- as.matrix(ld_data$ld_matrix)
+            vkey <- paste(ld_data$variants$chr, ld_data$variants$pos, ld_data$variants$ref, ld_data$variants$alt, sep = ":")
+            dimnames(M) <- list(vkey, vkey)
             saveRDS(list(
-                LD = as.matrix(ld_data$ld_matrix),
+                LD = M,
+                value = "r",
                 snps = ld_data$variants$var_id,
+                chr = as.character(ld_data$variants$chr),
                 pos = ld_data$variants$pos,
+                ref = ld_data$variants$ref,
+                alt = ld_data$variants$alt,
                 n = ld_data$n_samples
             ), ld_file)
             cat("  Written:", ld_file, "\n")

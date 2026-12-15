@@ -22,8 +22,17 @@ process COLOC_RUN {
     val p2
     val p12
 
+    // 9 Dec 2026: every table below is written on every run (header only when empty, with a log line), so
+    // a GWAS with no testable gene no longer fails the task; the raw coloc output is kept in full
+    // (cs_pairs: every coloc summary row; snp_pp: SNP.PP.H4 per SNP), with the genes not tested and why
+    // (skipped) and the per-gene variant matching counts (variant_match)
     output:
     tuple val(meta), path("${prefix}.coloc_susie.tsv"),          emit: coloc_susie
+    tuple val(meta), path("${prefix}.coloc_susie.cs_pairs.tsv"), emit: coloc_cs_pairs
+    tuple val(meta), path("${prefix}.coloc_susie.snp_pp.tsv"),   emit: coloc_snp_pp
+    tuple val(meta), path("${prefix}.coloc_skipped.tsv"),        emit: coloc_skipped
+    tuple val(meta), path("${prefix}.coloc_variant_match.tsv"),  emit: coloc_variant_match
+    tuple val(meta), path("${prefix}.coloc_errors.tsv"),         emit: coloc_errors, optional: true
     tuple val(meta), path("${prefix}.hyprcoloc.tsv"),            emit: hyprcoloc, optional: true
     tuple val(meta), path("${prefix}.opera.tsv"),                emit: opera, optional: true
     tuple val(meta), path("${prefix}.opera.significant.tsv"),    emit: opera_significant, optional: true
@@ -37,21 +46,29 @@ process COLOC_RUN {
     prefix = task.ext.prefix ?: "${meta.id ?: meta.trait}.${meta.ancestry ?: meta.analysis_type ?: 'meta'}.${meta.trait}"
     def ld_arg = ld_matrix ? "--ld ${ld_matrix}" : ''
     def s_arg  = meta.case_prop ? "--gwas_s ${meta.case_prop}" : ''
+    // OWNER DECISION, open: the coloc trait type of a survival (time-to-event) GWAS. Current behaviour kept:
+    // anything not binary runs as quant; the task log says so for a survival trait
     def gtype  = meta.binary ? 'cc' : 'quant'
+    def surv_note = meta.survival ? "echo 'NOTE: ${meta.trait} is a survival trait; coloc runs it as --gwas_type quant (current behaviour). Which coloc trait type a survival GWAS should take is an open owner decision.' >&2" : ''
+    // a sample size left unset (null) is not passed: run_colocalization.R then refuses with a message, or reads
+    // the QTL table's own n column (it used to receive the string "null")
+    def gn_arg = (gwas_n != null && "${gwas_n}" != 'null') ? "--gwas_n ${gwas_n}" : ''
+    def qn_arg = (qtl_n  != null && "${qtl_n}"  != 'null') ? "--qtl_n ${qtl_n}"  : ''
     // stage pooled QTL files as <type>.harmonized.tsv.gz (what the script expects)
     def stage = [qtl_files instanceof List ? qtl_files : [qtl_files], qtl_types instanceof List ? qtl_types : [qtl_types]]
         .transpose().collect { f, t -> "ln -sf \$(readlink -f ${f}) qtl/${t}.harmonized.tsv.gz" }.join('\n    ')
     """
     mkdir -p qtl
     ${stage}
+    ${surv_note}
 
     run_colocalization.R \\
         --gwas ${gwas} \\
-        --gwas_n ${gwas_n} \\
+        ${gn_arg} \\
         --gwas_type ${gtype} \\
         ${s_arg} \\
         --qtl_dir qtl \\
-        --qtl_n ${qtl_n} \\
+        ${qn_arg} \\
         --qtl_types ${(qtl_types instanceof List ? qtl_types : [qtl_types]).join(',')} \\
         --methods coloc_susie,hyprcoloc,opera \\
         --run_opera \\
@@ -99,13 +116,19 @@ process COLOC_COMBINE {
     #!/usr/bin/env Rscript
     library(data.table)
 
-    load_set <- function(pattern, method) {
+    # The method label goes in `method`. coloc_susie.tsv has a method column of its own (coloc.susie, or
+    # coloc.abf and why): it is kept as method_detail (9 Dec 2026: d[, method := method] read the file's
+    # column, not the label, so coloc.susie and coloc.abf rows of one gene counted as two methods)
+    load_set <- function(pattern, label) {
         fs <- list.files("results", pattern = pattern, full.names = TRUE)
         if (length(fs) == 0) return(data.table())
         rbindlist(lapply(fs, function(f) {
-            d <- fread(f); d[, method := method]
-            d[, source_file := basename(f)]
-            d[, stratum := sub("^[^.]+\\\\.([^.]+)\\\\..*\$", "\\\\1", basename(f))]
+            d <- fread(f)
+            if ("method" %in% names(d)) setnames(d, "method", "method_detail")
+            # set(), not d[, method := label]: inside j a column named label or f would be read instead
+            set(d, j = "method", value = rep(label, nrow(d)))
+            set(d, j = "source_file", value = rep(basename(f), nrow(d)))
+            set(d, j = "stratum", value = rep(sub("^[^.]+\\\\.([^.]+)\\\\..*\$", "\\\\1", basename(f)), nrow(d)))
             d
         }), fill = TRUE)
     }
@@ -122,8 +145,18 @@ process COLOC_COMBINE {
 
     fwrite(all, "${prefix}.coloc_combined.tsv", sep = "\\t")
 
+    # A HyPrColoc row tests one gene across several QTL types: its qtl_type is ';'-joined (eqtl;sqtl).
+    # For the consensus it counts once under each of them, so it meets that gene's coloc_susie / opera rows
+    # (9 Dec 2026: HyPrColoc had no qtl_type, landed in an NA row of its own, and never added to n_methods).
+    # The combined table above keeps the raw row.
+    qt <- as.character(all[["qtl_type"]])
+    parts <- strsplit(qt, ";", fixed = TRUE)
+    parts[lengths(parts) == 0] <- list(NA_character_)
+    byqt <- all[rep(seq_len(nrow(all)), lengths(parts))]
+    if (nrow(byqt) > 0) byqt[, qtl_type := trimws(unlist(parts))]
+
     # Consensus per gene x QTL type: how many methods / strata support it
-    cons <- all[!is.na(gene), .(
+    cons <- byqt[!is.na(gene), .(
         n_methods = length(unique(method)),
         methods = paste(sort(unique(method)), collapse = ";"),
         n_strata = length(unique(stratum)),
@@ -139,7 +172,7 @@ process COLOC_COMBINE {
     setorder(cons, -n_methods, -max_pp4, na.last = TRUE)
     fwrite(cons, "${prefix}.coloc_consensus.tsv", sep = "\\t")
 
-    comp <- all[, .(n_genes = length(unique(gene)),
+    comp <- byqt[, .(n_genes = length(unique(gene)),
                     n_significant = sum(PP4 >= 0.8 | posterior_prob >= 0.8 | smr_p < 0.05, na.rm = TRUE)),
                 by = .(method, stratum, qtl_type)]
     fwrite(comp, "${prefix}.method_comparison.tsv", sep = "\\t")

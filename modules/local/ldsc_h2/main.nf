@@ -12,7 +12,7 @@ process LDSC_H2 {
     path ld_reference_dir
 
     output:
-    tuple val(meta), path("${prefix}.h2.log"), emit: h2
+    tuple val(meta), path("${prefix}.h2.log"), emit: h2              // LDSC's own log, as written
     tuple val(meta), path("${prefix}.h2_results.tsv"), emit: results
     path "versions.yml", emit: versions
 
@@ -23,35 +23,35 @@ process LDSC_H2 {
     def args = task.ext.args ?: ''
     prefix = task.ext.prefix ?: "${meta.id}.${meta.ancestry}.${meta.trait}"
     def ancestry_ld = meta.ancestry ?: 'EUR'
+    // Liability scale for a binary trait: --samp-prev / --pop-prev when both are given (one value, or
+    // ANCESTRY=value pairs: 'EUR=0.3,AFR=0.25'); without them the h2 is on the observed scale only (logged)
+    def prevOf = { v -> if (!v) return ''; def s = v.toString(); if (!s.contains('=')) return s
+                        def hit = s.split(',').collect { it.trim() }.find { it.startsWith("${ancestry_ld}=") }
+                        hit ? hit.split('=', 2)[1] : '' }
+    def samp_prev = meta.binary ? prevOf(params.ldsc_samp_prev) : ''
+    def pop_prev  = meta.binary ? prevOf(params.ldsc_pop_prev) : ''
+    def prev_args = (samp_prev && pop_prev) ? "--samp-prev ${samp_prev} --pop-prev ${pop_prev}" : ''
+    def prev_note = !meta.binary ? '' : (prev_args ? "liability scale: --samp-prev ${samp_prev} --pop-prev ${pop_prev}" :
+                    "binary trait without ldsc_samp_prev / ldsc_pop_prev for ${ancestry_ld}: h2 on the observed scale only (no liability-scale h2)")
+    def prev_echo = prev_note ? "echo 'LDSC_H2: ${prev_note}'" : ''
     """
-    # LDSC heritability estimation
-    # Uses LD Score regression to estimate SNP-heritability
+    # LD Score regression SNP-heritability. The LD scores must match this GWAS's ancestry
+    if ! ls ${ld_reference_dir}/${ancestry_ld}/ld.*l2.ldscore* >/dev/null 2>&1; then
+        echo "ERROR: LDSC_H2: no LD scores for ancestry ${ancestry_ld}: expected ${ld_reference_dir}/${ancestry_ld}/ld.<chr>.l2.ldscore.gz and weights.<chr>.l2.ldscore.gz (params.ld_reference_dir/<ANCESTRY>/)" >&2
+        exit 1
+    fi
+    ${prev_echo}
 
     ldsc.py \\
         --h2 ${munged_sumstats} \\
         --ref-ld-chr ${ld_reference_dir}/${ancestry_ld}/ld. \\
         --w-ld-chr ${ld_reference_dir}/${ancestry_ld}/weights. \\
         --out ${prefix}.h2 \\
+        ${prev_args} \\
         $args
 
-    # Parse results to TSV
-    python3 << 'PYEOF'
-import re
-
-with open("${prefix}.h2.log", 'r') as f:
-    log = f.read()
-
-h2 = re.search(r'Total Observed scale h2: ([0-9.]+) \\(([0-9.]+)\\)', log)
-intercept = re.search(r'Intercept: ([0-9.]+) \\(([0-9.]+)\\)', log)
-lambda_gc = re.search(r'Lambda GC: ([0-9.]+)', log)
-mean_chi2 = re.search(r'Mean Chi\\^2: ([0-9.]+)', log)
-
-with open("${prefix}.h2_results.tsv", 'w') as f:
-    f.write("trait\\tancestry\\th2\\th2_se\\tintercept\\tintercept_se\\tlambda_gc\\tmean_chi2\\n")
-    f.write(f"${meta.trait}\\t${meta.ancestry}\\t{h2.group(1) if h2 else 'NA'}\\t{h2.group(2) if h2 else 'NA'}\\t")
-    f.write(f"{intercept.group(1) if intercept else 'NA'}\\t{intercept.group(2) if intercept else 'NA'}\\t")
-    f.write(f"{lambda_gc.group(1) if lambda_gc else 'NA'}\\t{mean_chi2.group(1) if mean_chi2 else 'NA'}\\n")
-PYEOF
+    # One-row table from LDSC's log (negative and scientific values kept as printed; the log is published too)
+    ldsc_helpers.py parse-h2 --log ${prefix}.h2.log --trait ${meta.trait} --ancestry ${meta.ancestry} --output ${prefix}.h2_results.tsv
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":

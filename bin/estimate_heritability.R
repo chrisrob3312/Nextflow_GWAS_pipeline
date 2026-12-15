@@ -120,6 +120,15 @@ opt <- parse_args(OptionParser(
     description = "Estimate SNP heritability with ancestry-aware methods"
 ))
 
+# run_checked(cmd, what, ...): run a shell command and stop when it exits non-zero (30 Nov 2026: the
+# exit status of system() was not checked, so a failed external tool let the script go on, reading
+# whatever files were or were not there)
+run_checked <- function(cmd, what, ...) {
+    rc <- system(cmd, ...)
+    if (!identical(as.integer(rc), 0L)) stop(what, " failed (exit ", rc, "): ", cmd, call. = FALSE)
+    invisible(0L)
+}
+
 cat("\n")
 cat("╔══════════════════════════════════════════════════════════════════╗\n")
 cat("║              Heritability Estimation Pipeline                    ║\n")
@@ -158,7 +167,7 @@ run_ldsc <- function(sumstats, ld_scores, output_prefix) {
     )
 
     cat("  Munging summary statistics...\n")
-    system(munge_cmd, ignore.stdout = !opt$verbose)
+    run_checked(munge_cmd, "LDSC munge_sumstats", ignore.stdout = !opt$verbose)
 
     # Run h2 estimation
     h2_cmd <- paste(
@@ -170,7 +179,7 @@ run_ldsc <- function(sumstats, ld_scores, output_prefix) {
     )
 
     cat("  Estimating heritability...\n")
-    system(h2_cmd, ignore.stdout = !opt$verbose)
+    run_checked(h2_cmd, "LDSC --h2", ignore.stdout = !opt$verbose)
 
     # Parse results
     log_file <- paste0(output_prefix, ".log")
@@ -292,7 +301,7 @@ run_greml <- function(grm, phenotype, trait, covariates, output_prefix) {
     }
 
     cat("  Running GREML analysis...\n")
-    system(cmd, ignore.stdout = !opt$verbose)
+    run_checked(cmd, "GCTA GREML", ignore.stdout = !opt$verbose)
 
     # Parse results
     hsq_file <- paste0(output_prefix, ".hsq")
@@ -341,7 +350,7 @@ run_bolt_reml <- function(plink, phenotype, trait, output_prefix) {
     )
 
     cat("  Running BOLT-REML...\n")
-    system(cmd)
+    run_checked(cmd, "BOLT-REML")
 
     # Parse results from log
     log_file <- paste0(output_prefix, ".bolt.log")
@@ -381,7 +390,7 @@ estimate_rg_popcorn <- function(sumstats1, sumstats2, ld_scores1, ld_scores2, ou
         "-o", output_prefix
     )
 
-    system(cmd, ignore.stdout = !opt$verbose)
+    run_checked(cmd, "Popcorn", ignore.stdout = !opt$verbose)
 
     # Parse results
     # Popcorn outputs rg and significance
@@ -417,7 +426,7 @@ estimate_rg_ldsc <- function(sumstats1, sumstats2, output_prefix) {
         "--out", paste0(output_prefix, ".rg")
     )
 
-    system(cmd, ignore.stdout = !opt$verbose)
+    run_checked(cmd, "LDSC --rg", ignore.stdout = !opt$verbose)
 
     # Parse results
     log_file <- paste0(output_prefix, ".rg.log")

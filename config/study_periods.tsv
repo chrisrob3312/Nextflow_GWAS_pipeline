@@ -1,0 +1,24 @@
+# Enrolment periods of this study's four study groups (study_group of phenotypes.tsv), 2 Dec 2026.
+# Used only to choose which study a study with too few events merges into (COX_STUDY_TERM,
+# MIN_EVENTS_PER_STUDY, STUDY_MERGE_OVERLAP; docs/WORKFLOW.md section 3). Both ends are included.
+# Every trial opened in 2000 or later and enrols at diagnosis, so its children were all diagnosed from
+# 2000 on; REDIAL is the one study group that needs the year-of-diagnosis filter (in the phenotype file).
+#
+# COG_P9900: COG P9904 (NCT00005585) and P9905 (NCT00005596) opened April 2000 and P9906 (NCT00005603)
+#   March 2000 (ClinicalTrials.gov). The end year is inferred, not taken from a paper: P9906 accrued for
+#   about 3 years (to ~2003; AALL0232 replaced it in January 2004) and P9904/P9905 until AALL0331 opened
+#   in April 2005 (primary completion: P9905 July 2005, P9906 September 2005). Check against the trial reports.
+# COG_AALL0232_0331: AALL0232 January 2004 to January 2011 (Larsen et al. 2016, J Clin Oncol,
+#   doi:10.1200/JCO.2015.62.4544); AALL0331 April 2005 to 2010 (NCT00103285; Mattano et al. 2021,
+#   J Clin Oncol, doi:10.1200/JCO.20.02370).
+# SJ_TXV: St. Jude Total Therapy XV, June 2000 to October 2007 (Pui et al. 2009, N Engl J Med,
+#   doi:10.1056/NEJMoa0900386).
+# REDIAL: years of diagnosis from 2000 (the study's filter) to the last year in REDIAL's data: 2025, the
+#   owner's tentative value (2 Dec 2026); set it to the last diagnosis year in the phenotype file when known.
+# COG_AALL0232_0331: the owner confirmed (2 Dec 2026) that the second COG trial is AALL0331.
+# Smoke tests on the toy data (study groups REDIAL and COG) use config/study_periods.smoke.tsv instead.
+study_group	enrol_start	enrol_end	note
+COG_P9900	2000-03	2005-04	P9904/P9905/P9906; end inferred (see above)
+COG_AALL0232_0331	2004-01	2011-01	AALL0232 2004-01..2011-01; AALL0331 2005-04..2010
+SJ_TXV	2000-06	2007-10	Total Therapy XV
+REDIAL	2000	2025	end year tentative (owner, 2 Dec 2026): the last diagnosis year in the data, to confirm

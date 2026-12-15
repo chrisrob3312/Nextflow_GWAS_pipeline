@@ -23,19 +23,22 @@ include { SPA_COX_STEP1       } from '../../modules/local/spa_cox'
 include { SPA_COX_STEP2       } from '../../modules/local/spa_cox'
 include { TRACTOR_EXTRACT_TRACTS } from '../../modules/local/tractor'
 include { TRACTOR_GENESIS     } from '../../modules/local/tractor_genesis_adapter'
+include { UNRELATED_SET       } from '../../modules/local/unrelated_set'
 include { GWAS_FILTER         } from '../../modules/local/gwas_filter'
 include { CLUMP_REGIONS       } from '../../modules/local/clump_regions'
 include { PLINK2_TO_GDS       } from '../../modules/local/plink2_to_gds'
 include { PLINK_TO_VCF        } from '../../modules/local/format_conversion'
 include { MERGE_PLINK_FILES   } from '../../modules/local/format_conversion'
 include { VALIDATE_GWAS_INPUT } from '../../modules/local/validation'
+include { COMMON_PRACTICE_GWAS } from '../../modules/local/common_practice'
+include { COMMON_PRACTICE_META } from '../../modules/local/common_practice'
 
 workflow GWAS_WORKFLOW {
     take:
     ch_genotypes       // channel: [ meta, bed, bim, fam ] (meta includes ancestry, trait)
     ch_phenotypes      // channel: [ meta, phenotype_file ]
     covariate_cols     // value: covariate column names
-    gwas_tool          // value: 'regenie', 'saige', 'bolt-lmm', 'plink2', 'genesis'
+    gwas_tool          // value: 'regenie', 'saige', 'bolt-lmm', 'plink2', 'genesis', 'common_practice'
     gwas_model         // value: 'additive', 'dominant', 'recessive'
     kinship_matrix     // path: kinship/GRM matrix (optional, for GENESIS)
     run_tractor        // boolean: run Tractor for admixed populations
@@ -45,6 +48,8 @@ workflow GWAS_WORKFLOW {
     survival_analysis  // boolean: run survival/time-to-event analysis
     time_col           // value: time column for survival analysis
     event_col          // value: event column for survival analysis
+    survival_relatedness // value: auto | unrelated | frailty | spagrm (RL-4: as the SLURM path's SURVIVAL_RELATEDNESS)
+    unrelated_kinship  // path: PC-Relate kinship, scaleKin = 1, that chooses each analysis's unrelated set, or []
 
     main:
     ch_versions = Channel.empty()
@@ -52,6 +57,9 @@ workflow GWAS_WORKFLOW {
     ch_tractor_results = Channel.empty()
     ch_tractor_dosages = Channel.empty()
     ch_survival_results = Channel.empty()
+    ch_cp_pooled = Channel.empty()
+    ch_tractor_null_models = Channel.empty()
+    ch_tractor_vcfs = Channel.empty()
 
     // =========================================================================
     // INPUT VALIDATION
@@ -173,6 +181,39 @@ workflow GWAS_WORKFLOW {
         ch_gwas_results = BOLT_LMM.out.summary_stats
         ch_versions = ch_versions.mix(BOLT_LMM.out.versions)
 
+    } else if (gwas_tool == 'common_practice') {
+        // The COMMON-PRACTICE engine (10 Dec 2026; docs/COMMON_PRACTICE_2X2.md): per stratum, SAIGE (binary /
+        // quantitative; meta.model or meta.binary) or SPACox (meta.model == 'survival', time_col / event_col), with
+        // params.cp_covariates + params.cp_n_pcs PCs within the stratum; then per trait the fixed-effect IVW across
+        // strata (meta_analyze_strata.R --se_source params.cp_meta_se). Same columns as our engine's tables.
+        // the SAIGE image has no SPACox: a survival trait needs params.cp_spacox_container (refused here, not per task)
+        ch_cp_input = ch_gwas_input.map { row ->
+            if (row[0].model == 'survival' && !params.cp_spacox_container)
+                error("gwas_tool 'common_practice': trait ${row[0].trait} is time-to-event, and the SAIGE image has no SPACox; " +
+                      "set params.cp_spacox_container to an image with R, survival, SPACox and plink2")
+            row
+        }
+        COMMON_PRACTICE_GWAS(
+            ch_cp_input,
+            params.cp_covariates,
+            params.cp_n_pcs,
+            time_col ?: '',
+            event_col ?: ''
+        )
+        ch_gwas_results = COMMON_PRACTICE_GWAS.out.sumstats
+        ch_versions = ch_versions.mix(COMMON_PRACTICE_GWAS.out.versions)
+
+        ch_cp_meta_input = COMMON_PRACTICE_GWAS.out.sumstats
+            .map { meta, ss -> [[trait: meta.trait], meta.ancestry, ss] }
+            .groupTuple(by: 0)
+
+        COMMON_PRACTICE_META(
+            ch_cp_meta_input,
+            params.cp_meta_se
+        )
+        ch_cp_pooled = COMMON_PRACTICE_META.out.meta_results
+        ch_versions = ch_versions.mix(COMMON_PRACTICE_META.out.versions)
+
     } else if (gwas_tool == 'plink2') {
         PLINK2_GWAS(
             ch_gwas_input,
@@ -268,6 +309,8 @@ workflow GWAS_WORKFLOW {
             'tractor'
         )
 
+        ch_tractor_vcfs = PLINK_TO_VCF.out.vcf     // the genotypes each Tractor analysis tested: MultiSuSiE's in-sample LD
+
         ch_tractor_extract_input = PLINK_TO_VCF.out.vcf
             .join(ch_tractor_groups.map { meta, bed, bim, fam, la -> [meta, la] })
             .map { meta, vcf, vcf_idx, la_files -> [meta, vcf, la_files] }
@@ -278,19 +321,61 @@ workflow GWAS_WORKFLOW {
             tractor_lat_pops
         )
         ch_versions = ch_versions.mix(TRACTOR_EXTRACT_TRACTS.out.versions.first())
-        ch_tractor_dosages = TRACTOR_EXTRACT_TRACTS.out.ancestry_dosages   // reused by PRS (LA partial scores) and GxG
+        ch_tractor_dosages = TRACTOR_EXTRACT_TRACTS.out.ancestry_dosages   // reused by PRS (LA partial scores); GxG's local-ancestry mode is not wired (docs/WORKFLOW.md section 11)
 
-        // Tractor-GENESIS for every trait: binary, quantitative and time-to-event
+        // The survival traits' unrelated set of each analysis (each Tractor group: AAC, LATINO), and the model it
+        // implies, with the same script and rules as the SLURM path's step 1a (RL-4, 1 Dec 2026): one UNRELATED_SET per
+        // group, whatever the number of survival traits; frailty and spagrm choose no set
+        ch_relatedness = Channel.empty()
+        // the binary traits (2 Dec 2026, binary_relatedness auto | unrelated) read the same sets and their own decision
+        def bin_sets = params.binary_relatedness != 'grm'
+        if (!(survival_relatedness in ['frailty', 'spagrm']) || bin_sets) {
+            ch_unrel_in = ch_tractor_groups
+                .filter { meta, bed, bim, fam, la -> (meta.survival && !(survival_relatedness in ['frailty', 'spagrm'])) || (meta.binary && bin_sets) }
+                .map { meta, bed, bim, fam, la -> [[group: meta.tractor_group], bed, bim, fam] }
+                .unique { it[0].group }
+            UNRELATED_SET(
+                ch_unrel_in,
+                ch_phenotypes.map { meta, pheno -> pheno }.first(),
+                unrelated_kinship,
+                survival_relatedness in ['auto', 'unrelated'] ? survival_relatedness : 'none'   // the survival decision; none: no survival trait reads it
+            )
+            ch_versions = ch_versions.mix(UNRELATED_SET.out.versions.first())
+            ch_relatedness = UNRELATED_SET.out.decision
+                .combine(unrelated_kinship)
+                .map { meta, counts, kept, kin -> [meta.group, [counts, kept, kin]] }
+        }
+
+        // Tractor-GENESIS for every trait: binary, quantitative and time-to-event. A survival trait gets its group's
+        // decision table, kept list and kinship (relatedness/); with survival_relatedness = spagrm (2 Dec 2026) its
+        // group's PLINK hard calls instead (the relatives' pairwise IBD; the GRM comes as kinship_matrix); every
+        // other task none
         ch_tractor_genesis_input = TRACTOR_EXTRACT_TRACTS.out.ancestry_dosages
             .join(TRACTOR_EXTRACT_TRACTS.out.haplotype_counts)
             .combine(ch_phenotypes.map { meta, pheno -> pheno })
+            .branch { meta, dos, hap, pheno ->
+                spagrm: meta.survival && survival_relatedness == 'spagrm'
+                surv:   (meta.survival && survival_relatedness != 'frailty') || (meta.binary && params.binary_relatedness != 'grm')
+                other:  true
+            }
+        ch_tg_surv = ch_tractor_genesis_input.surv
+            .map { meta, dos, hap, pheno -> [meta.tractor_group, meta, dos, hap, pheno] }
+            .combine(ch_relatedness, by: 0)
+            .map { group, meta, dos, hap, pheno, rel -> [meta, dos, hap, pheno, rel] }
+        ch_tg_spagrm = ch_tractor_genesis_input.spagrm
+            .map { meta, dos, hap, pheno -> [meta.tractor_group, meta, dos, hap, pheno] }
+            .combine(ch_tractor_groups.map { meta, bed, bim, fam, la -> [meta.tractor_group, [bed, bim, fam]] }.unique { it[0] }, by: 0)
+            .map { group, meta, dos, hap, pheno, plink -> [meta, dos, hap, pheno, plink] }
+        ch_tg_other = ch_tractor_genesis_input.other
+            .map { meta, dos, hap, pheno -> [meta, dos, hap, pheno, []] }
 
         TRACTOR_GENESIS(
-            ch_tractor_genesis_input,
+            ch_tg_surv.mix(ch_tg_spagrm).mix(ch_tg_other),
             kinship_matrix,
             covariate_cols
         )
         ch_tractor_results = ch_tractor_results.mix(TRACTOR_GENESIS.out.sumstats)
+        ch_tractor_null_models = TRACTOR_GENESIS.out.null_model   // kept when fine-mapping by MultiSuSiE (the module says when)
         ch_versions = ch_versions.mix(TRACTOR_GENESIS.out.versions.first())
     }
 
@@ -298,7 +383,8 @@ workflow GWAS_WORKFLOW {
     // SURVIVAL / TIME-TO-EVENT ANALYSIS (SPA-Cox)
     // =========================================================================
 
-    if (survival_analysis && time_col && event_col) {
+    // (the common-practice engine runs its own time-to-event test, SPACox, above)
+    if (survival_analysis && time_col && event_col && gwas_tool != 'common_practice') {
         // Filter to traits with time-to-event data
         ch_survival_input = ch_gwas_input
 
@@ -350,8 +436,11 @@ workflow GWAS_WORKFLOW {
     emit:
     summary_stats     = ch_gwas_results                    // channel: [ meta, sumstats ]
     tractor_results   = ch_tractor_results                 // channel: [ meta, tractor_genesis.tsv.gz ]
-    tractor_dosages   = ch_tractor_dosages                 // channel: [ meta, ancdose files ] (PRS LA-partial, GxG)
+    tractor_dosages   = ch_tractor_dosages                 // channel: [ meta, <id>.dosage.<LABEL>.txt.gz files ] (PRS LA-partial)
+    tractor_null_models = ch_tractor_null_models           // channel: [ meta, null_model.rds ] (MultiSuSiE; optional output)
+    tractor_vcfs      = ch_tractor_vcfs                    // channel: [ meta, vcf.gz, vcf.gz.tbi ] (MultiSuSiE's in-sample LD)
     survival_results  = ch_survival_results                // channel: [ meta, survival_sumstats ]
+    common_practice_pooled = ch_cp_pooled                  // channel: [ trait_meta, POOLED.ivw_descriptive.sumstats.gz ] (gwas_tool 'common_practice')
     filtered_results  = GWAS_FILTER.out.filtered           // channel: [ meta, filtered_sumstats ]
     significant       = GWAS_FILTER.out.significant        // channel: [ meta, sig_variants ]
     clumped           = CLUMP_REGIONS.out.clumped          // channel: [ meta, clumped_results ]

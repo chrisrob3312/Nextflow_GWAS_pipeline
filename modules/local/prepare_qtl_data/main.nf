@@ -1,3 +1,8 @@
+// 9 Dec 2026: both processes call bin/prepare_qtl_data.py (tested by tests/test_prepare_qtl_data.sh).
+// PREPARE_QTL_DATA writes the gene column as `gene` (it wrote gene_id, which run_colocalization.R did not
+// read, so no gene was tested) and refuses a table it cannot use. POOL_QTL_DATASETS no longer pools: it
+// stacks the datasets of one QTL type, every row kept with its `dataset` label (it kept, per variant-gene,
+// the row with the smallest p across studies), and run_colocalization.R tests each dataset on its own.
 process PREPARE_QTL_DATA {
     tag "$name"
     label 'process_low'
@@ -19,69 +24,18 @@ process PREPARE_QTL_DATA {
 
     script:
     """
-    #!/usr/bin/env python3
+    prepare_qtl_data.py standardize --name '${name}' --type '${type}' --input '${qtl_file}' --output '${name}.standardized.tsv.gz'
 
-    import pandas as pd
-    import gzip
-    import sys
-
-    # Read QTL data
-    if "${qtl_file}".endswith('.gz'):
-        df = pd.read_csv("${qtl_file}", sep='\\t', compression='gzip')
-    else:
-        df = pd.read_csv("${qtl_file}", sep='\\t')
-
-    # Standardize column names
-    col_mapping = {
-        # Variant columns
-        'variant_id': ['SNP', 'rsid', 'variant', 'snp_id', 'MarkerName'],
-        'chr': ['CHR', 'chromosome', 'chrom', '#CHROM'],
-        'pos': ['POS', 'position', 'BP', 'bp'],
-        'ref': ['REF', 'ref', 'A2', 'other_allele'],
-        'alt': ['ALT', 'alt', 'A1', 'effect_allele'],
-        # Gene columns
-        'gene_id': ['gene', 'gene_id', 'GENE', 'phenotype_id'],
-        'gene_name': ['gene_name', 'gene_symbol', 'SYMBOL'],
-        # Effect columns
-        'beta': ['BETA', 'beta', 'effect', 'slope'],
-        'se': ['SE', 'se', 'stderr', 'beta_se'],
-        'pvalue': ['P', 'pvalue', 'p_value', 'pval', 'p.value'],
-        'maf': ['MAF', 'maf', 'af', 'eaf'],
-        'n': ['N', 'n_samples', 'sample_size']
-    }
-
-    standardized_cols = {}
-    for new_col, old_cols in col_mapping.items():
-        for old_col in old_cols:
-            if old_col in df.columns:
-                standardized_cols[old_col] = new_col
-                break
-
-    df = df.rename(columns=standardized_cols)
-
-    # Add metadata columns
-    df['qtl_type'] = '${type}'
-    df['dataset'] = '${name}'
-
-    # Ensure required columns exist
-    required = ['variant_id', 'gene_id', 'beta', 'se', 'pvalue']
-    missing = [c for c in required if c not in df.columns]
-    if missing:
-        print(f"Warning: Missing columns {missing}", file=sys.stderr)
-
-    # Write standardized output
-    df.to_csv("${name}.standardized.tsv.gz", sep='\\t', index=False, compression='gzip')
-
-    print(f"Standardized {len(df)} QTL records for ${name}")
-
-    # Write versions
-    with open("versions.yml", 'w') as f:
-        f.write('"${task.process}":\\n')
-        f.write('    python: "' + sys.version.split()[0] + '"\\n')
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        python: \$(python3 -c 'import sys; print(sys.version.split()[0])')
+        pandas: \$(python3 -c 'import pandas; print(pandas.__version__)')
+    END_VERSIONS
     """
 }
 
 process POOL_QTL_DATASETS {
+    // The name is kept for the subworkflow; it stacks the datasets of one QTL type (no pooling across studies)
     tag "$type"
     label 'process_medium'
 
@@ -94,71 +48,25 @@ process POOL_QTL_DATASETS {
     tuple val(type), val(names), path(qtl_files)
 
     output:
-    tuple val(type), path("${type}.pooled.tsv.gz"), emit: pooled
-    tuple val(type), path("${type}.pooled_stats.json"), emit: stats
+    tuple val(type), path("${type}.by_dataset.tsv.gz"), emit: pooled
+    tuple val(type), path("${type}.by_dataset_stats.json"), emit: stats
     path "versions.yml", emit: versions
 
     when:
     task.ext.when == null || task.ext.when
 
     script:
+    def ns = (names instanceof List ? names : [names]).collect { "'${it}'" }.join(' ')
+    def fs = (qtl_files instanceof List ? qtl_files : [qtl_files]).collect { "'${it}'" }.join(' ')
     """
-    #!/usr/bin/env python3
+    prepare_qtl_data.py stack --type '${type}' --names ${ns} --inputs ${fs} \\
+        --output '${type}.by_dataset.tsv.gz' --stats '${type}.by_dataset_stats.json'
 
-    import pandas as pd
-    import json
-    import sys
-
-    # Pool multiple QTL datasets of the same type
-    # This creates a mega-set for colocalization across diverse populations
-
-    qtl_files = "${qtl_files}".split()
-    names = "${names}".split()
-
-    pooled_dfs = []
-    stats = {'type': '${type}', 'datasets': [], 'total_records': 0}
-
-    for name, f in zip(names, qtl_files):
-        try:
-            df = pd.read_csv(f, sep='\\t', compression='gzip')
-            df['source_dataset'] = name
-            pooled_dfs.append(df)
-            stats['datasets'].append({
-                'name': name,
-                'records': len(df),
-                'genes': df['gene_id'].nunique() if 'gene_id' in df.columns else 0
-            })
-        except Exception as e:
-            print(f"Warning: Could not read {f}: {e}", file=sys.stderr)
-
-    if pooled_dfs:
-        pooled = pd.concat(pooled_dfs, ignore_index=True)
-
-        # Remove duplicates (same variant-gene pair), keeping most significant
-        if 'pvalue' in pooled.columns:
-            pooled = pooled.sort_values('pvalue')
-            pooled = pooled.drop_duplicates(
-                subset=['variant_id', 'gene_id'],
-                keep='first'
-            )
-
-        stats['total_records'] = len(pooled)
-        stats['unique_genes'] = pooled['gene_id'].nunique() if 'gene_id' in pooled.columns else 0
-        stats['unique_variants'] = pooled['variant_id'].nunique() if 'variant_id' in pooled.columns else 0
-
-        pooled.to_csv("${type}.pooled.tsv.gz", sep='\\t', index=False, compression='gzip')
-    else:
-        # Create empty file if no data
-        pd.DataFrame().to_csv("${type}.pooled.tsv.gz", sep='\\t', index=False, compression='gzip')
-
-    with open("${type}.pooled_stats.json", 'w') as f:
-        json.dump(stats, f, indent=2)
-
-    print(f"Pooled {stats['total_records']} QTL records from {len(stats['datasets'])} datasets")
-
-    with open("versions.yml", 'w') as f:
-        f.write('"${task.process}":\\n')
-        f.write('    python: "' + sys.version.split()[0] + '"\\n')
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        python: \$(python3 -c 'import sys; print(sys.version.split()[0])')
+        pandas: \$(python3 -c 'import pandas; print(pandas.__version__)')
+    END_VERSIONS
     """
 }
 

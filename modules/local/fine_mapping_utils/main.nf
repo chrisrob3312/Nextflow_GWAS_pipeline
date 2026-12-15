@@ -32,9 +32,15 @@ process EXTRACT_REGIONS {
     #!/usr/bin/env Rscript
     library(data.table)
     ss <- fread("${sumstats}")
+    # the pooled file's P_JOINT is Fisher's combination of the strata's (its '## P_JOINT=' line): descriptive,
+    # not a test, so P_TOTAL is used there (30 Nov 2026); a per-stratum file keeps P_JOINT, Tractor's joint test
+    hcon <- gzfile("${sumstats}", "r"); h <- readLines(hcon, n = 100); close(hcon)
+    fisher <- any(grepl("^## *P_JOINT=Fisher", h[cumprod(startsWith(h, "##")) == 1]))
+    # a stratum table of survival_relatedness = spagrm (2 Dec 2026): "## P_JOINT=not tested" (the Tractor terms NA): P_TOTAL too
+    fisher <- fisher || any(grepl("^## *P_JOINT=not tested", h[cumprod(startsWith(h, "##")) == 1]))
     fc <- function(c) { h <- intersect(c, names(ss)); if (length(h)) h[1] else NA }
     chr <- fc(c("CHR","CHROM","#CHROM","chr")); pos <- fc(c("POS","GENPOS","BP","pos"))
-    pc  <- fc(c("P_JOINT","P","PVAL","pvalue","p.value","P_META")); lp <- fc(c("LOG10P"))
+    pc  <- fc(c(if (fisher) "P_TOTAL" else "P_JOINT","P","PVAL","pvalue","p.value","P_META")); lp <- fc(c("LOG10P"))
     if (is.na(chr) || is.na(pos)) stop("No CHR/POS columns")
     p <- if (!is.na(pc)) ss[[pc]] else if (!is.na(lp)) 10^(-ss[[lp]]) else stop("No P column")
     ss[, CHR_ := sub("^chr", "", as.character(get(chr)))]; ss[, POS_ := as.integer(get(pos))]; ss[, P_ := p]
@@ -98,7 +104,12 @@ process SUSIE_RSS {
     for (f in files) {
         ss <- fread(f)
         idc <- intersect(c("ID","SNP","variant_id","rsid"), names(ss))[1]
-        bc <- intersect(c("BETA","beta","BETA_EUR"), names(ss))[1]; sec <- intersect(c("SE","se","SE_EUR"), names(ss))[1]
+        # One effect per variant: BETA_TOTAL / SE_TOTAL, the total-dose test (30 Nov 2026). BETA_EUR was the
+        # fallback, which on an admixed (LAT, AAC) table is the effect on EUR haplotypes only; a Tractor
+        # table without BETA_TOTAL (one from before CP-19) is refused rather than fine-mapped on one background
+        bc <- intersect(c("BETA_TOTAL","BETA","beta"), names(ss))[1]; sec <- intersect(c("SE_TOTAL","SE","se"), names(ss))[1]
+        if (is.na(bc) && any(grepl("^BETA_", names(ss)))) stop(basename(f), ": a Tractor table without BETA_TOTAL / SE_TOTAL (one per ancestry: ",
+            paste(grep("^BETA_", names(ss), value = TRUE), collapse = ", "), "): rerun the adapter (CP-19) rather than fine-map one background")
         nc <- intersect(c("N","n"), names(ss))[1]
         if (is.na(idc) || is.na(bc) || is.na(sec)) next
         ss <- ss[!is.na(get(bc)) & !is.na(get(sec)) & get(sec) > 0]

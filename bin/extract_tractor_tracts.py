@@ -3,20 +3,29 @@
 extract_tractor_tracts.py - Tractor step 2: ancestry-specific haplotype counts and dosages
 
 Reads a PHASED VCF (bgzip/gzip or plain) and an RFMix v2 .msp.tsv (or a FLARE
-file converted with flare_to_msp.py) and writes, for each requested ancestry k:
+file converted with flare_to_msp.py) and writes, for each requested ancestry LABEL:
 
-    <prefix>.hapcount.<k>.tsv.gz   number of haplotypes (0/1/2) of ancestry k at the variant
-    <prefix>.ancdose.<k>.tsv.gz    copies of the ALT allele carried on haplotypes of ancestry k
+    <prefix>.hapcount.<LABEL>.txt.gz   number of haplotypes (0/1/2) of that ancestry at the variant
+    <prefix>.dosage.<LABEL>.txt.gz     copies of the ALT allele carried on haplotypes of that ancestry
 
-Columns: CHROM POS ID REF ALT <sample1> <sample2> ...   (one row per biallelic variant)
+Columns: CHROM POS ID REF ALT <sample1> <sample2> ...   (one row per biallelic variant;
+a missing allele in a phased or haploid GT, '.|.' or '.', is NA in both files; a record with
+any '/' GT, './.' included, counts as unphased and is skipped)
 
-These are exactly the files bin/tractor_genesis_adapter.R reads (it accepts
-.ancdose.<label>.tsv.gz / .hapcount.<label>.tsv.gz, label = ancestry name).
+These are the names and the header that bin/la_to_tractor.sh writes on the SLURM route (CP-16) and
+that every reader takes: bin/tractor_io.R (tractor_genesis_adapter.R, calculate_prs_admixed.R),
+bin/run_gxg_interaction.R and bin/la_tractor_check.py. One convention for the whole repo.
+This script is the Nextflow route (TRACTOR_EXTRACT_TRACTS); the SLURM route runs Tractor's own
+extract_tracts.py through bin/la_to_tractor.sh.
 Ancestry labels come from the MSP header line
     #Subpopulation order/codes: EUR=0 AFR=1 AMR=2
 and --populations selects/ordering the ones to write (names, not codes).
 
-Variants that fall outside every MSP window are skipped and counted.
+Window rule: a variant at spos <= POS <= epos takes that window (RFMix v2's epos is the last SNP of
+the window). Variants that fall outside every MSP window are skipped and counted, those past the last
+window included. Tractor v1.2.0's extract_tracts.py (the SLURM route) differs at the edges: it uses
+spos <= POS < epos, so it drops each window's last site, and it gives sites past the last window
+that window's calls. The two routes can therefore differ by a few boundary sites per chromosome.
 Multi-allelic records and records with unphased genotypes are skipped and counted.
 """
 import argparse
@@ -109,8 +118,8 @@ def main():
 
     # --- outputs -------------------------------------------------------------
     header = "\t".join(["CHROM", "POS", "ID", "REF", "ALT"] + out_samples) + "\n"
-    hc_out = {p: gzip.open(f"{args.output_prefix}.hapcount.{p}.tsv.gz", "wt") for p in pops}
-    ds_out = {p: gzip.open(f"{args.output_prefix}.ancdose.{p}.tsv.gz", "wt") for p in pops}
+    hc_out = {p: gzip.open(f"{args.output_prefix}.hapcount.{p}.txt.gz", "wt") for p in pops}
+    ds_out = {p: gzip.open(f"{args.output_prefix}.dosage.{p}.txt.gz", "wt") for p in pops}
     for p in pops:
         hc_out[p].write(header); ds_out[p].write(header)
 
@@ -190,7 +199,7 @@ def main():
     print(f"Variants written: {n_written} | skipped: multiallelic {n_multi}, unphased {n_unphased}, "
           f"outside MSP windows {n_nowindow}, low call rate {n_lowcall}", file=sys.stderr)
     for p in pops:
-        print(f"  {args.output_prefix}.hapcount.{p}.tsv.gz  {args.output_prefix}.ancdose.{p}.tsv.gz", file=sys.stderr)
+        print(f"  {args.output_prefix}.hapcount.{p}.txt.gz  {args.output_prefix}.dosage.{p}.txt.gz", file=sys.stderr)
     if n_written == 0:
         sys.exit("ERROR: no variants written")
 

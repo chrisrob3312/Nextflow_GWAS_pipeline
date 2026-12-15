@@ -1,0 +1,4 @@
+sex
+age_at_diagnosis
+wbc_dx_log10
+cyto_risk

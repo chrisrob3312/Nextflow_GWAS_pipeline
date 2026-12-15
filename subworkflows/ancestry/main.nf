@@ -75,7 +75,8 @@ workflow ANCESTRY_INFERENCE {
 
     // ------------------------------------------------------------------
     // Local ancestry (pre-computed; attached to every stratum for Tractor)
-    //   local_ancestry_format = 'rfmix'  (default) RFMix v2 .msp.tsv, used as is
+    //   local_ancestry_format = 'rfmix'  (default) RFMix v2 .msp.tsv, used as is ('rfmix2', the
+    //                                    bundle manifest's '# lai_method' spelling, means the same)
     //                         = 'flare'  FLARE .anc.vcf.gz, converted to .msp.tsv
     // ------------------------------------------------------------------
     ch_local_ancestry = Channel.empty()
@@ -90,10 +91,10 @@ workflow ANCESTRY_INFERENCE {
             LAI_FLARE_TO_MSP(ch_flare, params.lai_genetic_map ? file(params.lai_genetic_map) : [])
             ch_versions = ch_versions.mix(LAI_FLARE_TO_MSP.out.versions)
             ch_msp = LAI_FLARE_TO_MSP.out.msp.map { m, f -> f }.flatten().collect()
-        } else if (fmt == 'rfmix') {
+        } else if (fmt in ['rfmix', 'rfmix2']) {
             ch_msp = Channel.fromPath(local_ancestry_files, checkIfExists: true).collect()
         } else {
-            error "local_ancestry_format = '${fmt}' not supported: use 'rfmix' (RFMix v2 .msp.tsv) or 'flare' (.anc.vcf.gz)."
+            error "local_ancestry_format = '${fmt}' not supported: use 'rfmix' or 'rfmix2' (RFMix v2 .msp.tsv) or 'flare' (.anc.vcf.gz)."
         }
         ch_local_ancestry = ch_stratified
             .combine(ch_msp.map { [it] })

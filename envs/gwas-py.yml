@@ -1,0 +1,30 @@
+# gwas-py: the Python helpers under bin/ (filter_gwas_results.py, extract_credible_sets.py,
+# process_graf_output.py, ...). Build and record it as in docs/HPC_SITE.md, "Building the envs".
+#
+# Versions. Checked on 2026-11-09 against conda-forge current_repodata.json: each version exists
+# with a build for Python 3.13, and their declared numpy ranges overlap (pandas 2.3.3 wants
+# numpy >=1.23,<3; scipy 1.18.1 wants numpy >=2.0,<2.8). pandas stays on the 2.x series because
+# the scripts were written against pandas 2; 3.x changes copy and string-dtype behaviour.
+# No conda solve was run where this file was written.
+name: gwas-py
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.13
+  - numpy=2.5.4
+  - pandas=2.3.3
+  - scipy=1.18.1
+  # MultiSuSiE fine-mapping (bin/run_multisusie.py; docs/methods/MULTISUSIE.md). numba, llvmlite
+  # and tqdm come from pip at the versions the tests were run with (PyPI wheels for Python 3.13;
+  # numba 0.68.1 declares numpy >=1.22,<2.6 and llvmlite >=0.50,<0.51, so numpy 2.5.4 above is
+  # kept). MultiSuSiE has no release on PyPI or conda-forge: it is installed from GitHub at a
+  # fixed commit (GPL-3.0). The same commit is written into every MultiSuSiE output header.
+  # pip installs that commit with git, which a minimal node may not have: git is pinned here too.
+  - git
+  - pip
+  - pip:
+      - numba==0.68.1
+      - llvmlite==0.50.0
+      - tqdm==4.70.1
+      - "MultiSuSiE @ git+https://github.com/jordanero/MultiSuSiE@a89e091d45297d983118438f116c3eb5bc1219ed"

@@ -47,8 +47,11 @@ process REGIONAL_PLOT_ENHANCED {
     library(dplyr)
     library(ggnewscale)
 
-    # Read GWAS summary stats for region
-    gwas <- read.table("${sumstats}", header=TRUE, sep="\\t")
+    # Read GWAS summary stats for region.
+    # quote = "": a text column (REFIT_METHOD) may hold a word with an apostrophe or a quoted error, and the
+    # default quote set would read it as the start of a quoted field and shift every column after it.
+    # The comment character stays "#" so the "## key=value" lines at the top of the table are skipped.
+    gwas <- read.table("${sumstats}", header=TRUE, sep="\\t", quote="")
 
     # Parse region
     region_str <- "${region}"

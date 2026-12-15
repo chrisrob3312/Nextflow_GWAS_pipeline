@@ -2,7 +2,9 @@
 """
 Self-test for the Tractor input tools:
     bin/flare_to_msp.py           FLARE .anc.vcf -> RFMix v2 .msp.tsv
-    bin/extract_tractor_tracts.py phased VCF + MSP -> per-ancestry hapcount / ancdose
+    bin/extract_tractor_tracts.py phased VCF + MSP -> per-ancestry <prefix>.hapcount.<LABEL>.txt.gz /
+                                  <prefix>.dosage.<LABEL>.txt.gz (the names bin/la_to_tractor.sh writes and
+                                  bin/tractor_io.R, run_gxg_interaction.R and la_tractor_check.py read)
 
 Builds a toy cohort (4 samples, 3 ancestries, 8 variants, 2 chromosomes) where every
 expected number is known, runs both scripts, and checks the outputs exactly.
@@ -106,8 +108,8 @@ def run(cmd):
 
 def check_extraction(prefix):
     for anc in CODES:
-        hhead, hrows = read_table(f"{prefix}.hapcount.{anc}.tsv.gz")
-        dhead, drows = read_table(f"{prefix}.ancdose.{anc}.tsv.gz")
+        hhead, hrows = read_table(f"{prefix}.hapcount.{anc}.txt.gz")
+        dhead, drows = read_table(f"{prefix}.dosage.{anc}.txt.gz")
         assert hhead[5:] == SAMPLES and dhead[5:] == SAMPLES, "sample columns"
         ids = [r[2] for r in hrows]
         assert ids == ["v1", "v2", "v3", "v4", "v6", "v7"], f"variant set/order wrong: {ids}"
@@ -116,7 +118,7 @@ def check_extraction(prefix):
         for r in drows:
             assert r[5:] == expected(r[2], anc, "dose"), f"dosage {anc} {r[2]}: {r[5:]} vs {expected(r[2], anc, 'dose')}"
     # hapcounts over ancestries sum to 2 for every sample at every variant
-    tables = {anc: read_table(f"{prefix}.hapcount.{anc}.tsv.gz")[1] for anc in CODES}
+    tables = {anc: read_table(f"{prefix}.hapcount.{anc}.txt.gz")[1] for anc in CODES}
     for i in range(len(tables["EUR"])):
         for j in range(len(SAMPLES)):
             assert sum(int(tables[a][i][5 + j]) for a in CODES) == 2
@@ -131,16 +133,20 @@ def main():
         for chrom in ("1", "2"):
             run([PY, os.path.join(BIN, "extract_tractor_tracts.py"), "--vcf", vcf, "--msp", f"{msp}.chr{chrom}.msp.tsv",
                  "--populations", "EUR,AFR,AMR", "--output-prefix", os.path.join(d, f"rf.chr{chrom}")])
+        # exactly the repo's one naming convention, and nothing else
+        made = sorted(f for f in os.listdir(d) if f.startswith("rf.chr1."))
+        want = sorted(f"rf.chr1.{kind}.{anc}.txt.gz" for kind in ("hapcount", "dosage") for anc in CODES)
+        assert made == want, f"output names {made} != {want}"
         # merge the two chromosomes' outputs to compare against the full expectation
         for anc in CODES:
-            for kind in ("hapcount", "ancdose"):
-                with gzip.open(os.path.join(d, f"rf.{kind}.{anc}.tsv.gz"), "wt") as out:
+            for kind in ("hapcount", "dosage"):
+                with gzip.open(os.path.join(d, f"rf.{kind}.{anc}.txt.gz"), "wt") as out:
                     for k, chrom in enumerate(("1", "2")):
-                        with gzip.open(os.path.join(d, f"rf.chr{chrom}.{kind}.{anc}.tsv.gz"), "rt") as fh:
+                        with gzip.open(os.path.join(d, f"rf.chr{chrom}.{kind}.{anc}.txt.gz"), "rt") as fh:
                             lines = fh.readlines()
                             out.writelines(lines if k == 0 else lines[1:])
         check_extraction(os.path.join(d, "rf"))
-        print("OK  extract_tractor_tracts.py (RFMix MSP): hapcount/dosage exact, variant outside windows skipped")
+        print("OK  extract_tractor_tracts.py (RFMix MSP): <prefix>.hapcount/dosage.<LABEL>.txt.gz, exact, variant outside windows skipped")
 
         # 2. FLARE path: convert, then extract, must give identical results
         flare = os.path.join(d, "flare.anc.vcf.gz"); write_flare_vcf(flare)
@@ -155,10 +161,10 @@ def main():
             run([PY, os.path.join(BIN, "extract_tractor_tracts.py"), "--vcf", vcf, "--msp", m,
                  "--populations", "EUR,AFR,AMR", "--output-prefix", os.path.join(d, f"fx.chr{chrom}")])
         for anc in CODES:
-            for kind in ("hapcount", "ancdose"):
+            for kind in ("hapcount", "dosage"):
                 for chrom in ("1", "2"):
-                    a = read_table(os.path.join(d, f"rf.chr{chrom}.{kind}.{anc}.tsv.gz"))
-                    b = read_table(os.path.join(d, f"fx.chr{chrom}.{kind}.{anc}.tsv.gz"))
+                    a = read_table(os.path.join(d, f"rf.chr{chrom}.{kind}.{anc}.txt.gz"))
+                    b = read_table(os.path.join(d, f"fx.chr{chrom}.{kind}.{anc}.txt.gz"))
                     assert a == b, f"FLARE-derived {kind} {anc} chr{chrom} differs from RFMix-derived"
         print("OK  flare_to_msp.py: windows collapse correctly; extraction from converted MSP identical to RFMix path")
 

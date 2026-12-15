@@ -26,11 +26,12 @@ workflow PRS_WORKFLOW {
     ch_local_ancestry    // channel: [ meta, msp ] or empty
     ch_phenotype         // channel: [ meta, phenotype_with_pcs ]
     ch_tractor_sumstats  // channel: [ meta(trait), tractor_genesis.tsv.gz ] ancestry-specific weights, or empty
-    ch_tractor_dosages   // channel: [ meta, ancdose files ] or empty
+    ch_tractor_dosages   // channel: [ meta, Tractor <id>.dosage.<LABEL>.txt.gz files ] or empty
     prs_methods          // list: e.g. ['prs_csx','gaudi','disco_divas','sdpr_admix','mussel','prosper']
     ld_ref               // file: LD reference dir (PRS-CSx / SDPR), or []
     run_validation       // boolean
     ancestry_col         // string
+    ch_relatedness       // value: [decision table, kept list, kinship] of the POOLED analysis (UNRELATED_SET), or []
 
     main:
     ch_versions = Channel.empty()
@@ -96,7 +97,7 @@ workflow PRS_WORKFLOW {
             .map { meta, files -> [meta, files.flatten()] }
             .combine(ch_pheno_single)
 
-        PRS_VALIDATE_STRATIFIED(ch_val_input, ancestry_col)
+        PRS_VALIDATE_STRATIFIED(ch_val_input, ancestry_col, ch_relatedness)
         ch_validation = PRS_VALIDATE_STRATIFIED.out.validation
         ch_versions = ch_versions.mix(PRS_VALIDATE_STRATIFIED.out.versions)
 

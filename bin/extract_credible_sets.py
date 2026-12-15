@@ -37,9 +37,11 @@ def extract_credible_sets(
             cs_col = col
             break
 
-    # If CS column exists, use it
+    # If CS column exists, use it. Not in a set: NA, -1, or 0 -- PolyFun's CREDIBLE_SET numbers its sets
+    # from 1 and writes 0 for a variant in none (30 Nov 2026: 0 was counted as a member, so every
+    # variant of the region was "in a credible set")
     if cs_col is not None:
-        df_cs = df[df[cs_col].notna() & (df[cs_col] != -1)].copy()
+        df_cs = df[df[cs_col].notna() & (df[cs_col] != -1) & (df[cs_col] != 0)].copy()
     else:
         # Otherwise, create credible sets based on PIP threshold
         df = df.sort_values(pip_col, ascending=False)
@@ -52,8 +54,9 @@ def extract_credible_sets(
     # Add additional info
     df_cs["in_credible_set"] = True
 
-    # Output columns
-    output_cols = ["SNP", "CHR", "POS", pip_col, "in_credible_set"]
+    # Output columns. The position is POS, or BP as PolyFun writes it (30 Nov 2026: BP was dropped)
+    pos_col = "POS" if "POS" in df_cs.columns else ("BP" if "BP" in df_cs.columns else "POS")
+    output_cols = ["SNP", "CHR", pos_col, pip_col, "in_credible_set"]
     if cs_col:
         output_cols.append(cs_col)
 

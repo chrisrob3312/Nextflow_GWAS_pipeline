@@ -2,9 +2,11 @@
 //
 //   LAI_FLARE_TO_MSP        FLARE .anc.vcf.gz -> RFMix v2 .msp.tsv (bin/flare_to_msp.py)
 //                           only when local_ancestry_format = 'flare'
-//   TRACTOR_EXTRACT_TRACTS  phased VCF + MSP -> per-ancestry hapcount / ancdose files
-//                           (bin/extract_tractor_tracts.py), read by TRACTOR_GENESIS,
-//                           PRS_LA_PARTIAL and GxG
+//   TRACTOR_EXTRACT_TRACTS  phased VCF + MSP -> <id>.hapcount.<LABEL>.txt.gz and
+//                           <id>.dosage.<LABEL>.txt.gz per ancestry (bin/extract_tractor_tracts.py),
+//                           header CHROM POS ID REF ALT <IIDs>: the names and layout the SLURM
+//                           route (bin/la_to_tractor.sh, CP-16) writes and bin/tractor_io.R reads.
+//                           Read by TRACTOR_GENESIS and PRS_LA_PARTIAL
 //
 // RFMix v2 is the default local-ancestry format; FLARE is converted so the rest
 // of the pipeline never sees two formats. Both scripts are covered by
@@ -62,8 +64,8 @@ process TRACTOR_EXTRACT_TRACTS {
     val ancestral_pops                                      // fallback when meta.tractor_pops is absent
 
     output:
-    tuple val(meta), path("${prefix}.ancdose.*.tsv.gz"),  emit: ancestry_dosages
-    tuple val(meta), path("${prefix}.hapcount.*.tsv.gz"), emit: haplotype_counts
+    tuple val(meta), path("${prefix}.dosage.*.txt.gz"),   emit: ancestry_dosages
+    tuple val(meta), path("${prefix}.hapcount.*.txt.gz"), emit: haplotype_counts
     path "versions.yml", emit: versions
 
     when:
@@ -75,7 +77,9 @@ process TRACTOR_EXTRACT_TRACTS {
     def pops = meta.tractor_pops ?: ancestral_pops
     def msps = local_ancestry_msp instanceof List ? local_ancestry_msp : [local_ancestry_msp]
     """
-    # One MSP per chromosome (RFMix convention): extract per MSP, then concatenate per ancestry
+    # One MSP per chromosome (RFMix convention): extract per MSP, then concatenate per ancestry.
+    # process.shell has pipefail: the header is read under '|| true', as head closing the pipe
+    # early would otherwise end the task with SIGPIPE (exit 141) on any real-size part file.
     i=0
     for msp in ${msps.join(' ')}; do
         i=\$((i+1))
@@ -87,13 +91,15 @@ process TRACTOR_EXTRACT_TRACTS {
             $args
     done
     for anc in \$(echo ${pops} | tr ',' ' '); do
-        for kind in ancdose hapcount; do
-            { zcat part1.\${kind}.\${anc}.tsv.gz | head -1
-              for f in part*.\${kind}.\${anc}.tsv.gz; do zcat \$f | tail -n +2; done | sort -k1,1V -k2,2n -s; } \\
-              | gzip -c > ${prefix}.\${kind}.\${anc}.tsv.gz
+        for kind in dosage hapcount; do
+            hdr=\$(gzip -cd part1.\${kind}.\${anc}.txt.gz | head -n 1 || true)
+            [[ -n "\$hdr" ]] || { echo "ERROR: part1.\${kind}.\${anc}.txt.gz has no header line" >&2; exit 1; }
+            { printf '%s\\n' "\$hdr"
+              for f in part*.\${kind}.\${anc}.txt.gz; do gzip -cd \$f | tail -n +2; done | sort -k1,1V -k2,2n -s; } \\
+              | gzip -c > ${prefix}.\${kind}.\${anc}.txt.gz
         done
     done
-    rm -f part*.tsv.gz
+    rm -f part*.txt.gz
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":
