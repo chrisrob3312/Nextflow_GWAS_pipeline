@@ -2,7 +2,8 @@
 
 This file describes the tables the Tractor-GENESIS step writes
 (`results/gwas/<trait>/<stratum>/chr<N>.tractor_genesis.*`, combined into
-`results/gwas/<trait>/<stratum>.sumstats.gz` and pooled into `POOLED.ivw_descriptive.sumstats.gz`).
+`results/gwas/<trait>/<stratum>.sumstats.gz` and pooled into `POOLED.ivw_descriptive.sumstats.gz`), and the
+tables made from them downstream: the MR-MEGA input and results, and the MultiSuSiE fine-mapping outputs.
 
 ## Columns of a stratum's table
 
@@ -161,6 +162,99 @@ meta-analysis is testable (its `TESTABLE_TOTAL` 1) and `UNTESTABLE_STRATA` names
 strata's `model`, the rule, the trait (from the per-stratum `<S>.testable.tsv`). `bin/mrmega_lead_snps.sh` keeps a lead of
 a survival or binary trait only when its `TESTABLE` is 1, names and counts the others (log and the list's `#` line), and
 refuses a result without this file unless `--no_validity_floor`.
+
+## MultiSuSiE fine-mapping (`bin/multisusie_*.py`, `bin/run_multisusie.py`, 15 Dec 2026)
+
+Per trait, under `results/multisusie/<trait>/` (SLURM) or `<outdir>/fine_mapping/multi_ancestry/<trait>/multisusie/`
+(Nextflow, the merged files prefixed `<trait>.multisusie.`). The method, the rules and the settings:
+[`docs/methods/MULTISUSIE.md`](methods/MULTISUSIE.md). Every table starts with `##` lines (below); `fread` skips them.
+`.` is an empty cell.
+
+**`inputs/strata.tsv`** (`bin/multisusie_inputs.R`), one row per stratum: `STRATUM MODEL N N_EVENTS VARY VARY_RAW
+VARY_SOURCE SAMPLES SAMPLES_MD5 NULL_MODEL NULL_MD5 SUMSTATS`. `N` and `N_EVENTS` come from the stratum's null model
+and must equal its table's `## n=` and `## n_events=`. `VARY` is the variance of the covariate-residualized phenotype
+(quantitative; `VARY_RAW` is the raw outcome variance beside it) or 1 (survival). `VARY_SOURCE` says how it was
+computed. `SAMPLES` is `<S>.samples.txt`, the tested samples in the null model's order (the LD is computed on these).
+
+**`windows.tsv`** (`bin/multisusie_windows.py`), one row per fine-mapped window: `WINDOW_ID` (`chr<N>_<start>_<end>`),
+`CHR START END`, `CENTRAL_START CENTRAL_END` (the central part, which must hold a hit), `N_HITS`, `LEAD_ID LEAD_P
+LEAD_SOURCE` (the smallest p among its central hits and where it came from: a stratum, `meta`, or both, `;`-joined),
+`HIT_IDS`, `REASON` (the same in words), `ROWS_<S>` (the stratum's rows inside the window). `##` lines: `trait`,
+`model`, `strata`, `rule` (the hit rule with its thresholds), `meta` (the pooled file and its method, or `computed`),
+`validity_floor` (the `TESTABLE_TOTAL` rule, or `not applied (quantitative trait)`), `windows` (length, step, the
+central part), `exclude` (the long-range-LD regions), `counts`. An empty `windows.tsv` (header only) means no hit.
+
+**`hits.tsv`**: every variant that met a p-value rule: `ID CHR POS P_MIN SOURCE STATUS WINDOW_ID`, where `STATUS` is
+`hit`, `excluded_long_range_ld` (inside `MSUS_EXCLUDE`: not used) or `untestable` (a hit only through a test whose
+`TESTABLE_TOTAL` is not 1: not used), and `WINDOW_ID` is the window it chose (`.` for the others). Same `##` lines as
+`windows.tsv`.
+
+**`windows/<WINDOW_ID>/<S>.sumstats.tsv.gz`** (SLURM; Nextflow keeps them in the task): the stratum's rows inside the
+window, with the columns MultiSuSiE reads (`STRATUM CHR POS ID REF ALT N MAC_STRATUM EAF BETA_TOTAL SE_TOTAL P_TOTAL
+TESTABLE_TOTAL SE_P_TOTAL`) and the stratum table's own `##` lines first.
+
+**`windows/<WINDOW_ID>/pip.tsv`** (`bin/run_multisusie.py`), one row per variant fine-mapped in the window:
+
+| column | what |
+|---|---|
+| `ID`, `CHR`, `POS`, `REF`, `ALT` | the variant (`ID` = `chr:pos:ref:alt`; effects per ALT allele, as in the GWAS tables) |
+| `PIP` | the posterior inclusion probability in this window |
+| `POST_MEAN_<S>`, `POST_SD_<S>` | the posterior mean and SD of its effect in stratum S (the one-step `BETA_TOTAL` scale; log hazard ratio for a survival trait) |
+| `CENSORED_<S>` | why the variant carries no information in S: `absent` (not in the table), `no_estimate` (no `BETA_TOTAL` / SE), `mac` (`MAC_STRATUM` below `MSUS_MAC_MIN`), `untestable` (survival: `TESTABLE_TOTAL` not 1); `.` when it is used |
+| `CS_ID` | the credible set it belongs to (`<WINDOW_ID>_L<k>`, k the single effect), `.` for none |
+| `IN_CENTRAL` | 1 when the variant is in the window's central part |
+| `WINDOW_ID` | the window |
+
+**`windows/<WINDOW_ID>/credible_sets.tsv`**, one row per credible set: `WINDOW_ID CS_ID SIZE COVERAGE PURITY PURITY_FLAG
+LEAD_ID LEAD_PIP N_IN_CENTRAL VARIANTS`. `COVERAGE` is the set's own probability (at least `MSUS_COVERAGE`).
+`PURITY` is the pipeline's: the smallest |r| over pairs of its variants, each pair's r taken as the largest over the
+strata where both are uncensored. `PURITY_FLAG` is `low` below `MSUS_PURITY_FLAG`; such a set is kept, never dropped.
+`LEAD_ID` is the variant with the largest single-effect probability in the set and `LEAD_PIP` is its PIP.
+`VARIANTS` lists the set's variants in order of that probability, comma-separated.
+
+`##` lines of both window tables:
+
+- `trait`, `model`, `window` (its span, central part and reason);
+- `method` (MultiSuSiE, the package commit, the sha256 of its module);
+- `settings` (L, rho, coverage, `low_memory_mode`, the MAC and MAF rules, the residual-variance setting, `max_iter`,
+  the purity flag);
+- `inputs_b`, `inputs_s` (`BETA_TOTAL`; `SE_P_TOTAL`, with the `SE_TOTAL` fallback counted);
+- `quantitative` or `survival` (how `varY` and the population size were set);
+- `converged` (`true` / `false`) and `niter`;
+- `residual_variance` (`estimated (the package's)`, `fixed at varY`, or `fixed at varY (refit: ...)` after a failed
+  fit);
+- `n_variants`, `strata_fitted`;
+- one `stratum_<S>` line per stratum: N, events, `varY` and its source, the population size, the residual variance,
+  the variants used, each censoring count, the `SE_TOTAL` fallbacks, the LD's samples;
+- `note` lines, one per remark (e.g. a survival stratum left out for having fewer events than `MSUS_MAC_MIN`);
+- `input_sha256` (`windows.tsv`, `strata.tsv`, each slice).
+
+**`pip.tsv.gz`** (`bin/multisusie_merge.py`), one row per variant over all windows: `ID CHR POS REF ALT PIP PIP_RULE
+PIP_WINDOW N_WINDOWS CS_ID CONVERGED`, then `POST_MEAN_<S> POST_SD_<S> CENSORED_<S>` per stratum.
+
+- `PIP_RULE` is `central` (the PIP of the window whose central part holds the variant) or `min_of_<k>` (no
+  fine-mapped window has it centrally: the smallest of its k PIPs).
+- `PIP_WINDOW` is the window the row's values come from.
+- `N_WINDOWS` is how many fine-mapped windows had the variant.
+- `CONVERGED` is that window's convergence (`true` / `false`).
+
+**`credible_sets.tsv`** (Nextflow: also `.flat.tsv` without the `##` lines), one row per credible set of every window:
+`WINDOW_ID CS_ID CS_STATUS SIZE COVERAGE PURITY PURITY_FLAG LEAD_ID LEAD_PIP N_IN_CENTRAL VARIANTS CONVERGED`.
+`CS_STATUS` is one of:
+
+- `central`: the lead is in its window's central part. These are the sets the trait reports.
+- `edge_dup`: the lead is off-centre and another fine-mapped window has it centrally, so that window reports it.
+  Listed, not counted.
+- `edge`: the lead is off-centre and no fine-mapped window has it centrally. Counted and flagged.
+
+`##` lines of the merged tables:
+
+- `trait`, `rule` (the PIP rule), `credible_sets` (the `CS_STATUS` rule);
+- `method` and `settings` (the windows' own);
+- `windows` (how many, how many not converged);
+- `counts` (variants, PIP > 0.5, PIP > 0.9, the credible sets reported and how many of them are flagged `low`);
+- the plan's lines prefixed `windows_` (`windows_strata`, `windows_model`, `windows_rule`, `windows_meta`,
+  `windows_validity_floor`, `windows_exclude`).
 
 ## Genotype dose: hard calls in every stratum, including k = 1
 

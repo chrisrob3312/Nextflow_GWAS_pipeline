@@ -13,7 +13,7 @@ This pipeline addresses the critical need for ancestry-aware genetic analysis by
 2. **Admixed-optimized analysis**: GENESIS, SAIGE, and **Tractor** for local ancestry-aware GWAS
 3. **Multi-ancestry meta-analysis**: Uses MR-MEGA to model ancestry-correlated heterogeneity
 4. **Within-ancestry fine-mapping**: PolyFun+SuSIE for annotation-prioritized fine-mapping
-5. **Multi-ancestry fine-mapping**: MG-FLASH-FM for related traits, SuSIE-ME for single traits
+5. **Multi-ancestry fine-mapping**: MultiSuSiE for one trait at a time across the ancestry strata (each with its own estimates and in-sample LD; survival and quantitative traits), MG-FLASH-FM for related traits, SuSiE-ME as an option
 6. **Ancestry-aware PRS**: Multiple methods including PRS-CSx, GAUDI, and local ancestry-informed approaches
 7. **Heritability analysis**: Ancestry-specific h² and cross-ancestry genetic correlations
 8. **Functional annotation**: MAGMA, FUMA, LAVA, FLAMES with cell-type specificity
@@ -92,7 +92,7 @@ Optimized for:
 │ Within-Anc  │  │ Multi-Anc   │
 │ Fine-Map    │  │ Fine-Map    │
 │ PolyFun+    │  │ MG-FLASH-FM │
-│ SuSIE       │  │ or SuSIE-ME │
+│ SuSIE       │  │ MultiSuSiE  │
 └──────┬──────┘  └──────┬──────┘
        │                │
        └────────┬───────┘
@@ -183,8 +183,10 @@ pipeline"); the run record is described in [docs/WORKFLOW.md](docs/WORKFLOW.md),
    as a comparator, only when asked). Step 0, the Tractor-GENESIS GWAS (traits × strata × 22
    chromosomes) and the combine + meta-analysis step always run. PRS, colocalization, PRS validation and GxG run only
    with `RUN_PRS=true`, `RUN_COLOC=true`, `RUN_VALIDATION=true` (needs `RUN_PRS`) and
-   `RUN_GXG=true`; every launch prints the ones it deferred, e.g.
-   `deferred: PRS COLOC VALIDATION GXG (RUN_*=false)`.
+   `RUN_GXG=true`; MR-MEGA (STEP 2b) only with `RUN_MRMEGA=true`, and MultiSuSiE fine-mapping of each survival and
+   quantitative trait across the strata (STEP 2c, `MSUS_*` settings,
+   [docs/methods/MULTISUSIE.md](docs/methods/MULTISUSIE.md)) only with `RUN_MULTISUSIE=true`. Every launch prints the
+   ones it deferred, e.g. `deferred: PRS COLOC VALIDATION GXG MRMEGA MULTISUSIE (RUN_*=false)`.
    **What is analysed comes from the settings file**, `config/gwas_settings.txt` (this study's
    values; next section for another study). This study: `mrd` (binary), `mrd_level`
    (quantitative, the four end-of-induction MRD levels as a linear trend), `efs` and `os`
@@ -396,9 +398,10 @@ sample4	LAT1
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `--within_ancestry_fm` | `polyfun-susie` | Within-ancestry method |
-| `--multi_ancestry_fm` | `mg-flash-fm` | Multi-ancestry method for related traits |
-| `--single_trait_fm` | `susie-me` | Multi-ancestry method for single traits |
+| `--multi_ancestry_fm` | `mg-flash-fm` | Multi-ancestry method for related traits (`mg-flash-fm`, `multisusie`, `susie-me`) |
+| `--single_trait_fm` | `multisusie` | Multi-ancestry method for one trait at a time (`multisusie`, `susie-me`); `multisusie` fine-maps the Tractor-GENESIS groups and needs `--run_tractor` |
 | `--related_traits` | `true` | Whether traits are related |
+| `--multisusie_*` | see `nextflow.config` | MultiSuSiE settings (hit threshold 5e-6, 3 Mb windows every 1 Mb, L 10, rho 0.75, MAC 20, ...): the same defaults as the SLURM route's `MSUS_*` ([docs/methods/MULTISUSIE.md](docs/methods/MULTISUSIE.md)) |
 
 ### Colocalization & QTL Datasets
 
@@ -458,7 +461,7 @@ results/
 │   └── {trait}/                 # MR-MEGA meta-analysis
 ├── fine_mapping/
 │   ├── {ancestry}/{trait}/      # Within-ancestry fine-mapping
-│   └── multi_ancestry/{trait}/  # Multi-ancestry fine-mapping
+│   └── multi_ancestry/{trait}/  # Multi-ancestry fine-mapping (multisusie/: PIPs, credible sets, windows)
 ├── prs/
 │   └── {trait}/                 # PRS weights and scores
 ├── heritability/
@@ -510,10 +513,15 @@ Annotation-informed fine-mapping:
 - SuSIE: Sum of Single Effects regression for multiple causal variants
 - 95% credible set construction
 
-### MG-FLASH-FM & SuSIE-ME
+### MultiSuSiE, MG-FLASH-FM & SuSIE-ME
 Multi-ancestry fine-mapping:
+- **MultiSuSiE** (Rossen et al. 2026): one trait across the ancestry strata. Loci are chosen from the hits of the
+  strata and of their fixed-effect meta-analysis (P < 5e-6, 3 Mb windows, the paper's rule); each stratum then enters
+  with its own estimates and its own in-sample LD, and the causal effects may differ between strata. Survival traits
+  use a Cox adaptation (population size = events), checked by simulation. Outputs: a PIP per variant and 95 % credible
+  sets with their purity ([docs/methods/MULTISUSIE.md](docs/methods/MULTISUSIE.md))
 - **MG-FLASH-FM**: For related traits (shares information across traits)
-- **SuSIE-ME**: For single/unrelated traits
+- **SuSIE-ME**: For single/unrelated traits (an option)
 
 ### PRS-CSx & GAUDI
 Cross-population PRS:
@@ -534,7 +542,9 @@ Key methods:
 - Tractor: Atkinson et al. (2021) Nature Genetics
 - MR-MEGA: Magi et al. (2017) Nature Genetics
 - PolyFun: Weissbrod et al. (2020) Nature Genetics
-- SuSIE: Wang et al. (2020) J R Stat Soc
+- SuSIE: Wang et al. (2020) J R Stat Soc B
+- SuSiE-RSS: Zou et al. (2022) PLoS Genetics
+- MultiSuSiE: Rossen et al. (2026) Nature Genetics
 - PRS-CSx: Ruan et al. (2022) Nature Genetics
 - GAUDI: Marnetto et al. (2020) Nature Communications
 ```

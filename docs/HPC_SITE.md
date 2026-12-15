@@ -80,6 +80,9 @@ are built:
   FLARE) into `$GWAS_ENVS_DIR/lai/share/flare/`: where to get flare.jar is in the header of
   `envs/lai.yml`. `bin/check_envs.sh` reports whether each script is there, and a launch with
   `RUN_TRACTOR_PREP=true` is refused when the one for the bundle's `# lai_method` is missing;
+- **MultiSuSiE** and numba come with `gwas-py` (needed only with `RUN_MULTISUSIE=true`): pip installs
+  MultiSuSiE from GitHub at the commit pinned in `envs/gwas-py.yml`, so the env build needs `git` on `PATH`
+  and access to github.com (a login node usually has both). `bin/check_envs.sh` checks that both import;
 - **env-MR-MEGA** into `mrmega` (CP-29): it is in no conda channel; build it from the authors'
   release (Wang et al., Communications Biology 2024, PMID 39543362) and copy the binary to
   `$GWAS_ENVS_DIR/mrmega/bin/`. MR-MEGA itself comes with the env (bioconda `mr-mega=0.2`).
