@@ -45,8 +45,10 @@ that costs little power and keeps the saddlepoint correction and the joint-test 
 frailty model on everyone (coxme, the GRM). The other model is the sensitivity analysis (`ARM=survival_frailty`,
 `ARM=survival_unrelated`); SPAGRM, a saddlepoint test for related samples, keeps everyone (`SURVIVAL_RELATEDNESS=spagrm`,
 `ARM=survival_spagrm`, 2 Dec 2026). The binary traits follow the same rule since 2 Dec 2026 (`BINARY_RELATEDNESS`:
-logistic regression on the set, else the GENESIS logistic mixed model with the GRM; `ARM=binary_grm`,
-`ARM=binary_unrelated`). The bundle's heterozygosity outliers (|z| > 4) are left out of every analysis
+logistic regression on the set, else the GENESIS logistic mixed model with the GRM; an arm such as
+`arm.binary_grm = BINARY_RELATEDNESS=grm TRAITS_LIST=<trait>` runs the other model). This study declares no binary
+trait since 11 Dec 2026 (owner decision D1), so its two binary arms are commented out in its settings file; the binary
+model stays available for any `trait.<name> = binary`. The bundle's heterozygosity outliers (|z| > 4) are left out of every analysis
 (`HET_OUTLIERS`; `ARM=het_keep_all` keeps them). See "Running on SLURM without Nextflow", step 3.
 
 ### SAIGE
@@ -186,10 +188,12 @@ pipeline"); the run record is described in [docs/WORKFLOW.md](docs/WORKFLOW.md),
    `RUN_GXG=true`; every launch prints the ones it deferred, e.g.
    `deferred: PRS COLOC VALIDATION GXG (RUN_*=false)`.
    **What is analysed comes from the settings file**, `config/gwas_settings.txt` (this study's
-   values; next section for another study). This study: `mrd` (binary), `mrd_level`
+   values; next section for another study). This study: `mrd_level`
    (quantitative, the four end-of-induction MRD levels as a linear trend), `efs` and `os`
    (time-to-event), each survival trait reading its own `<trait>_time` and `<trait>_event`; the
-   launcher checks every column before queuing. EFS and OS are counted from the end of induction
+   launcher checks every column before queuing. Binary end-of-induction MRD (`mrd`, 0/1) is not
+   analysed since 11 Dec 2026 (owner decision D1): MRD enters only as `mrd_level` and as the EFS/OS
+   covariate below, and the `mrd` column stays in the bundle for the MRD arms. EFS and OS are counted from the end of induction
    (`TIME_ORIGIN=eoi`: time − `eoi_day`, children at or before it left out and counted, in the GWAS,
    PRS validation and GxG) and adjusted for `mrd_level` as one trend term
    (`COX_EXTRA_COVARIATES=mrd_level`); the covariates are sex, age at diagnosis, log10 WBC at
@@ -222,9 +226,11 @@ pipeline"); the run record is described in [docs/WORKFLOW.md](docs/WORKFLOW.md),
    `ARM=survival_unrelated` run the other model as the sensitivity analysis. `SURVIVAL_RELATEDNESS=spagrm` (2 Dec 2026,
    `ARM=survival_spagrm`) keeps everyone in an ordinary Cox model and takes `P_TOTAL` from SPAGRM (R package GRAB),
    the ancestry-specific tests left empty ([docs/methods/SPA_CORRECTION.md](docs/methods/SPA_CORRECTION.md) section 10).
-   **Relatives in MRD** (2 Dec 2026): `BINARY_RELATEDNESS=auto` applies the same rule and the same sets to the binary
+   **Relatives in binary traits** (2 Dec 2026): `BINARY_RELATEDNESS=auto` applies the same rule and the same sets to the binary
    traits (logistic regression on the set, else the GENESIS logistic mixed model with the GRM, whose uncorrected joint
-   test every table then states); `ARM=binary_grm`, `ARM=binary_unrelated`. Quantitative traits keep the GRM
+   test every table then states); an arm with `BINARY_RELATEDNESS=grm` or `unrelated` runs the other model. This study
+   has no binary trait since 11 Dec 2026 (owner decision D1: binary MRD is out; `mrd_level` is quantitative), so
+   `arm.binary_grm` and `arm.binary_unrelated` are commented out in its settings file. Quantitative traits keep the GRM
    ([docs/WORKFLOW.md](docs/WORKFLOW.md) section 3). **Heterozygosity outliers** (1 Dec 2026):
    `HET_OUTLIERS=exclude` leaves the bundle's |z| > 4 outliers out of every analysis, counted; `ARM=het_keep_all`
    keeps them. **Sex review and sample exclusions** (2 Dec 2026): every launch compares the bundle's sex check

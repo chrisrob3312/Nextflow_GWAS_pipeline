@@ -116,7 +116,8 @@ else
   for n in "${CHROMS[@]}"; do printf 'placeholder flare vcf chr%s\n' "$n" | gzip -c > "local_ancestry/flare/chr${n}.anc.vcf.gz"; printf 'csi' > "local_ancestry/flare/chr${n}.anc.vcf.gz.csi"; done
 fi
 
-# phenotypes: MRD (binary) and its level (1-4), EFS and OS (time, event; days from diagnosis), four
+# phenotypes: MRD (0/1: no GWAS trait of this study since 11 Dec 2026, owner decision D1, but the MRD arms' subset
+# column) and its level (1-4), EFS and OS (time, event; days from diagnosis), four
 # covariates (sex, age at diagnosis, log10 WBC at diagnosis, cytogenetic risk: categorical), then the
 # end of induction (eoi_day: the protocol day, 29 in COG and REDIAL, 46 in St. Jude) and the study group. Column positions are fixed: the tests edit columns by number.
 { printf 'FID\tIID\tsample_id\tmrd\tefs_time\tefs_event\tos_time\tos_event\tprotocol\tsex\tage_at_diagnosis\twbc_dx_log10\tcyto_risk\tmrd_level\teoi_day\tstudy_group\n'

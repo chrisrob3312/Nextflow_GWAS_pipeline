@@ -21,7 +21,7 @@
 #   sbatch <site args> slurm/submit_gxg_array.sh <trait> [model]
 #   sbatch <site args> slurm/submit_gxg_array.sh os  survival
 #   sbatch <site args> slurm/submit_gxg_array.sh efs survival
-#   sbatch <site args> slurm/submit_gxg_array.sh mrd binary
+#   sbatch <site args> slurm/submit_gxg_array.sh mrd_level quantitative
 # ============================================================================
 
 set -euo pipefail
@@ -39,7 +39,7 @@ source "${SCRIPT_DIR}/bin/activate_env.sh" gwas-r     # conda env gwas-r, TMPDIR
 print_slurm_info
 set_thread_env
 
-TRAIT="${1:?trait required (mrd, efs, os)}"
+TRAIT="${1:?trait required (a trait.<name> of the settings file; this study: mrd_level, efs, os)}"
 MODEL="${2:-survival}"
 GWAS_STRATA="${STRATA_LIST:-$(bundle_strata)}" || exit 1
 STRATUM=$(get_array_item "POOLED,${GWAS_STRATA}")

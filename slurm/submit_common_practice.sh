@@ -18,7 +18,7 @@
 #   sbatch <site args> slurm/submit_common_practice.sh <stratum> <trait> <model>     one stratum x trait (all chromosomes)
 #   sbatch <site args> slurm/submit_common_practice.sh meta <trait> [STRATA]          the strata of one trait, pooled
 #
-#   sbatch <site args> slurm/submit_common_practice.sh EUR  mrd binary
+#   sbatch <site args> slurm/submit_common_practice.sh EUR  mrd_level quantitative
 #   sbatch <site args> slurm/submit_common_practice.sh LAT1 os  survival
 #   sbatch <site args> --dependency=afterok:<ids> slurm/submit_common_practice.sh meta os EUR,AAC,LAT1,LAT2
 #
@@ -79,7 +79,7 @@ if [[ "${MODE}" == meta ]]; then
 fi
 
 STRATUM="${MODE}"
-TRAIT="${2:?trait required (mrd, mrd_level, efs, os)}"
+TRAIT="${2:?trait required (a trait.<name> of the settings file; this study: mrd_level, efs, os)}"
 MODEL="${3:?model required (binary, quantitative, survival)}"
 case "${MODEL}" in binary|quantitative|survival) ;; *) echo "ERROR: model must be binary, quantitative or survival (got ${MODEL})" >&2; exit 1 ;; esac
 CP_GENO="${CP_GENO:-${HANDOFF_DIR}/genotypes/cohort.hardcall.maf01}"

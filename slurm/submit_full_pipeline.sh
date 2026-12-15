@@ -98,11 +98,13 @@ export LOG_DIR
 #                                           (ARM=survival_unrelated, ARM=survival_frailty: the sensitivity analyses);
 #                                           spagrm (2 Dec 2026) = Cox on everyone, P_TOTAL by SPAGRM (GRAB), the
 #                                           Tractor terms NA, no step 1a (ARM=survival_spagrm)
-#   BINARY_RELATEDNESS=auto|unrelated|grm   binary only (2 Dec 2026, the survival rule): auto (this study) = per
+#   BINARY_RELATEDNESS=auto|unrelated|grm   binary only (2 Dec 2026, the survival rule): auto (this study's setting) = per
 #                                           analysis logistic regression on step 1a's set when at most
 #                                           SURVIVAL_REMOVED_WARN_SHARE leaves it, else the GENESIS logistic mixed
 #                                           model with the GRM, everyone; unrelated / grm = one model everywhere
-#                                           (ARM=binary_unrelated, ARM=binary_grm); quantitative traits keep the GRM
+#                                           (an arm such as arm.binary_grm = BINARY_RELATEDNESS=grm TRAITS_LIST=<trait>);
+#                                           quantitative traits keep the GRM. This study declares no binary trait since
+#                                           11 Dec 2026 (owner decision D1), so its two binary arms are commented out
 #   HET_OUTLIERS=exclude|keep               the bundle's heterozygosity outliers (|z| > 4) leave every analysis
 #                                           (exclude, QC-3), or stay (keep: ARM=het_keep_all)
 #   FACTOR_COVARIATES=cyto_risk:favorable   categorical covariates, column:reference level (or column:@largest)
@@ -211,7 +213,8 @@ for trait in "${TRAITS[@]}"; do
     if trait_is_survival "$trait"; then SURV_TRAITS_RUN+=("$trait"); elif ! trait_is_quantitative "$trait"; then BIN_TRAITS_RUN+=("$trait"); fi
 done
 # The binary traits (BINARY_RELATEDNESS, decided 2 Dec 2026: the survival rule): another value than the settings file's
-# is a sensitivity analysis, so it needs a RUN_LABEL as well (ARM=binary_grm and ARM=binary_unrelated give one)
+# is a sensitivity analysis, so it needs a RUN_LABEL as well (an arm such as arm.binary_grm gives one; this study's two
+# binary arms are commented out since 11 Dec 2026, owner decision D1, as it declares no binary trait)
 if [[ ${#BIN_TRAITS_RUN[@]} -gt 0 && -z "${RUN_LABEL:-}" ]]; then
     _bin_primary="$(gs_value BINARY_RELATEDNESS || (unset ARM; rr_default BINARY_RELATEDNESS))"
     [[ "${BINARY_RELATEDNESS}" == "${_bin_primary}" ]] \
@@ -999,8 +1002,8 @@ fi
 # ============================================================================
 # STEP 1: Tractor-GENESIS GWAS for every trait x stratum (array over chromosomes)
 # ============================================================================
-# ALL traits use the same adapter so they are comparable:
-#   mrd -> binary (logistic null), mrd_level -> quantitative (linear null, the four MRD levels as
+# ALL traits use the same adapter so they are comparable. This study (config/gwas_settings.txt):
+#   mrd_level -> quantitative (linear null, the four MRD levels as
 #   a trend), efs/os -> survival (per analysis, step 1a's decision: Cox on its unrelated set, no GRM,
 #   or coxme on the PC-Relate GRM, everyone; from the end of induction under TIME_ORIGIN=eoi, the study
 #   term per COX_STUDY_TERM)

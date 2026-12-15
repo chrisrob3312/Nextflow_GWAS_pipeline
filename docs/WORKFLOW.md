@@ -28,8 +28,9 @@ FID   IID   sample_id   mrd   mrd_level  eoi_day  efs_time  efs_event  os_time  
 (`mrd_level` 1–4 = < 0.01 %, 0.01–0.099 %, 0.1–0.99 %, ≥ 1 % at the end of induction; `eoi_day` and the
 `*_time` columns in days from diagnosis; `eoi_day` the protocol day: 29 in COG and REDIAL (REDIAL converted to the COG format, 18 Nov 2026), 46 in St. Jude;
 `study_group` one of `COG_P9900`, `COG_AALL0232_0331`, `SJ_TXV`, `REDIAL`; `cyto_risk` one of `favorable`, `unfavorable`, `neutral`)
-with `phenotype_cols = 'mrd,mrd_level,efs,os'`, `survival_traits = 'efs,os'`, `binary_traits = 'mrd'` (`mrd_level`,
-in neither list, runs as quantitative),
+with `phenotype_cols = 'mrd_level,efs,os'`, `survival_traits = 'efs,os'` (`mrd_level`,
+in neither list, runs as quantitative; no `binary_traits` since 11 Dec 2026, when the owner took binary end-of-induction
+MRD, `mrd`, out of the GWAS: decision D1; the `mrd` column stays, as the MRD arms' subset column),
 `covariate_cols = 'sex,age_at_diagnosis,wbc_dx_log10,PC1,PC2,PC3,PC4,PC5'` on the Nextflow path (which has no categorical
 covariates yet: section 11). The SLURM path reads all of this from `config/gwas_settings.txt` (section 5).
 
@@ -41,7 +42,7 @@ flowchart TD
     QC["QC_WORKFLOW<br/>MAF / HWE / missingness filters"]
     ANC["ANCESTRY_INFERENCE<br/>GRAF-ANC -> strata<br/>EUR, AAC, LAT1, LAT2, EAS, SAS (N>=50) else OTHER"]
     GWAS["GWAS_WORKFLOW<br/>per stratum x trait<br/>REGENIE / SAIGE / GENESIS / SPA-Cox"]
-    TR["TRACTOR-GENESIS<br/>AAC (EUR,AFR) + LATINO (EUR,AFR,AMR)<br/>ALL traits: mrd binary, efs/os time-to-event"]
+    TR["TRACTOR-GENESIS<br/>AAC (EUR,AFR) + LATINO (EUR,AFR,AMR)<br/>ALL traits: mrd_level quantitative, efs/os time-to-event"]
     META["META_ANALYSIS<br/>MR-MEGA across strata -> POOLED"]
     VIS["VISUALIZATION<br/>Manhattan, QQ, Miami"]
     FM["FINE_MAPPING<br/>PolyFun+SuSiE (within) / SuSiE-ME, MG-FLASH-FM (multi)"]
@@ -107,8 +108,8 @@ flowchart TD
 
 ## 3. Tractor-GENESIS: one engine for every trait
 
-Every trait goes through the same conditional score test so mrd, mrd_level, efs and os
-are comparable. The trait's `model` (set in `main.nf` from `binary_traits` and
+Every trait goes through the same conditional score test so mrd_level, efs and os (and any
+binary trait) are comparable. The trait's `model` (set in `main.nf` from `binary_traits` and
 `survival_traits`) only changes where the projection comes from.
 
 ```mermaid
@@ -263,7 +264,9 @@ analysis's set: the sensitivity analysis wherever auto chose the frailty model);
 is which (section 5). `ARM=survival_spagrm` runs SPAGRM in every analysis beside the primary.
 
 *The binary traits (`BINARY_RELATEDNESS`, decided 2 Dec 2026 by the owner, so MRD and the survival analyses are
-methodologically parallel).* Until 2 Dec a binary trait always used the GENESIS logistic mixed model with the GRM, so
+methodologically parallel).* Since 11 Dec 2026 this study declares no binary trait (owner decision D1: binary
+end-of-induction MRD is not analysed; MRD enters as `mrd_level`), so the rule below acts only on a binary trait
+declared again, and the two arms it names are commented out in `config/gwas_settings.txt`. Until 2 Dec a binary trait always used the GENESIS logistic mixed model with the GRM, so
 its joint test (`P_JOINT`) was the uncorrected score test: no likelihood-ratio refit is possible with a GRM, and that
 test ran 4-27 times the nominal rate at 1e-4 in the null simulations (`docs/methods/SPA_CORRECTION.md` 7.6). Now:
 
@@ -359,7 +362,7 @@ listed variant), on the same children and the same study groups. `results/gwas/<
 puts them side by side: `BETA_TOTAL`, `SE_TOTAL`, `P_TOTAL` (and `P_JOINT`, tractor model) with the suffix
 `_STUDY_STRATA` or `_STUDY_COVARIATE`, the main model's first, then `SAME_DIRECTION` and `TESTABLE_TOTAL`; `BETA` is
 the log hazard ratio per ALT allele (`exp(BETA)` the hazard ratio). `COX_STUDY_TERM=none` switches the term off.
-Binary and quantitative traits are unchanged (`mrd` and `mrd_level` have no study term). With **one study group** among
+Binary and quantitative traits are unchanged (`mrd_level` has no study term, nor would a binary trait). With **one study group** among
 the analysed children (e.g. `SAMPLE_SUBSET=study_group=REDIAL`) the term is a no-op: the launch log (for such a
 subset), the job log, the table header (`## study_term=... a no-op here`) and the verdict say so, and nothing fails.
 
@@ -505,7 +508,7 @@ Each pair reports Wald and LRT p-values with Bonferroni over pairs and BH FDR.
 | Setting | Nextflow | SLURM | Notes |
 |---|---|---|---|
 | Settings file | (none: `nextflow.config` / `-params-file`) | `config/gwas_settings.txt`, or `SETTINGS_FILE=<path>` (`none`: built-in defaults only) | `name = value` lines; built-in default < settings file < `arm.<label>` (with `ARM`) < environment; an unknown name, a repeat or an out-of-domain value is refused, naming the line; `params.tsv` records where each value came from. Nothing study-specific is a built-in default |
-| Traits | `phenotype_cols` | `trait.<name> = binary \| quantitative \| survival[:time:event]` lines (this study: `mrd`, `mrd_level`, `efs`, `os`); `TRAITS_LIST` runs fewer | phenotype columns; the launcher refuses a trait whose column(s) the phenotype file lacks, or one the settings file does not declare |
+| Traits | `phenotype_cols` | `trait.<name> = binary \| quantitative \| survival[:time:event]` lines (this study: `mrd_level`, `efs`, `os`; `trait.mrd = binary` commented out since 11 Dec 2026, owner decision D1); `TRAITS_LIST` runs fewer | phenotype columns; the launcher refuses a trait whose column(s) the phenotype file lacks, or one the settings file does not declare |
 | Binary traits | `binary_traits` | everything not in `SURVIVAL_TRAITS` or `QUANTITATIVE_TRAITS` | 0/1 |
 | Quantitative traits | in neither `binary_traits` nor `survival_traits` | `trait.<name> = quantitative` (or `QUANTITATIVE_TRAITS`) | GENESIS gaussian null; a trait in both model lists is refused |
 | Time-to-event traits | `survival_traits` (+ `survival_time_cols`, `survival_event_cols`) | `trait.<name> = survival[:time:event]` (or `SURVIVAL_TRAITS`; `TIME_COL_<trait>`, `EVENT_COL_<trait>` override one trait) | columns `<trait>_time`, `<trait>_event` unless named; each trait has its own |
@@ -516,7 +519,7 @@ Each pair reports Wald and LRT p-values with Bonferroni over pairs and BH FDR.
 | PC scale | (none) | `PC_SCALE` (`stratum` default, or `cohort`) | which PCs a stratum's GWAS adjusts for; POOLED always uses the cohort PCs |
 | MIX stratum | (none) | `MIX_RETAIN` (`true` default, or `false`) | `false` leaves the bundle's MIX stratum out of the default strata |
 | Run label | (none) | `RUN_LABEL` (empty default) | a sensitivity arm's results go under `results/<RUN_LABEL>/` |
-| Relatives in the survival and binary traits | `survival_relatedness` (`auto`; or `spagrm`, 2 Dec 2026: TRACTOR_GENESIS gets each Tractor group's PLINK set for the IBD), `binary_relatedness` (`auto`, 2 Dec 2026), `survival_kin_thresh`, `survival_removed_warn_share`, `survival_tie_seed`, `unrelated_kinship` (RL-4: `UNRELATED_SET` per Tractor group, POOLED for GxG and PRS validation; section 11) | `SURVIVAL_RELATEDNESS` (built-in `unrelated`; this study `auto`; or `frailty`, `spagrm`), `BINARY_RELATEDNESS` (built-in and this study `auto`; or `unrelated`, `grm`), `SURVIVAL_KIN_THRESH` (0.0884), `SURVIVAL_REMOVED_WARN_SHARE` (0.05), `SURVIVAL_TIE_SEED` (20261201); `arm.survival_frailty`, `arm.survival_unrelated`, `arm.survival_spagrm`, `arm.binary_grm`, `arm.binary_unrelated` | decided 30 Nov 2026 (GW-11) and 1 Dec 2026 (RL-1, RL-2, the tie-break, auto): an unrelated set chosen within each analysis; per analysis Cox on it when at most 5 % of its candidates leave it, else coxme on the GRM, everyone (section 3); the other model as `ARM=survival_frailty` / `ARM=survival_unrelated`; a launch whose `SURVIVAL_RELATEDNESS` is not the settings file's needs a `RUN_LABEL`, so the primary results are not overwritten |
+| Relatives in the survival and binary traits | `survival_relatedness` (`auto`; or `spagrm`, 2 Dec 2026: TRACTOR_GENESIS gets each Tractor group's PLINK set for the IBD), `binary_relatedness` (`auto`, 2 Dec 2026), `survival_kin_thresh`, `survival_removed_warn_share`, `survival_tie_seed`, `unrelated_kinship` (RL-4: `UNRELATED_SET` per Tractor group, POOLED for GxG and PRS validation; section 11) | `SURVIVAL_RELATEDNESS` (built-in `unrelated`; this study `auto`; or `frailty`, `spagrm`), `BINARY_RELATEDNESS` (built-in and this study `auto`; or `unrelated`, `grm`), `SURVIVAL_KIN_THRESH` (0.0884), `SURVIVAL_REMOVED_WARN_SHARE` (0.05), `SURVIVAL_TIE_SEED` (20261201); `arm.survival_frailty`, `arm.survival_unrelated`, `arm.survival_spagrm`; `arm.binary_grm`, `arm.binary_unrelated` commented out since 11 Dec 2026 (D1: no binary trait) | decided 30 Nov 2026 (GW-11) and 1 Dec 2026 (RL-1, RL-2, the tie-break, auto): an unrelated set chosen within each analysis; per analysis Cox on it when at most 5 % of its candidates leave it, else coxme on the GRM, everyone (section 3); the other model as `ARM=survival_frailty` / `ARM=survival_unrelated`; a launch whose `SURVIVAL_RELATEDNESS` is not the settings file's needs a `RUN_LABEL`, so the primary results are not overwritten |
 | Heterozygosity outliers | (not applied: the Nextflow path reads no bundle) | `HET_OUTLIERS` (`exclude`, the default, or `keep`); `arm.het_keep_all` | decided 1 Dec 2026 (QC-3): the bundle's \|z\| > 4 outliers (`qc/heterozygosity_flags.tsv`) leave every analysis, the review group stays; `keep` is the sensitivity arm (`ARM=het_keep_all`); a launch whose `HET_OUTLIERS` is not the settings file's needs a `RUN_LABEL` |
 | Sex review | (none: the Nextflow path reads no bundle) | `SEX_COL` (`sex`), `SEX_CODES` (built-in `male:1,female:2`, PLINK's coding; this study's phenotype file codes sex so: 1 = male, 2 = female, confirmed by the owner 4 Dec 2026) | 2 Dec 2026: step 0 compares the bundle's sex check (`qc/sex_check.tsv`) with the phenotype file's sex and writes `results/qc/sex_review.tsv`; nobody is removed; a value of `SEX_COL` that `SEX_CODES` does not name stops the launch (section 10, "Step 0") |
 | Sample exclusions | (not applied) | `EXCLUDE_SAMPLES` (empty: nobody); `bin/make_exclusion_list.sh` writes the list from the sex review | 2 Dec 2026: a file of sample IDs, each with its reason; every listed sample leaves the GWAS, the unrelated sets, GxG and PRS validation, counted, and MR-MEGA checks its inputs were made with the list; an ID not in the cohort is refused; the list, with each reason, is kept in the run record; a launch whose list is not the settings file's needs a `RUN_LABEL` (section 10, "Step 0") |
@@ -537,7 +540,7 @@ Each pair reports Wald and LRT p-values with Bonferroni over pairs and BH FDR.
 every ancestry stratum (and pooled across them in STEP 2):
 
 ```bash
-slurm/submit_full_pipeline.sh                  # MRD, MRD level, EFS, OS; EFS/OS adjusted for mrd_level (one trend term)
+slurm/submit_full_pipeline.sh                  # MRD level, EFS, OS; EFS/OS adjusted for mrd_level (one trend term)
 ARM=mrd_pos slurm/submit_full_pipeline.sh      # EFS and OS in mrd = 1, no MRD covariate  -> results/mrd_pos/
 ARM=mrd_neg slurm/submit_full_pipeline.sh      # EFS and OS in mrd = 0, no MRD covariate  -> results/mrd_neg/
 ARM=all slurm/submit_full_pipeline.sh          # the three above, one launch and one run record each
@@ -561,15 +564,15 @@ slurm/submit_full_pipeline.sh                          # primary: per analysis, 
 ARM=survival_frailty slurm/submit_full_pipeline.sh     # coxme on the GRM, everyone, every analysis -> results/survival_frailty/
 ARM=survival_unrelated slurm/submit_full_pipeline.sh   # Cox on each analysis's unrelated set, every analysis -> results/survival_unrelated/
 ARM=survival_spagrm slurm/submit_full_pipeline.sh      # Cox on everyone, P_TOTAL by SPAGRM, every analysis -> results/survival_spagrm/
-ARM=binary_grm slurm/submit_full_pipeline.sh           # MRD: the GENESIS mixed model with the GRM, everyone -> results/binary_grm/
-ARM=binary_unrelated slurm/submit_full_pipeline.sh     # MRD: logistic regression on each analysis's set -> results/binary_unrelated/
 ARM=mrd_pos SURVIVAL_RELATEDNESS=frailty RUN_LABEL=mrd_pos_frailty slurm/submit_full_pipeline.sh   # another arm's frailty version
 ```
 
 `arm.survival_frailty` sets `SURVIVAL_RELATEDNESS=frailty TRAITS_LIST=efs,os`, `arm.survival_unrelated`
 `SURVIVAL_RELATEDNESS=unrelated TRAITS_LIST=efs,os`, `arm.survival_spagrm` `SURVIVAL_RELATEDNESS=spagrm TRAITS_LIST=efs,os`;
 `arm.binary_grm` `BINARY_RELATEDNESS=grm TRAITS_LIST=mrd` and `arm.binary_unrelated` `BINARY_RELATEDNESS=unrelated
-TRAITS_LIST=mrd` (2 Dec 2026). Where auto chose the unrelated set (relatives few) the frailty (GRM) arm is that analysis's
+TRAITS_LIST=mrd` (2 Dec 2026) ran binary MRD the same way; both are commented out since 11 Dec 2026 (owner decision D1:
+binary MRD is not analysed), and a study with a binary trait declares them again with its own `TRAITS_LIST`
+(`ARM=binary_grm` and `ARM=binary_unrelated` then write `results/binary_grm/` and `results/binary_unrelated/`). Where auto chose the unrelated set (relatives few) the frailty (GRM) arm is that analysis's
 sensitivity analysis; where it chose the frailty (GRM) model, the unrelated arm is. None is in `ARM_ALL`, so `ARM=all`
 runs none of them.
 
@@ -1085,7 +1088,8 @@ Recorded here so that what is missing is not mistaken for what is done. Each ite
   per-background score test given local ancestry (Tractor-Mix's statistic; GENESIS's null for MRD and MRD level,
   coxme's for EFS and OS), and B, the total-dose test per ancestry stratum, then MR-MEGA. The relatives rule stays as
   decided (`auto` for MRD, EFS and OS; MRD level on the GENESIS mixed model), and so do the 1-df corrections (the normal
-  p for MRD level, fastSPA for MRD, the retrospective saddlepoint for survival). To build: `coxme_ops`, the frailty
+  p for MRD level, fastSPA for MRD, the retrospective saddlepoint for survival). Since 11 Dec 2026 binary MRD is out of
+  this study (owner decision D1), so its binary part applies to a binary trait of another study. To build: `coxme_ops`, the frailty
   model's variance in the scan (today the frailty route treats the predicted frailties as known, so its one-step
   estimates are shrunk toward zero; its p-values are not affected); a relatives variance ratio for the survival
   saddlepoint (per background in A, on the total dose in B); the Cauchy combination as `P_JOINT`, if the owner agrees

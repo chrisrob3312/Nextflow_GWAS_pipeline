@@ -153,8 +153,9 @@ workflow {
     ch_versions = ch_versions.mix(INPUT_CHECK.out.versions)
 
     // Parse traits and assign each one a Tractor-GENESIS model so every trait
-    // goes through the same adapter (mrd -> binary; efs, os -> survival, columns <trait>_time /
-    // <trait>_event as docs/HANDOFF_CONTRACT.md names them)
+    // goes through the same adapter (binary_traits -> binary; survival_traits -> survival, columns <trait>_time /
+    // <trait>_event as docs/HANDOFF_CONTRACT.md names them; the rest quantitative. This study: mrd_level quantitative,
+    // efs and os survival, no binary trait since 11 Dec 2026, owner decision D1)
     def survival_traits = params.survival_traits ? params.survival_traits.split(',') as List : []
     def surv_time_cols  = params.survival_time_cols  ? params.survival_time_cols.split(',')  as List : []
     def surv_event_cols = params.survival_event_cols ? params.survival_event_cols.split(',') as List : []
