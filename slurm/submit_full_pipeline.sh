@@ -14,6 +14,9 @@
 #   1. GWAS: Run Tractor-GENESIS for each ancestry stratum (22 chr × 5 strata)
 #   2. Combine: Merge chromosomes, run meta-analysis for OTHER; with LEAD_SNP_PRIMARY (the
 #      study-cohort arm) also the lead-SNP comparison table (bin/lead_snp_comparison.sh)
+#   2b. MR-MEGA across strata per trait                       only with RUN_MRMEGA=true
+#   2c. MultiSuSiE fine-mapping across strata per survival / quantitative trait (its windows and merge
+#       submitted by its plan job)                             only with RUN_MULTISUSIE=true
 #   3. PRS: Run 6 methods × each trait                       only with RUN_PRS=true
 #   4. Colocalization per trait, all QTL types                 only with RUN_COLOC=true
 #   5. Validation: Compare methods overall and by ancestry    only with RUN_VALIDATION=true (needs RUN_PRS)
@@ -781,7 +784,7 @@ if [[ ${#BIN_TRAITS_RUN[@]} -gt 0 ]]; then
 fi
 
 DEFERRED=()
-for step in PRS COLOC VALIDATION GXG MRMEGA; do
+for step in PRS COLOC VALIDATION GXG MRMEGA MULTISUSIE; do
     v="RUN_${step}"
     [[ "${!v}" == true ]] || DEFERRED+=("${step}")
 done
@@ -1259,6 +1262,28 @@ else
     echo "STEP 2b: MR-MEGA deferred (RUN_MRMEGA=false)"
 fi
 
+# ============================================================================
+# STEP 2c: MultiSuSiE fine-mapping across strata, per trait (after its combine job)    RUN_MULTISUSIE
+# ============================================================================
+# slurm/submit_multisusie.sh plans the trait's windows (the hits of its strata and its pooled meta-analysis), then
+# submits one task per window and the merge itself (docs/methods/MULTISUSIE.md). Survival and quantitative traits only:
+# a binary trait is not fine-mapped with MultiSuSiE here (the paper's liability-scale conditions are not checked).
+echo ""
+if [[ "${RUN_MULTISUSIE}" == true ]]; then
+    echo "STEP 2c: Submitting MultiSuSiE plan jobs (one per survival / quantitative trait; windows and merge submitted by each)..."
+    for trait in "${TRAITS[@]}"; do
+        if ! trait_is_survival "${trait}" && ! trait_is_quantitative "${trait}"; then
+            echo "  MultiSuSiE ${trait}: not run (binary trait)"
+            continue
+        fi
+        submit "MultiSuSiE ${trait}" ${COMBINE_JOBS[$trait]:+--dependency=afterok:"${COMBINE_JOBS[$trait]}"} \
+            --output="${LOG_DIR}/multisusie_${trait}_%j.out" --error="${LOG_DIR}/multisusie_${trait}_%j.err" \
+            "${SCRIPT_DIR}/submit_multisusie.sh" "${trait}"
+    done
+else
+    echo "STEP 2c: MultiSuSiE deferred (RUN_MULTISUSIE=false)"
+fi
+
 # Single dependency handle for downstream steps (all traits combined). Steps 3, 4 and 6 all
 # wait on the combine jobs, so this is set here, outside every RUN_* gate.
 COMBINE_JOB=""
@@ -1451,6 +1476,7 @@ if [[ -n "${J_UNREL}" ]]; then echo "Unrelated sets (survival traits): 1 job, be
 [[ "${RUN_PRS}" == true ]]   && echo "PRS jobs: ${#TRAITS[@]} traits × 6 methods"
 [[ "${RUN_COLOC}" == true ]] && echo "Colocalization: ${#TRAITS[@]} traits × ${#QTL_TYPES[@]} QTL types × 3 methods"
 [[ "${RUN_GXG}" == true ]]   && echo "GxG interaction: ${#TRAITS[@]} traits × (POOLED + ${#STRATA[@]} strata) (+ ancestry heterogeneity)"
+[[ "${RUN_MULTISUSIE}" == true ]] && echo "MultiSuSiE: one plan job per survival / quantitative trait (+ its window array and merge, submitted by it)"
 if [[ ${#DEFERRED[@]} -gt 0 ]]; then echo "deferred: ${DEFERRED[*]} (RUN_*=false)"; fi
 echo "Logs: ${LOG_DIR}"
 echo "Run record: ${GWAS_RUN_DIR} (trace.tsv and summary.md once the finalise job has run)"
