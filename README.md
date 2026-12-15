@@ -518,7 +518,7 @@ Multi-ancestry fine-mapping:
 - **MultiSuSiE** (Rossen et al. 2026): one trait across the ancestry strata. Loci are chosen from the hits of the
   strata and of their fixed-effect meta-analysis (P < 5e-6, 3 Mb windows, the paper's rule); each stratum then enters
   with its own estimates and its own in-sample LD, and the causal effects may differ between strata. Survival traits
-  use a Cox adaptation (population size = events), checked by simulation. Outputs: a PIP per variant and 95 % credible
+  use a Cox adaptation (population size N, residual variance fixed at 1), checked by simulation. Outputs: a PIP per variant and 95 % credible
   sets with their purity ([docs/methods/MULTISUSIE.md](docs/methods/MULTISUSIE.md))
 - **MG-FLASH-FM**: For related traits (shares information across traits)
 - **SuSIE-ME**: For single/unrelated traits (an option)

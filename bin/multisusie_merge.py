@@ -15,8 +15,13 @@ A credible set is listed with CS_STATUS:
   edge      its lead is outside its window's central part and no fine-mapped window has it centrally (counted, flagged:
             fine-mapped off-centre)
 Every window of windows.tsv must have its pip.tsv and credible_sets.tsv (bin/run_multisusie.py), else the merge
-stops naming the missing ones. A window that did not converge is carried with CONVERGED false in both outputs, and
-counted in the header (its verdict, multisusie_converged FAIL, was filed by its task).
+stops naming the missing ones. Each window's results must come from THIS windows.tsv (its '## input_sha256=' names
+the sha256 of the windows.tsv it was fitted from) and all windows must share one '## settings=' line: a window fitted
+from an earlier plan, or with other settings, stops the merge (multisusie_merge FAIL, exit 2) naming it, rather than
+being merged as current. A window that did not converge is carried with CONVERGED false in both outputs, and counted
+in the header (its verdict, multisusie_converged FAIL, was filed by its task). A window fitted on fewer than two
+strata ('## n_strata_fitted=') is a single-stratum SuSiE fit, not a multi-ancestry one: counted and named in the
+header; the verdict is INFO when some windows are, FAIL when every window is.
 
 Writes, in --out_dir: pip.tsv.gz (one row per variant) and credible_sets.tsv, each with '##' lines (the rule, the
 settings and method line of the windows, the counts), and the QC verdict multisusie_merge.
@@ -30,7 +35,17 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from multisusie_common import InputError, chrom_key, qc_assert, read_table, write_table   # noqa: E402
+from multisusie_common import InputError, chrom_key, qc_assert, read_table, sha256, write_table   # noqa: E402
+
+
+def sha_fields(text):
+    """'## input_sha256=windows <sha>; inputs <sha>; ...' as a dict."""
+    out = {}
+    for part in (text or "").split("; "):
+        k, _, v = part.strip().partition(" ")
+        if k and v:
+            out[k] = v.strip()
+    return out
 
 
 def main(argv=None):
@@ -55,7 +70,10 @@ def main(argv=None):
         qc_assert("multisusie_converged", "INFO", 0, f"{args.trait}: no window to converge", tag=f"{args.qc_tag or args.trait}.none")
         return 0
 
+    tag = args.qc_tag or args.trait
+    want_sha = sha256(args.windows)
     missing, pips, sets, settings, method, nonconv = [], [], [], None, None, []
+    stale, settings_of, single = [], {}, []
     for wid in wins["WINDOW_ID"]:
         fp, fc = os.path.join(wdir, wid, "pip.tsv"), os.path.join(wdir, wid, "credible_sets.tsv")
         if not (os.path.exists(fp) and os.path.exists(fc)):
@@ -63,6 +81,15 @@ def main(argv=None):
             continue
         _, m, p = read_table(fp)
         _, _, c = read_table(fc)
+        got = sha_fields(m.get("input_sha256")).get("windows")
+        if got != want_sha:
+            stale.append(f"{wid} (fitted from windows.tsv {got[:12] if got else 'not recorded'})")
+        settings_of.setdefault(m.get("settings", "not recorded"), []).append(wid)
+        nfit = m.get("n_strata_fitted")
+        if nfit is None or not str(nfit).isdigit():
+            stale.append(f"{wid} (no '## n_strata_fitted=': an older run_multisusie.py)")
+        elif int(nfit) < 2:
+            single.append(f"{wid} ({m.get('strata_fitted', '?')})")
         conv = m.get("converged", "missing")
         if conv != "true":
             nonconv.append(wid)
@@ -77,6 +104,16 @@ def main(argv=None):
                   f"{', '.join(missing[:10])}", tag=args.qc_tag or args.trait)
         raise InputError(f"{len(missing)} of {len(wins)} window(s) have no pip.tsv / credible_sets.tsv in {wdir}: "
                          f"{', '.join(missing[:10])}{' ...' if len(missing) > 10 else ''}")
+    if stale:
+        msg = (f"{len(stale)} window(s) not fitted from this windows.tsv (sha256 {want_sha[:12]}): "
+               f"{', '.join(stale[:10])}{' ...' if len(stale) > 10 else ''}; refit them (the plan changed after they ran)")
+        qc_assert("multisusie_merge", "FAIL", len(stale), f"{args.trait}: {msg}", tag=tag)
+        raise InputError(msg)
+    if len(settings_of) > 1:
+        parts = [f"{len(w)} window(s) e.g. {', '.join(w[:3])}: {k}" for k, w in settings_of.items()]
+        msg = f"the windows were fitted with {len(settings_of)} different settings; refit them with one: " + " | ".join(parts[:10])
+        qc_assert("multisusie_merge", "FAIL", len(settings_of), f"{args.trait}: {msg}", tag=tag)
+        raise InputError(msg)
 
     allp = pd.concat(pips, ignore_index=True)
     allp["IN_CENTRAL"] = allp["IN_CENTRAL"].astype(int)
@@ -124,6 +161,9 @@ def main(argv=None):
             "centrally: counted, flagged), edge_dup (another window reports it centrally: listed, not counted)",
             f"## method={method}", f"## settings={settings}",
             f"## windows={len(wins)}; not converged {len(nonconv)}{': ' + ','.join(nonconv) if nonconv else ''}",
+            f"## windows_sha256={want_sha} (every window was fitted from it)",
+            f"## single_stratum_windows={len(single)}{': ' + ', '.join(single) if single else ''} (fitted on one stratum: "
+            "SuSiE on that stratum, not multi-ancestry)",
             f"## counts=variants {len(res)}; PIP > 0.5: {int((res['PIP'] > 0.5).sum())}; PIP > 0.9: {int((res['PIP'] > 0.9).sum())}; "
             f"credible sets reported {n_rep} (purity < flag: {n_low})"]
     for k in ("strata", "model", "rule", "meta", "validity_floor", "exclude"):
@@ -133,8 +173,13 @@ def main(argv=None):
     write_table(cs, os.path.join(args.out_dir, "credible_sets.tsv"), head)
     print(f"MultiSuSiE {args.trait}: {len(wins)} window(s), {len(res)} variant(s), {n_rep} credible set(s) reported "
           f"({n_low} low purity); not converged: {len(nonconv)}: {args.out_dir}/pip.tsv.gz, credible_sets.tsv")
-    qc_assert("multisusie_merge", "PASS", len(wins), f"{args.trait}: {len(wins)} window(s) merged; {n_rep} credible set(s); "
-              f"{len(nonconv)} window(s) not converged (multisusie_converged)", tag=args.qc_tag or args.trait)
+    verdict = "FAIL" if len(single) == len(wins) else ("INFO" if single else "PASS")
+    if single:
+        print(f"WARNING: {args.trait}: {len(single)} of {len(wins)} window(s) fitted on a single stratum (not multi-ancestry): "
+              f"{', '.join(single[:10])}{' ...' if len(single) > 10 else ''}", file=sys.stderr)
+    qc_assert("multisusie_merge", verdict, len(wins), f"{args.trait}: {len(wins)} window(s) merged; {n_rep} credible set(s); "
+              f"{len(nonconv)} window(s) not converged (multisusie_converged); {len(single)} fitted on a single stratum"
+              f"{' (every window: no multi-ancestry fine-mapping)' if verdict == 'FAIL' else ''}", tag=tag)
     return 0
 
 

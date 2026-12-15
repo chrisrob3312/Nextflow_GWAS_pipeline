@@ -10,12 +10,16 @@
 # SKIP, with the reason, instead.
 #   1. tests/multisusie/test_units.py: windows and the hit rule, LD (= numpy corrcoef; plink2 when on PATH), allele
 #      refusal, the quantitative toy end to end (causal PIP > 0.9), refusals, non-convergence, the merge rule
-#   2. tests/multisusie/sim_cox.py: the Cox adaptation, 100 replicates (< 5 min; skipped with --fast)
+#   2. tests/multisusie/sim_cox.py: the Cox adaptation, 100 replicates in each of three scenarios (base; few events with
+#      strong effects; imbalanced strata), the pipeline's defaults gated (FDR, Poisson calibration, credible-set coverage),
+#      and population size = events shown to fail where it is over-confident (about 2 min; skipped with --fast)
 #   3. the SLURM route on a toy: slurm/submit_multisusie.sh under fake sbatch / conda (tests/fakes/), the envs pointing
 #      at the real tools: the dry run, the plan job submitting the window array and the merge (afterok), the results
-#      equal to the scripts run by hand, MSUS_LOCAL=1, fewer than two strata, a setting out of its domain
+#      equal to the scripts run by hand, MSUS_LOCAL=1 inside a Slurm job (one trace row per window), fewer than two
+#      strata, the strata counted again after the events floor (survival toy), settings out of their domains
 #   4. the Nextflow route (modules/local/multisusie): params.multisusie_* = the MSUS_* defaults, the module's environment
-#      pins = envs/*.yml, the wiring (tests/nf_audit.py included), and its three script blocks
+#      pins = envs/*.yml (git there for the pip git+ dependency), the wiring (tests/nf_audit.py included), and its three
+#      script blocks
 #      (tests/nf_script_extract.py) on the toy of section 3: the same PIPs as the SLURM route; the merge's QC gate
 # The launcher's STEP 2c (RUN_MULTISUSIE) is checked by tests/test_chassis.sh, which also runs this file with --fast.
 # Everything is written under work_dir (default: a new temporary directory); nothing in this checkout.
@@ -71,10 +75,22 @@ if [[ $FAST == 1 ]]; then
 elif [[ $HAVE_PY != 1 ]]; then
     skip "sim_cox.py: MultiSuSiE does not import in ${PY:-python3}"
 else
-    out="$("$PY" "${HERE}/multisusie/sim_cox.py" --reps 100 --out "${W}/sim_cox.tsv" --time_limit 300 2>&1)"; rc=$?
-    echo "$out" | sed 's/^/  | /'
-    [[ $rc -eq 0 ]] && ok "Cox simulation: FDR within its bounds at PIP > 0.9 and > 0.5, in under 5 min (table: ${W}/sim_cox.tsv)" \
-        || bad "Cox simulation exit ${rc}"
+    # the pipeline's defaults (population size N, residual variance fixed) are gated; the comparison arm
+    # (population size = events, residual variance estimated) is printed and, with few events, must fail
+    sim() {   # sim <name> <args...>
+        local name="$1"; shift
+        out="$("$PY" "${HERE}/multisusie/sim_cox.py" --reps 100 --out "${W}/sim_cox.${name}.tsv" --time_limit 300 "$@" 2>&1)"; rc=$?
+        echo "$out" | sed 's/^/  | /'
+        [[ $rc -eq 0 ]] && has "$out" "sim_cox (n:auto (pipeline)): PASS" \
+            && ok "Cox simulation, ${name}: the pipeline's defaults pass (FDR, Poisson calibration, coverage; ${W}/sim_cox.${name}.tsv)" \
+            || bad "Cox simulation, ${name}: exit ${rc}: $(grep -m1 'gate(n:auto' <<< "$out")"
+    }
+    sim base --seed 2026
+    sim strong_few --seed 11 --effect 0.6,0.9 --event_frac 0.1,0.15,0.2
+    has "$out" "gate(events:estimate): FAIL" \
+        && ok "Cox simulation, strong_few: population size = events fails its gate ($(grep -m1 -o 'FDR at PIP > 0.9 [0-9.]*' <<< "$out" || echo 'over-confident'))" \
+        || bad "strong_few: the events arm did not fail; the reason for the N default is not shown: $(grep -m1 'gate(events' <<< "$out")"
+    sim imbalanced --seed 43 --sizes 200,800,2000 --event_frac 0.1,0.15,0.2 --effect 0.5,0.8
 fi
 
 # ============================================================================
@@ -155,11 +171,17 @@ else
     # MSUS_LOCAL=1: no sbatch at all; the same results
     L="${T}/local"; mkdir -p "$L"; cp -r "${T}/data/results/gwas" "${L}/"
     : > "${T}/fake_slurm/sbatch.log"
-    out="$(cd "$T" && run_route MSUS_LOCAL=1 GWAS_RESULTS="$L" GWAS_QC_DIR="${L}/qc" bash "${REPO}/slurm/submit_multisusie.sh" toy 2>&1)"; rc=$?
+    # (inside one Slurm job, as on a compute node: every window's trace row must be its own, not overwritten)
+    out="$(cd "$T" && run_route MSUS_LOCAL=1 SLURM_JOB_ID=4242 GWAS_RESULTS="$L" GWAS_QC_DIR="${L}/qc" bash "${REPO}/slurm/submit_multisusie.sh" toy 2>&1)"; rc=$?
     [[ $rc -eq 0 && ! -s "${T}/fake_slurm/sbatch.log" && -s "${L}/multisusie/toy/pip.tsv.gz" ]] \
         && diff <(zcat "${O}/pip.tsv.gz" | grep -v '^##' | cut -f1-6) <(zcat "${L}/multisusie/toy/pip.tsv.gz" | grep -v '^##' | cut -f1-6) >/dev/null \
         && ok "MSUS_LOCAL=1: every window and the merge in the one job, no sbatch, the same PIPs" \
         || bad "MSUS_LOCAL=1 (rc=${rc}): $(tail -5 <<< "$out")"
+    tr="$(ls "$L"/run_record/*/trace.d/ 2>&1)"
+    nwt="$(grep -c '^multisusie_window_[0-9]*\.4242\.tsv$' <<< "$tr")"
+    [[ "$nwt" -eq "$nw" && "$nw" -ge 2 ]] && has "$tr" "multisusie_merge.4242.tsv" \
+        && ok "MSUS_LOCAL=1 in one Slurm job: one trace row per window (${nwt} of ${nw}), none overwritten" \
+        || bad "MSUS_LOCAL=1 trace rows: ${nwt} window file(s) for ${nw} window(s): ${tr//$'\n'/ }"
 
     # one stratum: nothing to fine-map across ancestries, exit 0, said; a stratum without its table counts as absent
     : > "${T}/fake_slurm/sbatch.log"
@@ -171,9 +193,36 @@ else
     [[ $rc -eq 0 ]] && has "$out" "with a table and a null model: EUR; without: AFR" && has "$out" "K=1 < 2" \
         && ok "a stratum without its table or null model is named as absent and not counted" || bad "absent stratum (rc=${rc}): $(tail -3 <<< "$out")"
 
+    # a survival trait: the plan leaves out a stratum with fewer events than MSUS_MAC_MIN and counts the strata again
+    # (toy events: EUR 135, AFR 120, AMR 165)
+    S="${T}/surv"; rm -rf "${S:?}"
+    "$PY" "${HERE}/multisusie/toy.py" --out "$S" --model survival --seed 7 --bcftools "$BCF" --rscript "$RS" > "${T}/toy_surv.log" 2>&1 \
+        || bad "toy.py survival: $(tail -3 "${T}/toy_surv.log")"
+    : > "${T}/fake_slurm/sbatch.log"
+    out="$(cd "$T" && run_route MSUS_MAC_MIN=140 MSUS_LOCAL=1 GWAS_RESULTS="${S}/results" GWAS_QC_DIR="${S}/qc1" \
+           bash "${REPO}/slurm/submit_multisusie.sh" toy 2>&1)"; rc=$?
+    [[ $rc -eq 0 ]] && has "$out" "not fine-mapped: 1 stratum(s) left after the events floor" \
+        && [[ ! -e "${S}/results/multisusie/toy/windows.tsv" && ! -s "${T}/fake_slurm/sbatch.log" ]] \
+        && ok "survival, MSUS_MAC_MIN=140: two strata below the events floor, one left: not fine-mapped, exit 0, no windows" \
+        || bad "events floor, one stratum left (rc=${rc}): $(tail -4 <<< "$out")"
+    out="$(cd "$T" && run_route MSUS_MAC_MIN=128 MSUS_LOCAL=1 GWAS_RESULTS="${S}/results" GWAS_QC_DIR="${S}/qc2" \
+           bash "${REPO}/slurm/submit_multisusie.sh" toy 2>&1)"; rc=$?
+    SO="${S}/results/multisusie/toy"
+    [[ $rc -eq 0 ]] && has "$out" "strata fine-mapped: EUR,AMR" && grep -q '^## strata=EUR,AMR$' "${SO}/windows.tsv" \
+        && grep -q 'AFR' "${SO}/inputs/excluded.tsv" && [[ -s "${SO}/pip.tsv.gz" ]] && ! zcat "${SO}/pip.tsv.gz" | grep -q 'POST_MEAN_AFR' \
+        && ok "survival, MSUS_MAC_MIN=128: AFR (120 events) left out by the plan (excluded.tsv); windows and fits on EUR,AMR" \
+        || bad "events floor, AFR left out (rc=${rc}): $(tail -4 <<< "$out")"
+
     # a bad setting is refused before anything runs
-    out="$(cd "$T" && run_route MSUS_RHO=1.5 DRY_RUN=1 bash "${REPO}/slurm/submit_multisusie.sh" toy 2>&1)"; rc=$?
-    [[ $rc -ne 0 ]] && has "$out" "MSUS_RHO" && ok "MSUS_RHO=1.5 refused (rr_check_domains)" || bad "MSUS_RHO=1.5 accepted (rc=${rc}): $(tail -3 <<< "$out")"
+    for bad_setting in MSUS_RHO=1.5 MSUS_RHO=1 MSUS_HIT_P=0 MSUS_MAF=0.6 MSUS_MEM=32X MSUS_TIME=soon MSUS_SURVIVAL_N=cases \
+                       MSUS_RESIDUAL_VARIANCE=sometimes; do
+        out="$(cd "$T" && run_route "$bad_setting" DRY_RUN=1 bash "${REPO}/slurm/submit_multisusie.sh" toy 2>&1)"; rc=$?
+        [[ $rc -ne 0 ]] && has "$out" "${bad_setting%%=*}" && ok "${bad_setting} refused (rr_check_domains)" \
+            || bad "${bad_setting} accepted (rc=${rc}): $(tail -3 <<< "$out")"
+    done
+    out="$(cd "$T" && run_route MSUS_MEM=48G MSUS_TIME=1-12:00:00 MSUS_SURVIVAL_N=events DRY_RUN=1 bash "${REPO}/slurm/submit_multisusie.sh" toy 2>&1)"; rc=$?
+    [[ $rc -eq 0 ]] && has "$out" "--mem=48G" && ok "MSUS_MEM=48G, MSUS_TIME=1-12:00:00, MSUS_SURVIVAL_N=events accepted" \
+        || bad "good settings refused (rc=${rc}): $(tail -3 <<< "$out")"
 fi
 
 # ============================================================================
@@ -188,7 +237,7 @@ sw = dict(re.findall(r'"(MSUS_[A-Z_]+)\|([^|]*)\|', open(f"{repo}/bin/run_record
 nf = {k: (q if q else v) for k, q, v in re.findall(r"^\s*multisusie_(\w+)\s*=\s*(?:'([^']*)'|(\S+))", open(f"{repo}/nextflow.config").read(), re.M)}
 pairs = {"hit_p": "MSUS_HIT_P", "maf": "MSUS_MAF", "window_mb": "MSUS_WINDOW_MB", "step_mb": "MSUS_STEP_MB", "exclude": "MSUS_EXCLUDE",
          "L": "MSUS_L", "rho": "MSUS_RHO", "mac_min": "MSUS_MAC_MIN", "coverage": "MSUS_COVERAGE", "purity_flag": "MSUS_PURITY_FLAG",
-         "residual_variance": "MSUS_RESIDUAL_VARIANCE", "max_iter": "MSUS_MAX_ITER"}
+         "residual_variance": "MSUS_RESIDUAL_VARIANCE", "survival_n": "MSUS_SURVIVAL_N", "max_iter": "MSUS_MAX_ITER"}
 bad = []
 for p, s in pairs.items():
     a, b = nf.get(p), sw.get(s)
@@ -210,12 +259,19 @@ env = pins(f"{repo}/modules/local/multisusie/environment.yml")
 ref = {**pins(f"{repo}/envs/gwas-r.yml"), **pins(f"{repo}/envs/gwas-py.yml")}
 diff = [f"{k} {v} (envs: {ref.get(k)})" for k, v in env.items() if ref.get(k) != v]
 print("PINS", "ok" if not diff and env else "; ".join(diff) or "none read", len(env))
+# a pip dependency fetched with git+ needs git in the environment (a fresh conda env has none)
+for f in (f"{repo}/envs/gwas-py.yml", f"{repo}/modules/local/multisusie/environment.yml"):
+    t = open(f).read()
+    if "git+" in t:
+        print("GIT", "ok" if re.search(r"^\s*-\s*git\s*(#.*)?$", t, re.M) else f"{f}: a git+ pip dependency but no '- git'")
 PYEOF
 )"
 has "$out" "PARAMS ok" && ok "params.multisusie_* = the MSUS_* defaults of bin/run_record.sh ($(awk '/^PARAMS/ {print $3}' <<< "$out") settings)" \
     || bad "Nextflow params vs MSUS_*: $(grep -m1 PARAMS <<< "$out" || echo "$out")"
 has "$out" "PINS ok" && ok "modules/local/multisusie/environment.yml: its $(awk '/^PINS/ {print $3}' <<< "$out") pins are those of envs/gwas-py.yml and envs/gwas-r.yml" \
     || bad "environment.yml pins: $(grep -m1 PINS <<< "$out" || echo "$out")"
+[[ "$(grep -c '^GIT ok' <<< "$out")" -eq 2 ]] && ok "envs/gwas-py.yml and the module's environment.yml list git (the MultiSuSiE pip git+ install needs it)" \
+    || bad "git in the environments: $(grep GIT <<< "$out" || echo 'no git+ dependency found')"
 # 4b. the wiring: the default for one trait at a time, MG-FLASH-FM kept for related traits, no method removed
 FM="${REPO}/subworkflows/fine_mapping/main.nf"
 grep -qE "^ +single_trait_fm += 'multisusie'" "${REPO}/nextflow.config" && grep -qE "^ +multi_ancestry_fm += 'mg-flash-fm'" "${REPO}/nextflow.config" \
@@ -257,7 +313,7 @@ else
         sep=$'\n    '
     done
     extract MULTISUSIE_PLAN "$N/plan.sh" stage="$stage" trait=toy strata_csv=EUR,AFR,AMR hit_p="$(nfp hit_p)" maf="$(nfp maf)" \
-        window_mb="$(nfp window_mb)" step_mb="$(nfp step_mb)" exclude="$(nfp exclude)" task.process=MULTISUSIE_PLAN
+        window_mb="$(nfp window_mb)" step_mb="$(nfp step_mb)" exclude="$(nfp exclude)" mac_min="$(nfp mac_min)" task.process=MULTISUSIE_PLAN
     out="$(cd "$N/plan" && env PATH="$NFPATH" bash "$N/plan.sh" 2>&1)"; rc=$?
     P="$N/plan/plan"
     [[ ! -s "$N/plan.sh.err" && $rc -eq 0 && -s "$P/windows.tsv" && -s "$P/hits.tsv" && -s "$P/inputs/strata.tsv" && -d "$P/windows" && -s "$N/plan/versions.yml" ]] \
@@ -280,7 +336,8 @@ else
         done
         extract MULTISUSIE_FIT "$F/fit.sh" stage="$stage" geno_args="${geno# }" trait=toy windows_tsv=windows.tsv window_id="$wid" \
             maf="$(nfp maf)" mac_min="$(nfp mac_min)" L="$(nfp L)" rho="$(nfp rho)" coverage="$(nfp coverage)" purity="$(nfp purity_flag)" \
-            resid="$(nfp residual_variance)" max_iter="$(nfp max_iter)" threads=1 task.process=MULTISUSIE_FIT
+            resid="$(nfp residual_variance)" surv_n="$(nfp survival_n)" mem_arg="--mem_limit 8000M" max_iter="$(nfp max_iter)" \
+            threads=1 task.process=MULTISUSIE_FIT
         out="$(cd "$F" && env PATH="$NFPATH" bash "$F/fit.sh" 2>&1)"; rc=$?
         if [[ ! -s "$F/fit.sh.err" && $rc -eq 0 && -s "$F/${wid}/pip.tsv" && -s "$F/${wid}/credible_sets.tsv" && -s "$F/versions.yml" ]] \
             && grep -q "MultiSuSiE: a89e091" "$F/versions.yml" && ls "$F/qc/assertions.d/" | grep -q "^multisusie_converged\.toy\.${wid}\."; then

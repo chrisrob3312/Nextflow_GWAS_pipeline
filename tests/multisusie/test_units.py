@@ -15,9 +15,17 @@ A check SKIPs only when a tool it needs is missing, and says which. What is chec
   alleles   a table variant coded the other way round from the VCF stops the run, naming it
   e2e       a quantitative toy (three strata with different LD, one causal variant): inputs -> windows -> MultiSuSiE
             -> merge; the causal variant's PIP > 0.9 and it is the lead of a pure credible set
-  refusals  wrong samples (EAF disagrees), a binary trait, a stratum N that disagrees with its null model
+  refusals  wrong samples (EAF disagrees), a binary trait, a stratum N that disagrees with its null model, a variant
+            ID twice in a stratum (windows and fit), an infinite estimate, a window too big for the memory limit;
+            an earlier fit's outputs removed before a run that then fails
+  covariates  the LD after the null model's covariates are regressed out (= numpy least squares; a group covariate
+            removes the LD it alone made); the header says which covariates and by how much the LD moved
+  survival  the policy helpers (N, residual variance fixed for survival); a survival toy: a stratum with fewer events
+            than --mac_min left out by inputs.R (excluded.tsv), fewer than two left: INFO, not fine-mapped; the fit
+            refuses such a stratum; the survival header (N, fixed at varY, the covariates)
   converge  max_iter 1: '## converged=false', the QC verdict FAIL, exit 0 (exit 3 with --fail_nonconverged)
-  merge     the central-1 Mb rule across two overlapping windows, else the smallest PIP
+  merge     the central-1 Mb rule across two overlapping windows, else the smallest PIP; a window fitted from another
+            windows.tsv or with other settings stops it; single-stratum windows counted (INFO; FAIL when all are)
 """
 
 import argparse
@@ -150,6 +158,8 @@ def t_windows_survival(work):
     for absent in ("chr1:2700000:A:G", "chr2:8000000:A:G"):
         assert absent not in st, f"{absent} should not be a candidate: {st}"
     assert "left out as untestable 1" in meta["counts"] and "excluded in long-range LD 1" in meta["counts"], meta["counts"]
+    assert "chr6:27000000-34000000 (MHC) 1" in meta["counts"] and "NOT fine-mapped by default" in meta["counts"], meta["counts"]
+    assert "(MHC)" in p.stdout, p.stdout
     assert meta["validity_floor"].startswith("applied (survival)"), meta["validity_floor"]
     assert "1 left out as untestable" in p.stdout, p.stdout
     assert "first window" in w["REASON"].iloc[0], w["REASON"].iloc[0]
@@ -168,6 +178,35 @@ def t_windows_quantitative_none(work):
 def t_windows_meta_method(work):
     p, _, _ = windows_run(work, "w_random", "survival", meta_method="random effects (DerSimonian-Laird)", expect=2)
     assert "is not the IVW fixed effect" in p.stderr, p.stderr
+
+
+def t_windows_duplicates(work):
+    """A variant ID twice in one stratum's table: the windows step stops (the slice would hold two estimates), with the
+    pooled file and with --meta compute (where it would weigh twice in the pooling)."""
+    d = os.path.join(work, "w_dup")
+    write_crafted(d, "survival", {"A": CRAFT_A + [CRAFT_A[0]], "B": CRAFT_B}, CRAFT_META)
+    for meta in (os.path.join(d, "POOLED.sumstats.gz"), "compute"):
+        p = run([os.path.join(BIN, "multisusie_windows.py"), "--trait", "t", "--strata", "A,B", "--gwas_dir", d,
+                 "--meta", meta, "--out_dir", os.path.join(d, "out")], expect=2)
+        assert "chr1:1500000:A:G x2" in p.stderr and "appear more than once" in p.stderr, p.stderr[-300:]
+    return "refused with the pooled file and with --meta compute, naming the variant"
+
+
+def t_windows_too_few(work):
+    """Fewer than two strata after the plan's floors: an empty plan, INFO 'not fine-mapped', exit 0."""
+    d = os.path.join(work, "w_one")
+    write_crafted(d, "survival", {"A": CRAFT_A}, CRAFT_META)
+    o = os.path.join(d, "out")
+    env = dict(os.environ, GWAS_QC_DIR=os.path.join(d, "qc"))
+    p = run([os.path.join(BIN, "multisusie_windows.py"), "--trait", "t", "--strata", "A", "--gwas_dir", d,
+             "--meta", "compute", "--out_dir", o], env=env)
+    _, meta, w = read_table(os.path.join(o, "windows.tsv"))
+    assert len(w) == 0 and "not_fine_mapped" in meta and "NOT FINE-MAPPED" in p.stdout, (len(w), meta)
+    v = open(os.path.join(d, "qc", "assertions.d", "multisusie_windows.t.tsv")).read().split("\t")
+    assert v[1] == "INFO" and "not fine-mapped" in v[3], v
+    p = run([os.path.join(BIN, "multisusie_windows.py"), "--trait", "t", "--strata", "", "--gwas_dir", d,
+             "--meta", "compute", "--out_dir", o], env=env)
+    assert "0 stratum(s)" in p.stdout, p.stdout
 
 
 def t_windows_slices(work):
@@ -346,6 +385,12 @@ def t_e2e(q, bcftools):
     assert wmeta["converged"] == "true", wmeta["converged"]
     vr = float(wmeta["stratum_EUR"].split("varY ")[1].split(" ")[0])
     assert 0.5 < vr < 2, f"EUR varY {vr}"
+    # the null model's covariates (the toy's model matrix: intercept, sex) regressed out of the genotypes for the LD
+    assert "2 covariate column(s) regressed out (COV1,COV2)" in wmeta["stratum_EUR"], wmeta["stratum_EUR"]
+    assert "ld_max_change" in wmeta and "LD covariate-adjusted" in wmeta["settings"], sorted(wmeta)
+    assert wmeta["n_strata_fitted"] == "3" and "covariates_EUR" in wmeta["input_sha256"], wmeta["input_sha256"]
+    cov = rows(os.path.join(o, "inputs", "EUR.covariates.tsv"))
+    assert list(cov.columns) == ["SAMPLE", "COV1", "COV2"] and len(cov) == 450, (list(cov.columns), len(cov))
     qc = os.listdir(os.path.join(q, "qc", "assertions.d"))
     for cid in ("multisusie_inputs", "multisusie_windows", "multisusie_converged", "multisusie_merge"):
         assert any(x.startswith(cid + ".") for x in qc), f"no QC verdict {cid}: {qc}"
@@ -450,6 +495,135 @@ def t_refuse_n(q):
     assert "AFR" in p.stderr and "401" in p.stderr, p.stderr[-300:]
 
 
+def bad_slices(q, name, fn, stratum="EUR"):
+    """A copy of the first window's slices with one stratum's table changed by fn(df)."""
+    from multisusie_common import write_table
+    src = os.path.join(q, "results", "multisusie", "toy", "windows", first_window(q))
+    d = os.path.join(WORK, name)
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    for f in os.listdir(src):
+        if f.endswith(".sumstats.tsv.gz"):
+            shutil.copy(os.path.join(src, f), d)
+    f = os.path.join(d, f"{stratum}.sumstats.tsv.gz")
+    lines, _, df = read_table(f)
+    df = fn(df)
+    df["POS"] = df["POS"].astype(np.int64)
+    write_table(df, f, lines)
+    return d
+
+
+def t_refuse_duplicate_slice(q):
+    import pandas as pd
+    d = bad_slices(q, "dup_slices", lambda df: pd.concat([df, df.iloc[[5]]], ignore_index=True))
+    p = run_window(q, slices=d, expect=2, out="dup")
+    assert "appear more than once" in p.stderr and "x2" in p.stderr, p.stderr[-300:]
+
+
+def t_refuse_inf(q):
+    def inf(df):
+        df.loc[3, "BETA_TOTAL"] = np.inf
+        return df
+    p = run_window(q, slices=bad_slices(q, "inf_slices", inf), expect=2, out="inf")
+    assert "BETA_TOTAL is inf" in p.stderr and "infinite" in p.stderr, p.stderr[-300:]
+
+
+def t_old_outputs_removed(q):
+    """A run into a folder that holds an earlier fit, which then fails, leaves no outputs (the merge would take them)."""
+    run_window(q, out="stale")
+    assert os.path.exists(os.path.join(WORK, "stale", "pip.tsv"))
+
+    def binary(df):
+        df["MODEL"] = "binary"
+    run_window(q, inputs=edit_inputs(q, "binary2.tsv", binary), expect=2, out="stale")
+    left = [f for f in ("pip.tsv", "credible_sets.tsv") if os.path.exists(os.path.join(WORK, "stale", f))]
+    assert not left, f"an earlier fit's outputs survived a failed run: {left}"
+
+
+def t_memory(q):
+    p = run_window(q, extra=("--mem_limit", "1M"), expect=2, out="mem")
+    assert "raise MSUS_MEM" in p.stderr and "GiB needed" in p.stderr, p.stderr[-300:]
+    v = open(os.path.join(WORK, "mem_qc", "assertions.d", f"multisusie_converged.toy.{first_window(q)}.tsv")).read().split("\t")
+    assert v[1] == "FAIL" and "not fitted" in v[3], v
+    run_window(q, extra=("--mem_limit", "64G"), out="mem_ok")
+    _, meta, _ = read_table(os.path.join(WORK, "mem_ok", "pip.tsv"))
+    assert "limit 64.00 GiB" in meta["memory"], meta["memory"]
+    p = run_window(q, extra=("--mem_limit", "lots"), expect=2, out="mem_bad")
+    assert "--mem_limit 'lots'" in p.stderr, p.stderr[-300:]
+
+
+# ---------------------------------------------------------------------------------------------------
+# survival toy: the events floor, the covariates of a Cox null (bin/tractor_model.R cox_ops), the survival header
+# ---------------------------------------------------------------------------------------------------
+def t_survival(work, bcftools, rscript):
+    """Events in the toy: EUR ~135, AFR ~120, AMR ~165 (30 % of 450, 400, 550)."""
+    qs = os.path.join(work, "toy_s")
+    shutil.rmtree(qs, ignore_errors=True)
+    r = toy.make(qs, "survival", seed=11, bcftools=bcftools, rscript=rscript)
+    g = os.path.join(qs, "results", "gwas", "toy")
+    o = os.path.join(qs, "results", "multisusie", "toy")
+    env = dict(os.environ, GWAS_QC_DIR=os.path.join(qs, "qc"))
+
+    def inputs(out, mac_min):
+        p = subprocess.run([rscript, os.path.join(BIN, "multisusie_inputs.R"), "--trait", "toy", "--strata", "EUR,AFR,AMR",
+                            "--gwas_dir", g, "--out_dir", out, "--mac_min", str(mac_min)], capture_output=True, text=True,
+                           env=dict(os.environ, GWAS_QC_DIR=out + "_qc"))
+        assert p.returncode == 0, f"multisusie_inputs.R exit {p.returncode}: {p.stderr[-500:]}"
+        return p, rows(os.path.join(out, "strata.tsv")), rows(os.path.join(out, "excluded.tsv"))
+    ev = {}
+    _, st, ex = inputs(os.path.join(o, "inputs"), 20)
+    ev = dict(zip(st["STRATUM"], st["N_EVENTS"].astype(int)))
+    assert list(st["STRATUM"]) == ["EUR", "AFR", "AMR"] and ex.empty, (list(st["STRATUM"]), ex)
+    lo = sorted(ev.values())
+    floor1 = (lo[0] + lo[1]) // 2 + 1                 # above the smallest stratum's events, at or below the others'
+    p, st1, ex1 = inputs(os.path.join(o, "inputs_floor"), floor1)
+    small = min(ev, key=ev.get)
+    assert small not in set(st1["STRATUM"]) and list(ex1["STRATUM"]) == [small], (list(st1["STRATUM"]), ex1.to_dict("records"))
+    assert "events" in ex1["REASON"].iloc[0] and "left out" in p.stdout, (ex1["REASON"].iloc[0], p.stdout[-300:])
+    floor2 = lo[1] + 1                                # only the largest stratum keeps enough events: not fine-mapped
+    p, st2, ex2 = inputs(os.path.join(o, "inputs_one"), floor2)
+    assert len(st2) == 1 and len(ex2) == 2 and "NOT FINE-MAPPED" in p.stdout, (len(st2), len(ex2), p.stdout[-300:])
+    qd = os.path.join(o, "inputs_one_qc", "assertions.d")
+    vf = [f for f in os.listdir(qd) if f.startswith("multisusie_inputs.")]
+    assert len(vf) == 1, vf
+    v = open(os.path.join(qd, vf[0])).read().split("\t")
+    assert v[1] == "INFO" and "not fine-mapped" in v[3], v
+    # the Cox null's covariates, read from proj_crossprod's environment
+    cov = rows(os.path.join(o, "inputs", "EUR.covariates.tsv"))
+    assert list(cov.columns) == ["SAMPLE", "sex"] and len(cov) == 450, (list(cov.columns), len(cov))
+    # the windows and one fit, with every stratum
+    run([os.path.join(BIN, "multisusie_windows.py"), "--trait", "toy", "--strata", "EUR,AFR,AMR", "--gwas_dir", g,
+         "--meta", "compute", "--out_dir", o], env=env)
+    w = rows(os.path.join(o, "windows.tsv"))
+    assert len(w), "the survival toy has no window"
+    wid = w["WINDOW_ID"].iloc[0]
+
+    def fit(out, inputs_tsv, extra=(), expect=0):
+        return run([os.path.join(BIN, "run_multisusie.py"), "--trait", "toy", "--windows", os.path.join(o, "windows.tsv"),
+                    "--window_id", wid, "--inputs", inputs_tsv,
+                    "--geno_template", os.path.join(qs, "handoff", "genotypes", "chr{chr}.phased.dose.vcf.gz"),
+                    "--bcftools", bcftools, "--out_dir", os.path.join(work, out), *extra],
+                   env=dict(os.environ, GWAS_QC_DIR=os.path.join(work, out + "_qc")), expect=expect)
+    fit("surv", os.path.join(o, "inputs", "strata.tsv"))
+    _, m, pip = read_table(os.path.join(work, "surv", "pip.tsv"))
+    assert "population size = N" in m["survival"] and "fixed at 1" in m["survival"], m["survival"]
+    assert m["residual_variance"].startswith("fixed at varY (--residual_variance auto, survival trait)"), m["residual_variance"]
+    assert "residual_variance=auto" in m["settings"] and "survival_n=n" in m["settings"], m["settings"]
+    assert "1 covariate column(s) regressed out (sex)" in m["stratum_EUR"], m["stratum_EUR"]
+    assert f"population_size {ev['EUR']}" not in m["stratum_EUR"] and "population_size 450" in m["stratum_EUR"], m["stratum_EUR"]
+    causal = r["causal"][0]
+    pc = float(pip.loc[pip["ID"] == causal, "PIP"].iloc[0]) if causal in set(pip["ID"]) else float("nan")
+    # the comparison arm, on request only, says so
+    fit("surv_ev", os.path.join(o, "inputs", "strata.tsv"), extra=("--survival_n", "events"))
+    _, me, _ = read_table(os.path.join(work, "surv_ev", "pip.tsv"))
+    assert "comparison arm" in me["survival"] and f"population_size {ev['EUR']}" in me["stratum_EUR"], me["survival"]
+    # a fit given a stratum below the events floor (an older strata.tsv, a --mac_min raised at the fit): refused
+    p = fit("surv_floor", os.path.join(o, "inputs", "strata.tsv"), extra=("--mac_min", str(floor1)), expect=2)
+    assert f"{small}: {ev[small]} events < --mac_min" in p.stderr, p.stderr[-300:]
+    return (f"events {ev}; floor {floor1}: {small} left out; floor {floor2}: not fine-mapped; Cox covariates 'sex' from "
+            f"the null's closure; causal {causal} PIP {pc:.3f}")
+
+
 def t_nonconverged(q):
     run_window(q, extra=("--max_iter", "1"), out="nc")
     _, meta, _ = read_table(os.path.join(WORK, "nc", "pip.tsv"))
@@ -495,22 +669,93 @@ def t_residual_fallback():
 
 
 def t_residual_header(q):
-    run_window(q, out="rv_est")
+    run_window(q, out="rv_est")                    # the default, auto: a quantitative trait's residual variance is estimated
     _, m1, p1 = read_table(os.path.join(WORK, "rv_est", "pip.tsv"))
     assert m1["residual_variance"] == "estimated (the package's)", m1["residual_variance"]
+    run_window(q, extra=("--residual_variance", "estimate"), out="rv_est2")
+    _, m0, p0 = read_table(os.path.join(WORK, "rv_est2", "pip.tsv"))
+    assert np.allclose(p0["PIP"].astype(float), p1["PIP"].astype(float)), "auto and estimate differ on a quantitative trait"
     run_window(q, extra=("--residual_variance", "fixed"), out="rv_fix")
     _, m2, p2 = read_table(os.path.join(WORK, "rv_fix", "pip.tsv"))
     assert m2["residual_variance"] == "fixed at varY (--residual_variance fixed)", m2["residual_variance"]
     causal = TOY["r"]["causal"][0]
     pc = float(p2.loc[p2["ID"] == causal, "PIP"].iloc[0])
     assert pc > 0.9, f"causal PIP {pc:.3f} with the residual variance fixed"
-    assert "residual_variance=estimate" in m1["settings"], m1["settings"]
+    assert "residual_variance=auto" in m1["settings"] and "survival_n=NA" in m1["settings"], m1["settings"]
     return f"headers say which; causal PIP {pc:.3f} with it fixed"
+
+
+def t_policy_helpers():
+    """The survival defaults (docs section 5): N, and the residual variance fixed; events only on request."""
+    import run_multisusie as rm
+    assert rm.DEFAULT_SURVIVAL_N == "n" and rm.DEFAULT_RESIDUAL_VARIANCE == "auto"
+    assert rm.residual_variance_policy("auto", True) == "fixed" and rm.residual_variance_policy("auto", False) == "estimate"
+    assert rm.residual_variance_policy("estimate", True) == "estimate" and rm.residual_variance_policy("fixed", False) == "fixed"
+    assert rm.survival_population_size(1000, 120, "n") == 1000.0 and rm.survival_population_size(1000, 120, "events") == 120.0
+    mac = np.array([10.0, 150.0, 900.0])
+    assert np.array_equal(rm.mac_for_package(mac, 1000.0, "n"), mac)
+    assert np.array_equal(rm.mac_for_package(mac, 120.0, "events"), np.array([10.0, 120.0, 120.0]))
+    for bad in (("sometimes", True),):
+        try:
+            rm.residual_variance_policy(*bad)
+            raise AssertionError(f"residual_variance_policy accepted {bad}")
+        except ValueError:
+            pass
+    assert rm.mem_limit_bytes("32G") == 32 << 30 and rm.mem_limit_bytes("4000M") == 4000 << 20 and rm.mem_limit_bytes("512") == 512 << 20
+    old = {k: os.environ.pop(k, None) for k in ("SLURM_MEM_PER_NODE", "SLURM_MEM_PER_CPU", "SLURM_CPUS_PER_TASK")}
+    try:
+        assert rm.mem_limit_bytes() is None
+        os.environ.update(SLURM_MEM_PER_CPU="2000", SLURM_CPUS_PER_TASK="2")
+        assert rm.mem_limit_bytes() == 4000 << 20
+        os.environ["SLURM_MEM_PER_NODE"] = "16384"
+        assert rm.mem_limit_bytes() == 16384 << 20
+    finally:
+        for k, v in old.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+    assert rm.mem_need_bytes(12000, [500, 500, 500]) > 3 * 12000 ** 2 * 4
+    return "auto = fixed for survival, estimate for quantitative; N by default; MAC capped only with events; memory limits read"
+
+
+def t_covariate_adjust():
+    """adjust_for_covariates = the residuals of a least-squares fit on [1, C], restandardized; two variants independent
+    within each of two groups but with different frequencies in them are in LD only through the groups: the adjusted LD
+    has it gone (what the GWAS, adjusted for that covariate, saw)."""
+    from multisusie_common import adjust_for_covariates, ld_change_max
+    rng = np.random.default_rng(5)
+    n = 3000
+    grp = (rng.random(n) < 0.5).astype(float)
+    f1, f2 = np.where(grp == 1, 0.7, 0.1), np.where(grp == 1, 0.6, 0.05)
+    G = np.column_stack([rng.binomial(2, f1), rng.binomial(2, f2), rng.binomial(2, 0.3, size=n)]).astype(float)
+    Z, _, poly = standardize(G.T)
+    C = np.column_stack([grp, rng.normal(size=n)])
+    Za, pa = adjust_for_covariates(Z, C)
+    X = np.column_stack([np.ones(n), C])
+    res = Z - X @ np.linalg.lstsq(X, Z, rcond=None)[0]
+    res /= np.sqrt(np.mean(res * res, axis=0))
+    assert pa.all() and np.allclose(Za, res, atol=1e-4), float(np.max(np.abs(Za - res)))
+    r_raw = float(np.corrcoef(G[:, 0], G[:, 1])[0, 1])
+    R = ld_from_z(Za, pa)
+    assert abs(r_raw) > 0.3 and abs(float(R[0, 1])) < 0.06, (r_raw, float(R[0, 1]))
+    d = ld_change_max(Z, Za, poly & pa)
+    assert abs(d - abs(r_raw - float(R[0, 1]))) < 0.02 or d >= abs(r_raw - float(R[0, 1])) - 1e-6, d
+    Z0, p0 = adjust_for_covariates(Z, None)          # no covariates: the centred genotypes as they were
+    assert np.allclose(Z0, Z, atol=1e-5) and p0.all()
+    Zc = np.column_stack([Z, (grp - grp.mean()) / grp.std()]).astype(np.float32)   # a variant that IS the covariate
+    Zca, pca = adjust_for_covariates(Zc, C)
+    assert not pca[-1] and np.all(Zca[:, -1] == 0), "a variant constant after the adjustment is not flagged"
+    try:
+        adjust_for_covariates(Z, C[:10])
+        raise AssertionError("a covariate matrix with the wrong number of rows was accepted")
+    except InputError:
+        pass
+    return f"r {r_raw:.2f} through the groups -> {float(R[0, 1]):.3f} adjusted; = least squares; max change {d:.2f}"
 
 
 def t_merge_rule():
     import pandas as pd
-    from multisusie_common import write_table
+    from multisusie_common import sha256, write_table
     d = os.path.join(WORK, "merge")
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
@@ -520,22 +765,57 @@ def t_merge_rule():
                       ["chr1_2000001_5000000", "chr1", 2_000_001, 5_000_000, 3_000_001, 4_000_000, 1, "y", 1e-9, "A", "y", "r"]],
                      columns=wcols)
     write_table(w, os.path.join(d, "windows.tsv"), ["## trait=t", "## model=quantitative", "## strata=A,B"])
+    wsha = sha256(os.path.join(d, "windows.tsv"))
     # v1 2.5 Mb: central in window 1 only (also in window 2? no: window 2 starts at 2,000,001 -> it is there, off-centre)
     # v2 3.5 Mb: central in window 2; v3 4.5 Mb: in window 2 only, off-centre (its central window was not run)
     pip = {"chr1_1000001_4000000": [("chr1:2500000:A:G", 2_500_000, 0.80, 1), ("chr1:3500000:A:G", 3_500_000, 0.30, 0)],
            "chr1_2000001_5000000": [("chr1:2500000:A:G", 2_500_000, 0.40, 0), ("chr1:3500000:A:G", 3_500_000, 0.90, 1),
                                     ("chr1:4500000:A:G", 4_500_000, 0.20, 0)]}
-    for wid, rs in pip.items():
-        os.makedirs(os.path.join(d, "windows", wid))
-        df = pd.DataFrame([{"ID": v, "CHR": "chr1", "POS": p, "REF": "A", "ALT": "G", "PIP": x, "POST_MEAN_A": 0.0,
-                            "POST_SD_A": 0.1, "CENSORED_A": ".", "POST_MEAN_B": 0.0, "POST_SD_B": 0.1, "CENSORED_B": ".",
-                            "CS_ID": ".", "IN_CENTRAL": c, "WINDOW_ID": wid} for v, p, x, c in rs])
-        head = ["## trait=t", "## model=quantitative", "## converged=true", "## niter=5", "## method=m", "## settings=s"]
-        write_table(df, os.path.join(d, "windows", wid, "pip.tsv"), head)
-        write_table(pd.DataFrame(columns=["WINDOW_ID", "CS_ID", "SIZE", "COVERAGE", "PURITY", "PURITY_FLAG", "LEAD_ID",
-                                          "LEAD_PIP", "N_IN_CENTRAL", "VARIANTS"]),
-                    os.path.join(d, "windows", wid, "credible_sets.tsv"), head)
-    run([os.path.join(BIN, "multisusie_merge.py"), "--trait", "t", "--windows", os.path.join(d, "windows.tsv"), "--out_dir", d])
+    def write_windows(sha=None, settings=None, nfit=None):
+        for wid, rs in pip.items():
+            os.makedirs(os.path.join(d, "windows", wid), exist_ok=True)
+            df = pd.DataFrame([{"ID": v, "CHR": "chr1", "POS": p, "REF": "A", "ALT": "G", "PIP": x, "POST_MEAN_A": 0.0,
+                                "POST_SD_A": 0.1, "CENSORED_A": ".", "POST_MEAN_B": 0.0, "POST_SD_B": 0.1, "CENSORED_B": ".",
+                                "CS_ID": ".", "IN_CENTRAL": c, "WINDOW_ID": wid} for v, p, x, c in rs])
+            k = (nfit or {}).get(wid, 2)
+            head = ["## trait=t", "## model=quantitative", "## converged=true", "## niter=5", "## method=m",
+                    f"## settings={(settings or {}).get(wid, 's')}",
+                    f"## input_sha256=windows {(sha or {}).get(wid, wsha)}; inputs x",
+                    f"## strata_fitted={'A,B' if k == 2 else 'A'}"] + ([] if k is None else [f"## n_strata_fitted={k}"])
+            write_table(df, os.path.join(d, "windows", wid, "pip.tsv"), head)
+            write_table(pd.DataFrame(columns=["WINDOW_ID", "CS_ID", "SIZE", "COVERAGE", "PURITY", "PURITY_FLAG", "LEAD_ID",
+                                              "LEAD_PIP", "N_IN_CENTRAL", "VARIANTS"]),
+                        os.path.join(d, "windows", wid, "credible_sets.tsv"), head)
+    W1, W2 = "chr1_1000001_4000000", "chr1_2000001_5000000"
+    merge = [os.path.join(BIN, "multisusie_merge.py"), "--trait", "t", "--windows", os.path.join(d, "windows.tsv"), "--out_dir", d]
+    env = dict(os.environ, GWAS_QC_DIR=os.path.join(d, "qc"))
+
+    def verdict():
+        return open(os.path.join(d, "qc", "assertions.d", "multisusie_merge.t.tsv")).read().split("\t")
+    # a window fitted from an earlier windows.tsv (the plan rerun after it ran): refused, naming it
+    write_windows(sha={W2: "0" * 64})
+    p = run(merge, env=env, expect=2)
+    assert W2 in p.stderr and "not fitted from this windows.tsv" in p.stderr and verdict()[1] == "FAIL", p.stderr[-300:]
+    # windows fitted with different settings: refused
+    write_windows(settings={W2: "s2"})
+    p = run(merge, env=env, expect=2)
+    assert "different settings" in p.stderr and verdict()[1] == "FAIL", p.stderr[-300:]
+    # a window without '## n_strata_fitted=' (an older run_multisusie.py): refused
+    write_windows(nfit={W1: None})
+    p = run(merge, env=env, expect=2)
+    assert "n_strata_fitted" in p.stderr, p.stderr[-300:]
+    # one window fitted on a single stratum: merged, counted, INFO; every window: FAIL (the gate stops)
+    write_windows(nfit={W1: 1})
+    run(merge, env=env)
+    v = verdict()
+    assert v[1] == "INFO" and "1 fitted on a single stratum" in v[3], v
+    assert "single_stratum_windows=1" in "".join(read_table(os.path.join(d, "pip.tsv.gz"))[0]), "header without the count"
+    write_windows(nfit={W1: 1, W2: 1})
+    run(merge, env=env)
+    assert verdict()[1] == "FAIL", verdict()
+    write_windows()
+    run(merge, env=env)
+    assert verdict()[1] == "PASS", verdict()
     m = rows(os.path.join(d, "pip.tsv.gz")).set_index("ID")
     assert abs(m.loc["chr1:2500000:A:G", "PIP"] - 0.80) < 1e-9 and m.loc["chr1:2500000:A:G", "PIP_RULE"] == "central", m
     assert abs(m.loc["chr1:3500000:A:G", "PIP"] - 0.90) < 1e-9 and m.loc["chr1:3500000:A:G", "PIP_WINDOW"] == "chr1_2000001_5000000", m
@@ -544,6 +824,7 @@ def t_merge_rule():
     os.remove(os.path.join(d, "windows", "chr1_2000001_5000000", "pip.tsv"))
     run([os.path.join(BIN, "multisusie_merge.py"), "--trait", "t", "--windows", os.path.join(d, "windows.tsv"), "--out_dir", d],
         expect=2)
+    return "stale window, other settings, no n_strata_fitted: refused; single-stratum windows INFO (all: FAIL)"
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -563,6 +844,10 @@ def main():
     check("quantitative: no floor; --exclude none", lambda: t_windows_quantitative_none(WORK))
     check("the meta must be the IVW fixed effect", lambda: t_windows_meta_method(WORK))
     check("window slices carry the stratum's rows and ## lines", lambda: t_windows_slices(WORK))
+    check("a variant ID twice in a stratum's table: refused (pooled file and --meta compute)", lambda: t_windows_duplicates(WORK))
+    check("fewer than two strata: empty plan, INFO, exit 0", lambda: t_windows_too_few(WORK))
+    check("policy helpers: N and fixed residual variance for survival; memory limits", t_policy_helpers)
+    check("covariate-adjusted LD = least squares; a covariate's own LD removed", t_covariate_adjust)
     check("check_ld refuses a non-symmetric matrix and a non-unit diagonal", t_check_ld_refuses)
     missing = [n for n, v in (("bcftools", a.bcftools), ("Rscript", a.rscript)) if not v]
     try:
@@ -571,7 +856,7 @@ def main():
     except ImportError as e:
         have_msus, msus_err = False, str(e)
     if missing:
-        for n in ("toy data", "LD", "alleles", "e2e", "refusals", "converge", "merge"):
+        for n in ("toy data", "LD", "alleles", "e2e", "refusals", "converge", "survival toy"):
             report(n, "SKIP", f"{', '.join(missing)} not on PATH")
     else:
         print("toy data (quantitative, 3 strata, 1 causal)")
@@ -602,12 +887,21 @@ def main():
                 check("not converged: header false, QC FAIL, exit 0 / 3", lambda: t_nonconverged(q))
                 check("--residual_variance estimate / fixed: said in the header; causal found either way",
                       lambda: t_residual_header(q))
+                check("refuses a variant ID twice in a stratum's slice", lambda: t_refuse_duplicate_slice(q))
+                check("refuses an infinite estimate", lambda: t_refuse_inf(q))
+                check("an earlier fit's outputs are removed before a run that then fails", lambda: t_old_outputs_removed(q))
+                check("a window too big for --mem_limit: QC FAIL, exit 2, 'raise MSUS_MEM'", lambda: t_memory(q))
+        if have_msus:
+            print("survival toy")
+            check("events floor in inputs.R (excluded.tsv; one left: INFO); Cox covariates from the null; header; "
+                  "fit refuses a stratum below the floor", lambda: t_survival(WORK, a.bcftools, a.rscript))
     if have_msus:
         check("residual variance below 0: the fit fails, the refit fixes it at varY (fit_with_fallback)", t_residual_fallback)
     else:
         report("residual-variance refit", "SKIP", f"MultiSuSiE does not import in {sys.executable}")
     print("merge")
-    check("central-1 Mb rule, else the smallest PIP; a missing window stops it", t_merge_rule)
+    check("central-1 Mb rule, else the smallest PIP; stale, other settings, single-stratum windows; a missing window "
+          "stops it", t_merge_rule)
     print(f"test_units: {RESULTS['PASS']} PASS, {RESULTS['FAIL']} FAIL, {RESULTS['SKIP']} SKIP")
     return 1 if RESULTS["FAIL"] else 0
 

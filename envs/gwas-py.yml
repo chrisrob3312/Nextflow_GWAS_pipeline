@@ -20,6 +20,8 @@ dependencies:
   # numba 0.68.1 declares numpy >=1.22,<2.6 and llvmlite >=0.50,<0.51, so numpy 2.5.4 above is
   # kept). MultiSuSiE has no release on PyPI or conda-forge: it is installed from GitHub at a
   # fixed commit (GPL-3.0). The same commit is written into every MultiSuSiE output header.
+  # pip installs that commit with git, which a minimal node may not have: git is pinned here too.
+  - git
   - pip
   - pip:
       - numba==0.68.1

@@ -9,7 +9,9 @@ The rule is the paper's (Rossen et al. 2026, Methods):
   a hit is a variant with
     P_TOTAL < --hit_p (5e-6) in at least one stratum and MAF > --maf (0.01) in that stratum, or
     P_TOTAL < --hit_p in the fixed-effect meta-analysis and MAF > --maf in at least one stratum;
-  a hit inside a long-range-LD region (--exclude; GRCh38: chr6 27-34 Mb, chr8 7-13 Mb, chr11 45-58 Mb) is not used;
+  a hit inside a long-range-LD region (--exclude; GRCh38: chr6 27-34 Mb, chr8 7-13 Mb, chr11 45-58 Mb) is not used
+  (the chr6 region is the MHC / HLA: its hits are counted per region, labelled MHC, in the log, the header and the
+  verdict, and are NOT fine-mapped unless --exclude leaves that region out: docs/methods/MULTISUSIE.md section 6);
   windows are --window_mb (3) Mb long and start every --step_mb (1) Mb from coordinate 1, so they overlap; a window
   is fine-mapped when its central --step_mb holds a hit (the first window of a chromosome also takes its first Mb).
 For a survival (or binary) trait, a P_TOTAL counts only through a test whose TESTABLE_TOTAL is 1 (the pipeline's
@@ -29,7 +31,10 @@ Writes, in --out_dir:
                   untestable) WINDOW_ID
   windows/<WINDOW_ID>/<stratum>.sumstats.tsv.gz   the stratum's rows inside the window, its '##' lines first
                   (bin/run_multisusie.py reads these)
-Exit 0 with an empty windows.tsv when there is no hit (said in the log); non-zero on any input problem.
+Fewer strata than --min_strata (2; the plan leaves out a survival stratum with too few events, bin/multisusie_inputs.R):
+the trait is not fine-mapped: an empty windows.tsv and hits.tsv with '## not_fine_mapped=', verdict INFO, exit 0.
+Exit 0 with an empty windows.tsv when there is no hit (said in the log); non-zero on any input problem, a variant ID
+that appears twice in one stratum's table included (which row would be the estimate cannot be chosen).
 """
 
 import argparse
@@ -41,7 +46,7 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from multisusie_common import (DEFAULT_EXCLUDE, InputError, WindowGrid, chrom_key, in_regions, maf_of,   # noqa: E402
-                               parse_regions, qc_assert, read_meta, write_table)
+                               parse_regions, qc_assert, read_meta, region_label, write_table)
 
 SLICE_COLS = ["STRATUM", "CHR", "POS", "ID", "REF", "ALT", "N", "MAC_STRATUM", "EAF", "BETA_TOTAL", "SE_TOTAL",
               "P_TOTAL", "TESTABLE_TOTAL", "SE_P_TOTAL"]
@@ -87,6 +92,16 @@ def stratum_files(args):
     return strata, files
 
 
+def check_unique(ids, where):
+    """InputError when a variant ID appears more than once (in one stratum's table, or one window's slice of it)."""
+    ids = pd.Series(ids)
+    dup = ids[ids.duplicated(keep=False)]
+    if len(dup):
+        v = dup.iloc[0]
+        raise InputError(f"{where}: {dup.nunique()} variant ID(s) appear more than once, e.g. {v} x{int((ids == v).sum())}: "
+                         "which row is the estimate cannot be chosen (deduplicate the table upstream)")
+
+
 def trait_model(files):
     models = {}
     for s, f in files.items():
@@ -114,7 +129,23 @@ def main(argv=None):
     ap.add_argument("--exclude", default=DEFAULT_EXCLUDE, help="long-range-LD regions chr:start-end,...; 'none'")
     ap.add_argument("--out_dir", required=True)
     ap.add_argument("--qc_tag", default=None, help="tag of the QC verdict file (default: trait)")
+    ap.add_argument("--min_strata", type=int, default=2, help="fewer strata: not fine-mapped (INFO, empty tables, exit 0)")
     args = ap.parse_args(argv)
+    given = [s for s in args.strata.split(",") if s]
+    if len(given) < args.min_strata:
+        why = (f"{len(given)} stratum(s) ({','.join(given) or 'none'}) after the plan's floors, fewer than {args.min_strata}: "
+               "multi-ancestry fine-mapping needs two or more (bin/multisusie_inputs.R: excluded.tsv)")
+        head = [f"## trait={args.trait}", f"## strata={','.join(given)}", f"## not_fine_mapped={why}",
+                "## counts=hits 0; windows 0"]
+        os.makedirs(os.path.join(args.out_dir, "windows"), exist_ok=True)
+        wcols = ["WINDOW_ID", "CHR", "START", "END", "CENTRAL_START", "CENTRAL_END", "N_HITS", "LEAD_ID", "LEAD_P",
+                 "LEAD_SOURCE", "HIT_IDS", "REASON"]
+        write_table(pd.DataFrame(columns=wcols), os.path.join(args.out_dir, "windows.tsv"), head)
+        write_table(pd.DataFrame(columns=["ID", "CHR", "POS", "P_MIN", "SOURCE", "STATUS", "WINDOW_ID"]),
+                    os.path.join(args.out_dir, "hits.tsv"), head)
+        print(f"MultiSuSiE windows {args.trait}: NOT FINE-MAPPED: {why}")
+        qc_assert("multisusie_windows", "INFO", 0, f"{args.trait}: not fine-mapped: {why}", tag=args.qc_tag or args.trait)
+        return 0
 
     if not (0 < args.hit_p < 1) or not (0 <= args.maf < 0.5):
         raise InputError(f"--hit_p {args.hit_p} must be in (0, 1) and --maf {args.maf} in [0, 0.5)")
@@ -132,6 +163,7 @@ def main(argv=None):
         meta_src = "computed here: IVW fixed effect of BETA_TOTAL with SE_P_TOTAL (SE_TOTAL where NA), two or more strata"
         parts = []
         for s in strata:
+            n0 = len(parts)
             cols = header_cols(files[s])
             use = ["ID", "CHR", "POS", "BETA_TOTAL", "SE_TOTAL"] + [c for c in ("SE_P_TOTAL", "TESTABLE_TOTAL") if c in cols]
             for ch in iter_chunks(files[s], use):
@@ -143,6 +175,8 @@ def main(argv=None):
                 t["WB"] = (w * ch.loc[ok, "BETA_TOTAL"]).values
                 t["T"] = (ch.loc[ok, "TESTABLE_TOTAL"].values == 1) if "TESTABLE_TOTAL" in ch else True
                 parts.append(t)
+            if len(parts) > n0:          # a stratum counted twice for one variant would weigh twice in the pooling
+                check_unique(pd.concat([x["ID"] for x in parts[n0:]], ignore_index=True), f"stratum {s} ({files[s]})")
         if parts:
             allr = pd.concat(parts, ignore_index=True)
             g = allr.groupby("ID", sort=False).agg(CHR=("CHR", "first"), POS=("POS", "first"), K=("W", "size"),
@@ -220,6 +254,16 @@ def main(argv=None):
     n_hit = int((hits["STATUS"] == "hit").sum())
     n_untestable = int((hits["STATUS"] == "untestable").sum())
     n_excl = int((hits["STATUS"] == "excluded_long_range_ld").sum())
+    excl_by = []                 # per region: how many hits it took out (the MHC labelled)
+    if n_excl:
+        ex = hits[hits["STATUS"] == "excluded_long_range_ld"]
+        for r in regions:
+            k = int(in_regions(ex["CHR"], ex["POS"], [r]).sum())
+            if k:
+                excl_by.append(f"{region_label(r)} {k}")
+    excl_txt = f"{n_excl}" + (f" ({'; '.join(excl_by)})" if excl_by else "")
+    mhc_note = ("; hits in the MHC are NOT fine-mapped by default (docs/methods/MULTISUSIE.md section 6 gives the override)"
+                if any("(MHC)" in x for x in excl_by) else "")
 
     # --- 3. windows --------------------------------------------------------------------------------------------
     use = hits[hits["STATUS"] == "hit"].copy()
@@ -266,6 +310,7 @@ def main(argv=None):
             os.makedirs(d, exist_ok=True)
             df = pd.concat(slices[w["WINDOW_ID"]], ignore_index=True) if slices[w["WINDOW_ID"]] else \
                 pd.DataFrame(columns=[c for c in SLICE_COLS if c in header_cols(files[s])])
+            check_unique(df["ID"] if "ID" in df else [], f"stratum {s} ({files[s]}), window {w['WINDOW_ID']}")
             if "POS" in df and len(df):
                 df["POS"] = df["POS"].astype(np.int64)
                 df = df.sort_values("POS", kind="stable")
@@ -287,8 +332,8 @@ def main(argv=None):
                   f"({grid.flank} bp in from each end) holds a hit; the first window of a chromosome also takes its first "
                   f"{grid.flank} bp",
                   f"## exclude={args.exclude} (hits inside are not used; windows are not cut)",
-                  f"## counts=hits {n_hit}; excluded in long-range LD {n_excl}; left out as untestable {n_untestable}; "
-                  f"windows {len(wins)}"]
+                  f"## counts=hits {n_hit}; excluded in long-range LD {excl_txt}{mhc_note}; left out as untestable "
+                  f"{n_untestable}; windows {len(wins)}"]
     os.makedirs(args.out_dir, exist_ok=True)
     wcols = ["WINDOW_ID", "CHR", "START", "END", "CENTRAL_START", "CENTRAL_END", "N_HITS", "LEAD_ID", "LEAD_P",
              "LEAD_SOURCE", "HIT_IDS", "REASON"] + [f"ROWS_{s}" for s in strata]
@@ -296,10 +341,10 @@ def main(argv=None):
     hcols = ["ID", "CHR", "POS", "P_MIN", "SOURCE", "STATUS", "WINDOW_ID"]
     write_table(hits.sort_values(["STATUS", "P_MIN"])[hcols] if len(hits) else pd.DataFrame(columns=hcols),
                 os.path.join(args.out_dir, "hits.tsv"), meta_lines)
-    print(f"MultiSuSiE windows {args.trait}: {n_hit} hit(s), {n_excl} in long-range LD, {n_untestable} left out as untestable "
+    print(f"MultiSuSiE windows {args.trait}: {n_hit} hit(s), {excl_txt} in long-range LD{mhc_note}, {n_untestable} left out as untestable "
           f"({'validity floor' if floor else 'no floor: ' + model}); {len(wins)} window(s): {os.path.join(args.out_dir, 'windows.tsv')}")
     qc_assert("multisusie_windows", "PASS" if len(wins) else "INFO", len(wins),
-              f"{args.trait}: {len(wins)} window(s) from {n_hit} hit(s); {n_excl} hit(s) in long-range LD not used; "
+              f"{args.trait}: {len(wins)} window(s) from {n_hit} hit(s); {excl_txt} hit(s) in long-range LD not used{mhc_note}; "
               f"{n_untestable} left out as untestable; meta {meta_src}", tag=args.qc_tag or args.trait)
     return 0
 

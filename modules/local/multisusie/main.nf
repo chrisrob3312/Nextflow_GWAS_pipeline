@@ -6,8 +6,10 @@
 // strata are its Tractor-GENESIS analyses (meta.ancestry: AAC, LATINO, ...), each with its table, its null model
 // (TRACTOR_GENESIS keeps <prefix>.null_model.rds when this method is selected) and the VCF its dosages came from
 // (PLINK_TO_VCF), so the in-sample LD is computed on exactly the samples each stratum tested.
-//   MULTISUSIE_PLAN    bin/multisusie_inputs.R (per stratum: the tested samples, N, events, varY) and
-//                      bin/multisusie_windows.py (the hits, the 3 Mb windows every 1 Mb, each window's slices)
+//   MULTISUSIE_PLAN    bin/multisusie_inputs.R (per stratum: the tested samples, N, events, varY, covariates; a
+//                      survival stratum with fewer than multisusie_mac_min events left out) and
+//                      bin/multisusie_windows.py on the strata left (the hits, the 3 Mb windows every 1 Mb, each window's
+//                      slices; fewer than two strata left: an empty plan, INFO 'not fine-mapped', nothing fitted)
 //   MULTISUSIE_FIT     bin/run_multisusie.py on one window (one task per window): the in-sample LD of each stratum
 //                      (bcftools) and MultiSuSiE
 //   MULTISUSIE_MERGE   bin/multisusie_merge.py: one PIP per variant (the central-1 Mb rule), then the QC gate
@@ -55,13 +57,17 @@ process MULTISUSIE_PLAN {
     def window_mb  = params.multisusie_window_mb
     def step_mb    = params.multisusie_step_mb
     def exclude    = params.multisusie_exclude
+    def mac_min    = params.multisusie_mac_min
     """
     set -euo pipefail
     ${stage}
     export GWAS_QC_DIR=qc
     mkdir -p qc plan/windows
-    multisusie_inputs.R --trait ${trait} --strata ${strata_csv} --gwas_dir gwas --out_dir plan/inputs
-    multisusie_windows.py --trait ${trait} --strata ${strata_csv} --gwas_dir gwas --meta compute \\
+    multisusie_inputs.R --trait ${trait} --strata ${strata_csv} --gwas_dir gwas --out_dir plan/inputs --mac_min ${mac_min}
+    # the strata left after the events floor (inputs.R leaves out a survival stratum with fewer events than mac_min)
+    awk -F'\\t' 'NR == 1 {for (k = 1; k <= NF; k++) if (\$k == "STRATUM") f = 1; exit} END {exit !f}' plan/inputs/strata.tsv
+    kept=\$(awk -F'\\t' 'NR == 1 {for (k = 1; k <= NF; k++) if (\$k == "STRATUM") c = k; next} {print \$c}' plan/inputs/strata.tsv | paste -sd, -)
+    multisusie_windows.py --trait ${trait} --strata "\$kept" --gwas_dir gwas --meta compute \\
         --hit_p ${hit_p} --maf ${maf} --window_mb ${window_mb} --step_mb ${step_mb} --exclude '${exclude}' --out_dir plan
 
     cat <<-END_VERSIONS > versions.yml
@@ -109,6 +115,9 @@ process MULTISUSIE_FIT {
     def coverage  = params.multisusie_coverage
     def purity    = params.multisusie_purity_flag
     def resid     = params.multisusie_residual_variance
+    def surv_n    = params.multisusie_survival_n
+    // the memory pre-check of run_multisusie.py: the task's own memory (none set: not checked)
+    def mem_arg   = task.memory ? "--mem_limit ${task.memory.toMega()}M" : ''
     def max_iter  = params.multisusie_max_iter
     def threads   = task.cpus
     """
@@ -116,10 +125,13 @@ process MULTISUSIE_FIT {
     mkdir -p geno qc
     ${stage}
     export GWAS_QC_DIR=qc NUMBA_NUM_THREADS=${threads} OMP_NUM_THREADS=${threads} OPENBLAS_NUM_THREADS=${threads} MKL_NUM_THREADS=${threads}
+    # numba's compile cache in the task directory, not beside the package (a shared, read-only env refuses it)
+    export NUMBA_CACHE_DIR="\$PWD/numba_cache"
+    mkdir -p "\$NUMBA_CACHE_DIR"
     run_multisusie.py --trait ${trait} --windows ${windows_tsv} --window_id ${window_id} --slices_dir slices/${window_id} \\
         --inputs inputs/strata.tsv ${geno_args} --bcftools "\$(command -v bcftools)" --out_dir ${window_id} \\
         --maf ${maf} --mac_min ${mac_min} --L ${L} --rho ${rho} --coverage ${coverage} --purity_flag ${purity} \\
-        --residual_variance ${resid} --max_iter ${max_iter}
+        --residual_variance ${resid} --survival_n ${surv_n} --max_iter ${max_iter} ${mem_arg}
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":

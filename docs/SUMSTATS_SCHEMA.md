@@ -216,18 +216,23 @@ strata where both are uncensored. `PURITY_FLAG` is `low` below `MSUS_PURITY_FLAG
 
 - `trait`, `model`, `window` (its span, central part and reason);
 - `method` (MultiSuSiE, the package commit, the sha256 of its module);
-- `settings` (L, rho, coverage, `low_memory_mode`, the MAC and MAF rules, the residual-variance setting, `max_iter`,
-  the purity flag);
+- `settings` (L, rho, coverage, `low_memory_mode`, the MAC and MAF rules, the residual-variance setting, the survival
+  population size, the covariate-adjusted LD, `max_iter`, the purity flag);
 - `inputs_b`, `inputs_s` (`BETA_TOTAL`; `SE_P_TOTAL`, with the `SE_TOTAL` fallback counted);
 - `quantitative` or `survival` (how `varY` and the population size were set);
 - `converged` (`true` / `false`) and `niter`;
-- `residual_variance` (`estimated (the package's)`, `fixed at varY`, or `fixed at varY (refit: ...)` after a failed
-  fit);
-- `n_variants`, `strata_fitted`;
+- `residual_variance` (`estimated (the package's)`, `fixed at varY (--residual_variance auto, survival trait)`,
+  `fixed at varY`, or `fixed at varY (refit: ...)` after a failed fit);
+- `n_variants`, `strata_fitted`, `n_strata_fitted` (the merge counts windows fitted on one stratum and refuses a
+  window without this line);
+- `memory` (the window's estimated need and the task's limit, or that it was not known);
+- `ld_max_change` (per stratum, the largest change in |r| from regressing the null model's covariates out of the
+  genotypes);
 - one `stratum_<S>` line per stratum: N, events, `varY` and its source, the population size, the residual variance,
-  the variants used, each censoring count, the `SE_TOTAL` fallbacks, the LD's samples;
-- `note` lines, one per remark (e.g. a survival stratum left out for having fewer events than `MSUS_MAC_MIN`);
-- `input_sha256` (`windows.tsv`, `strata.tsv`, each slice).
+  the variants used, each censoring count, the `SE_TOTAL` fallbacks, the LD's samples and covariates;
+- `note` lines, one per remark (e.g. a stratum with no uncensored variant in the window);
+- `input_sha256` (`windows.tsv`, `strata.tsv`, each slice, each stratum's samples and covariates files); the merge
+  refuses a window whose `windows` sha256 is not that of the `windows.tsv` it merges.
 
 **`pip.tsv.gz`** (`bin/multisusie_merge.py`), one row per variant over all windows: `ID CHR POS REF ALT PIP PIP_RULE
 PIP_WINDOW N_WINDOWS CS_ID CONVERGED`, then `POST_MEAN_<S> POST_SD_<S> CENSORED_<S>` per stratum.
@@ -250,8 +255,10 @@ PIP_WINDOW N_WINDOWS CS_ID CONVERGED`, then `POST_MEAN_<S> POST_SD_<S> CENSORED_
 `##` lines of the merged tables:
 
 - `trait`, `rule` (the PIP rule), `credible_sets` (the `CS_STATUS` rule);
-- `method` and `settings` (the windows' own);
+- `method` and `settings` (the windows' own; windows fitted with different settings stop the merge);
 - `windows` (how many, how many not converged);
+- `windows_sha256` (the `windows.tsv` every window was fitted from) and `single_stratum_windows` (how many, and which,
+  were fitted on one stratum);
 - `counts` (variants, PIP > 0.5, PIP > 0.9, the credible sets reported and how many of them are flagged `low`);
 - the plan's lines prefixed `windows_` (`windows_strata`, `windows_model`, `windows_rule`, `windows_meta`,
   `windows_validity_floor`, `windows_exclude`).

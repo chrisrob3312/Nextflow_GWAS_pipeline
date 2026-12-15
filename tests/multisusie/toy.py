@@ -227,13 +227,17 @@ NULL_R = r"""
 args <- commandArgs(TRUE)
 d <- read.delim(args[1], stringsAsFactors = FALSE)
 model <- args[2]; ev <- if (args[3] == "NA") NA_real_ else as.numeric(args[3])
-key <- list(samples = d$sample, model = model)
+key <- list(samples = d$sample, model = model, covariates = "sex")
+ops <- NULL
 if (model == "survival") {
     nm <- list(type = "cox", model = "toy Cox null", martingale = rep(0, nrow(d)), n_events = ev)
+    # as bin/tractor_model.R cox_ops: the covariate matrix (Xc) and the Cox strata live in proj_crossprod's environment
+    mk <- function(Xc, strata) { force(Xc); force(strata); function(D) crossprod(D) }
+    ops <- list(type = "cox", PY = rep(0, nrow(d)), proj_crossprod = mk(cbind(sex = d$sex), NULL))
 } else {
     nm <- list(fit = data.frame(outcome = d$y, resid.marginal = d$resid), model.matrix = cbind(1, d$sex))
 }
-saveRDS(list(key = key, nullmod = nm, method = "toy"), args[4])
+saveRDS(list(key = key, null_ops = ops, nullmod = nm, method = "toy"), args[4])
 """
 
 
@@ -297,7 +301,7 @@ def make(out, model="quantitative", seed=1, P=400, n_causal=1, effect=None, bcft
             p = norm_p(b, se)
             stratum_table(os.path.join(gwas, f"{s}.sumstats.gz"), s, trait, model, ids, pos, ref, alt, g, b, se, p,
                           n_events=int(ev.sum()))
-            null_model(os.path.join(gwas, s, "null_model.rds"), samples, model, n_events=int(ev.sum()), rscript=rscript)
+            null_model(os.path.join(gwas, s, "null_model.rds"), samples, model, n_events=int(ev.sum()), sex=sex, rscript=rscript)
         ac = g.sum(0)
         per[s] = (b, se, (np.minimum(ac, 2 * n - ac) >= 20).astype(int))
         all_samples += samples

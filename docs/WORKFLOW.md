@@ -1116,7 +1116,7 @@ Recorded here so that what is missing is not mistaken for what is done. Each ite
   coxme are tested, its coxme fit is not (coxph on the unrelated set runs end to end in the tests).
 - **MultiSuSiE fine-mapping, what is not done (15 Dec 2026; `docs/methods/MULTISUSIE.md` section 13).** (1) Binary
   traits (MRD) are refused: the paper's liability-scale conditions are not checked here. (2) The survival traits use
-  our Cox adaptation (`varY` 1, population size = events), checked by simulation (`tests/multisusie/sim_cox.py`;
+  our Cox adaptation (`varY` 1, population size N, residual variance fixed at 1), checked by simulation (`tests/multisusie/sim_cox.py`;
   `tests/sim/sim_multisusie_cox.sh` at cluster scale), not by the paper. (3) What is fine-mapped is the total-dose test
   (`BETA_TOTAL`), not the ancestry-specific Tractor terms. (4) SLURM: the window jobs are submitted by the plan job,
   after the launch's finalise job, which therefore does not wait for them (their trace rows appear when the run

@@ -30,10 +30,23 @@ import pandas as pd
 MULTISUSIE_COMMIT = "a89e091d45297d983118438f116c3eb5bc1219ed"
 
 # The paper's long-range-LD regions (Rossen et al. 2026, Methods: chr6 27-34 Mb, chr8 7-13 Mb, chr11 45-58 Mb).
-# The paper names them in megabases on its own build; these are the same bounds on GRCh38, the bundle's build
-# (whole megabases, so the 1-2 kb shift between builds does not move them). A hit inside one is not used to
-# choose a window; a window is not dropped because it overlaps one.
+# The paper's All of Us data are GRCh38, the bundle's build, so its bounds are used as they are. (Between hg19 and
+# GRCh38 the MHC moves by about +32 kb, e.g. 28,477,797-33,448,354 vs 28,510,120-33,480,577: whole-megabase bounds
+# from an hg19 source would need that shift checked; these do not.) The chr6 region holds the MHC / HLA: in a
+# leukaemia study an HLA hit is reported in hits.tsv as excluded_long_range_ld and NOT fine-mapped by default
+# (docs/methods/MULTISUSIE.md section 6 gives the override). A hit inside a region is not used to choose a window;
+# a window is not dropped because it overlaps one.
 DEFAULT_EXCLUDE = "chr6:27000000-34000000,chr8:7000000-13000000,chr11:45000000-58000000"
+# The classical MHC on GRCh38 (the span a region must overlap to be labelled MHC in the counts)
+MHC_GRCH38 = ("6", 28_510_120, 33_480_577)
+
+
+def region_label(region):
+    """'chr6:27000000-34000000 (MHC)' for a region that overlaps the MHC, else 'chrN:start-end'."""
+    c, a, b = region
+    lab = f"chr{c}:{a}-{b}"
+    m = MHC_GRCH38
+    return lab + " (MHC)" if c == m[0] and a <= m[2] and b >= m[1] else lab
 
 
 class InputError(Exception):
@@ -302,6 +315,48 @@ def ld_from_z(Z, poly):
     R[:, bad] = np.nan
     check_ld(R, poly)
     return R
+
+
+def adjust_for_covariates(Z, C, tol=1e-6):
+    """Standardized genotypes Z (samples x variants) with the covariates C (samples x q; an intercept is added)
+    regressed out of each column, then restandardized (sum of squares n). This is the genotype the stratum's
+    covariate-adjusted estimates saw: for the linear score and the Cox efficient score alike, a variant's information
+    given the covariates is about n (or the events) x Var(X | covariates), so the LD that matches the estimates is the
+    correlation after the covariates are removed (as SuSiE-RSS asks for in-sample LD; Zou et al. 2022).
+    C may be None (or have no columns): the intercept only, which Z (centred) already has.
+    Returns (Z_adj float32, poly_adj): a column constant after the adjustment is all zeros and poly_adj False."""
+    n = Z.shape[0]
+    C1 = np.ones((n, 1))
+    if C is not None and np.asarray(C).size:
+        C = np.asarray(C, dtype=np.float64)
+        if C.shape[0] != n:
+            raise InputError(f"covariate matrix has {C.shape[0]} rows for {n} samples")
+        if not np.all(np.isfinite(C)):
+            raise InputError("covariate matrix has missing or infinite values")
+        C1 = np.column_stack([C1, C])
+    U, sv, _ = np.linalg.svd(C1, full_matrices=False)
+    U = U[:, sv > tol * sv[0]].astype(np.float32)          # an orthonormal basis of the covariates' span
+    Za = Z - U @ (U.T @ Z)
+    sd = np.sqrt(np.mean(Za * Za, axis=0))
+    poly = sd > 1e-6
+    Za[:, poly] /= sd[poly]
+    Za[:, ~poly] = 0.0
+    return Za.astype(np.float32, copy=False), poly
+
+
+def ld_change_max(Z_raw, Z_adj, poly, block=2048):
+    """max |R_raw - R_adj| over pairs of variants polymorphic in both (blocks of columns, so no second P x P matrix)."""
+    n = Z_raw.shape[0]
+    idx = np.flatnonzero(poly)
+    if len(idx) == 0 or n == 0:
+        return 0.0
+    A, B = (Z_raw, Z_adj) if len(idx) == Z_raw.shape[1] else (Z_raw[:, idx], Z_adj[:, idx])
+    out = 0.0
+    for j0 in range(0, len(idx), block):
+        j1 = min(len(idx), j0 + block)
+        d = (A.T @ A[:, j0:j1] - B.T @ B[:, j0:j1]) / np.float32(n)
+        out = max(out, float(np.max(np.abs(d))))
+    return out
 
 
 def check_ld(R, poly=None, tol=1e-4):

@@ -3558,6 +3558,16 @@ out="$(cd /tmp && env "${SITE[@]}" GWAS_REPO="$C" GWAS_RESULTS="${W}/msus_result
     && ok "submit_multisusie.sh without the trait's tables: K=0 < 2, exit 0, nothing written" || bad "no tables: rc=$rc $(tail -3 <<< "$out")"
 out="$(cd /tmp && env "${SITE[@]}" GWAS_REPO="$C" GWAS_RESULTS="${W}/msus_results" MSUS_L=0 DRY_RUN=1 bash "${C}/slurm/submit_multisusie.sh" efs 2>&1)"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "MSUS_L" && ok "MSUS_L=0 refused before anything runs" || bad "MSUS_L=0: rc=$rc $(tail -3 <<< "$out")"
+# the domains of the settings a typo would otherwise carry into sbatch or the fit (bin/run_record.sh RR_SWITCHES)
+for v in MSUS_RHO=1 MSUS_COVERAGE=0 MSUS_HIT_P=1 MSUS_MAF=0.5 MSUS_MEM=32X MSUS_MEM=0 MSUS_TIME=4h MSUS_SURVIVAL_N=x \
+         MSUS_RESIDUAL_VARIANCE=sometimes; do
+    out="$(cd /tmp && env "${SITE[@]}" GWAS_REPO="$C" GWAS_RESULTS="${W}/msus_results" "$v" DRY_RUN=1 bash "${C}/slurm/submit_multisusie.sh" efs 2>&1)"; rc=$?
+    [[ $rc -ne 0 ]] && has "$out" "${v%%=*}" && ok "${v} refused before anything runs" || bad "${v}: rc=$rc $(tail -3 <<< "$out")"
+done
+out="$(cd /tmp && env "${SITE[@]}" GWAS_REPO="$C" GWAS_RESULTS="${W}/msus_results" MSUS_MEM=4000M MSUS_TIME=1-00:00:00 \
+       MSUS_SURVIVAL_N=events MSUS_RESIDUAL_VARIANCE=estimate DRY_RUN=1 bash "${C}/slurm/submit_multisusie.sh" efs 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] && ok "MSUS_MEM=4000M, MSUS_TIME=1-00:00:00, MSUS_SURVIVAL_N=events, MSUS_RESIDUAL_VARIANCE=estimate accepted" \
+    || bad "good MultiSuSiE settings refused: rc=$rc $(tail -3 <<< "$out")"
 out="$(cd /tmp && env "${SITE[@]}" GWAS_REPO="$C" bash "${C}/slurm/submit_multisusie.sh" efs nosuchstep 2>&1)"; rc=$?
 [[ $rc -eq 2 ]] && has "$out" "use plan, window or merge" && ok "an unknown step is refused (exit 2)" || bad "unknown step: rc=$rc $out"
 # the MultiSuSiE checks themselves (tests/test_multisusie.sh --fast), with a Python that imports MultiSuSiE: MSUS_PYTHON,

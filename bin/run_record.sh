@@ -64,6 +64,10 @@ _RR_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # DOMAIN is what the launcher accepts (rr_check_domains, before anything is queued):
 #   bool  true | false          int1  a whole number >= 1          num  a number > 0
 #   p01   a number from 0 to 1 (a p-value threshold where 0 means off)
+#   p01open  a number strictly between 0 and 1 (a probability or correlation that 0 and 1 would break)
+#   maf   a number from 0 up to, not including, 0.5
+#   slurm_mem   Slurm memory: a whole number, optionally K, M, G or T (e.g. 32G)
+#   slurm_time  Slurm time: minutes, H:MM:SS, D-H, D-H:MM or D-H:MM:SS (e.g. 4:00:00, 1-00:00:00)
 #   enum:a,b,...  one of these   names  comma-separated names (letters, digits, _ .; names0: may be empty)
 #   props  LABEL:number,...      any  not checked here (a path, or checked where it is used)
 #   factors  column:reference_level,...  (may be empty)
@@ -129,22 +133,23 @@ RR_SWITCHES=(
     "LA_MIN_SHARE|0.01|share of a stratum's haplotypes an ancestry needs to be modelled in it (data/tractor/<S>/ancestries.txt, written when absent)|num"
     "MRMEGA_PCS|3|most MR-MEGA axes of genetic variation; each trait uses min(K-2, MRMEGA_PCS) for its K strata with sumstats|int1"
     "RUN_MULTISUSIE|false|step 2c, MultiSuSiE multi-ancestry fine-mapping of each survival and quantitative trait across the strata (slurm/submit_multisusie.sh, docs/methods/MULTISUSIE.md)|bool"
-    "MSUS_HIT_P|5e-6|MultiSuSiE loci: a hit is P_TOTAL below this in a stratum (MAF > MSUS_MAF there) or in the pooled fixed-effect meta-analysis (MAF > MSUS_MAF in at least one stratum); the paper's 5e-6|p01"
-    "MSUS_MAF|0.01|MultiSuSiE: the MAF a hit needs, and a variant needs in at least one stratum to be fine-mapped|p01"
+    "MSUS_HIT_P|5e-6|MultiSuSiE loci: a hit is P_TOTAL below this in a stratum (MAF > MSUS_MAF there) or in the pooled fixed-effect meta-analysis (MAF > MSUS_MAF in at least one stratum); the paper's 5e-6|p01open"
+    "MSUS_MAF|0.01|MultiSuSiE: the MAF a hit needs, and a variant needs in at least one stratum to be fine-mapped|maf"
     "MSUS_WINDOW_MB|3|MultiSuSiE window length (Mb); windows start every MSUS_STEP_MB from coordinate 1|num"
     "MSUS_STEP_MB|1|MultiSuSiE window step (Mb): the central MSUS_STEP_MB of a window must hold a hit for it to be fine-mapped|num"
-    "MSUS_EXCLUDE|chr6:27000000-34000000,chr8:7000000-13000000,chr11:45000000-58000000|MultiSuSiE: long-range-LD regions (GRCh38, chr:start-end,...; none = no exclusion) whose hits do not choose a window (Rossen et al. 2026)|any"
+    "MSUS_EXCLUDE|chr6:27000000-34000000,chr8:7000000-13000000,chr11:45000000-58000000|MultiSuSiE: long-range-LD regions (GRCh38, chr:start-end,...; none = no exclusion) whose hits do not choose a window (Rossen et al. 2026); the chr6 region is the MHC/HLA, so HLA hits are NOT fine-mapped by default (counted, labelled MHC; docs/methods/MULTISUSIE.md section 6 gives the override)|any"
     "MSUS_L|10|MultiSuSiE: most causal effects per window (L)|int1"
-    "MSUS_RHO|0.75|MultiSuSiE: prior correlation of a causal effect between every two strata (rho, below 1)|p01"
+    "MSUS_RHO|0.75|MultiSuSiE: prior correlation of a causal effect between every two strata (rho, strictly between 0 and 1)|p01open"
     "MSUS_MAC_MIN|20|MultiSuSiE: a variant is censored in a stratum where MAC_STRATUM is below this (and a survival stratum with fewer events is left out)|num"
-    "MSUS_COVERAGE|0.95|MultiSuSiE credible-set coverage|p01"
+    "MSUS_COVERAGE|0.95|MultiSuSiE credible-set coverage (strictly between 0 and 1)|p01open"
     "MSUS_PURITY_FLAG|0.5|MultiSuSiE: a credible set whose purity (min over pairs of the max over strata of abs(r)) is below this is flagged low, never dropped|p01"
-    "MSUS_RESIDUAL_VARIANCE|estimate|MultiSuSiE residual variance: estimate = the package's own estimate per stratum, and when that fit fails (its estimate below 0, the LD and the estimates not fitting together, as in a stratum with few events) the window is fitted again with it fixed at varY, said in the window's header; fixed = fixed at varY from the start (tests/multisusie/sim_cox.py compares the two)|enum:estimate,fixed"
+    "MSUS_RESIDUAL_VARIANCE|auto|MultiSuSiE residual variance: auto = fixed at varY (1) for a survival trait (a Cox partial likelihood has no residual variance to estimate) and the package's own estimate for a quantitative trait; estimate = the package's estimate per stratum, refitted with it fixed at varY when that fit fails (said in the window's header); fixed = fixed at varY from the start (tests/multisusie/sim_cox.py compares them)|enum:auto,estimate,fixed"
+    "MSUS_SURVIVAL_N|n|MultiSuSiE: the population size of a survival stratum: n = its N (the pipeline's Cox adaptation); events = its events (a comparison arm only: over-confident with few events and a strong signal, docs/methods/MULTISUSIE.md section 5)|enum:n,events"
     "MSUS_MAX_ITER|100|MultiSuSiE: most IBSS iterations; a window that has not converged is written, flagged, and fails the merge job's QC gate|int1"
     "MSUS_ARRAY_MAX|50|MultiSuSiE: most window tasks of one trait running at a time|int1"
     "MSUS_CPUS|2|MultiSuSiE: CPUs per window task|int1"
-    "MSUS_MEM|32G|MultiSuSiE: memory per window task (a 3 Mb window at imputed density holds ~15,000 variants: ~1 GB of LD per stratum)|any"
-    "MSUS_TIME|4:00:00|MultiSuSiE: time limit per window task|any"
+    "MSUS_MEM|32G|MultiSuSiE: memory per window task (a 3 Mb window at imputed density holds ~15,000 variants: ~1 GB of LD per stratum; a window that needs more stops with its estimate, bin/run_multisusie.py)|slurm_mem"
+    "MSUS_TIME|4:00:00|MultiSuSiE: time limit per window task|slurm_time"
     "STRUCTURE_SOURCE|bundle|step 0: ingest the bundle's PCs and GRM (bundle), or compute them (compute, the comparator)|enum:bundle,compute"
     "SKIP_PCAIR|false|skip step 0 and reuse the structure already in results/pcair|bool"
     "QC_GATE_OVERRIDE||assertion ids a QC gate lets through although failed or missing (bin/qc_gate.sh); each use is recorded in qc/qc_assertions.tsv|names0"
@@ -234,6 +239,10 @@ rr_domain_problem() {
         # p01: a p-value threshold that 0 switches off (REFIT_SCREEN_P has no separate on/off switch): 0 to 1, both ends
         # allowed; above 1 is refused here, before anything is queued, not in every array task (11 Dec 2026)
         p01)  { [[ "$value" =~ $re_num ]] && awk -v v="$value" 'BEGIN {exit !(v + 0 >= 0 && v + 0 <= 1)}'; } || echo "use a number from 0 to 1 (0 = off)" ;;
+        p01open) { [[ "$value" =~ $re_num ]] && awk -v v="$value" 'BEGIN {exit !(v + 0 > 0 && v + 0 < 1)}'; } || echo "use a number strictly between 0 and 1" ;;
+        maf)  { [[ "$value" =~ $re_num ]] && awk -v v="$value" 'BEGIN {exit !(v + 0 >= 0 && v + 0 < 0.5)}'; } || echo "use a number from 0 up to, not including, 0.5" ;;
+        slurm_mem) [[ "$value" =~ ^[1-9][0-9]*[KMGT]?$ ]] || echo "use a whole number with K, M, G or T (e.g. 32G)" ;;
+        slurm_time) [[ "$value" =~ ^([0-9]+-[0-9]{1,2}(:[0-9]{2}){0,2}|[0-9]+(:[0-9]{2}){0,2})$ ]] || echo "use minutes, H:MM:SS or D-H:MM:SS (e.g. 4:00:00)" ;;
         enum:*)
             x="${domain#enum:}"
             [[ ",${x}," == *",${value},"* ]] || { x="${x//,/, }"; echo "use ${x%, *} or ${x##*, }"; } ;;
