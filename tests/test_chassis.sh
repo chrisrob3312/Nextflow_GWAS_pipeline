@@ -3587,8 +3587,15 @@ for t in $(grep -o '\[DRY-RUN\] MultiSuSiE [A-Za-z0-9_]*:' <<< "$out" | awk '{pr
 done
 has "$out" "MultiSuSiE mrd_level" && has "$out" "MultiSuSiE efs" && has "$out" "MultiSuSiE os" \
     && ok "STEP 2c submits the survival and quantitative traits (efs, os, mrd_level; ${nms} plan jobs)" || bad "STEP 2c traits: $(grep MultiSuSiE <<< "$out")"
-has "$out" "MultiSuSiE mrd: not run (binary trait)" && ! grep -q '\[DRY-RUN\] MultiSuSiE mrd:' <<< "$out" \
-    && ok "binary mrd: not run, said" || bad "binary mrd: $(grep 'MultiSuSiE mrd' <<< "$out")"
+# this study's settings declare no binary trait since 11 Dec 2026 (D1): nothing for mrd at all
+! grep -q 'MultiSuSiE mrd:' <<< "$out" \
+    && ok "binary mrd (not declared since 11 Dec 2026, D1): no MultiSuSiE line for it" || bad "binary mrd: $(grep 'MultiSuSiE mrd:' <<< "$out")"
+# a study that declares a binary trait (SB): the launcher says so and submits nothing for it
+ob="$(cd /tmp && env "${SITE[@]}" SETTINGS_FILE="$SB" RUN_MULTISUSIE=true RUN_MRMEGA=true "$L" --dry-run 2>&1)"; rcb=$?
+[[ $rcb -eq 0 ]] && has "$ob" "MultiSuSiE mrd: not run (binary trait)" && ! grep -q '\[DRY-RUN\] MultiSuSiE mrd:' <<< "$ob" \
+    && has "$ob" "[DRY-RUN] MultiSuSiE mrd_level: " \
+    && ok "a declared binary trait (settings with trait.mrd = binary): not run, said; mrd_level still submitted" \
+    || bad "declared binary mrd: rc=$rcb $(grep 'MultiSuSiE mrd' <<< "$ob")"
 has "$out" "MultiSuSiE: one plan job per survival / quantitative trait" && ok "the launch summary names STEP 2c" || bad "summary line missing"
 # the finalise job waits on the plan jobs (the window arrays they submit are noted in the run record, not waited on);
 # a submitted job's dry-run id is its place among the "[DRY-RUN] <label>: sbatch" lines
