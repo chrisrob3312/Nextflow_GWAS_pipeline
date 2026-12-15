@@ -363,10 +363,37 @@ workflow {
             }
             .groupTuple(by: 0)
 
+        // MultiSuSiE (docs/methods/MULTISUSIE.md): per trait, its Tractor-GENESIS strata, each with its whole table, its
+        // null model (the tested samples, N, events, residual variance) and the VCF it was tested on (in-sample LD).
+        // Survival and quantitative traits only, as on the SLURM route; a stratum the adapter skipped (below
+        // min_stratum_n) has no table and is not counted; fewer than two strata: the trait is left out (said)
+        ch_multisusie_input = Channel.empty()
+        if (ch_multi_ancestry_fm_method == 'multisusie') {
+            if (!params.run_tractor) {
+                error "single_trait_fm / multi_ancestry_fm = 'multisusie' fine-maps the Tractor-GENESIS strata (each with its null model " +
+                      "and its genotypes): set run_tractor = true, or choose 'susie-me'"
+            }
+            ch_multisusie_input = ch_tractor_results
+                .join(GWAS_WORKFLOW.out.tractor_null_models)
+                .join(GWAS_WORKFLOW.out.tractor_vcfs)
+                .filter { meta, ss, nm, vcf, tbi ->
+                    if (!(meta.model in ['survival', 'quantitative'])) log.info "MultiSuSiE ${meta.trait} (${meta.ancestry}): not run (${meta.model} trait)"
+                    meta.model in ['survival', 'quantitative']
+                }
+                .map { meta, ss, nm, vcf, tbi -> [[trait: meta.trait, model: meta.model], meta.ancestry, ss, nm, vcf, tbi] }
+                .groupTuple(by: 0)
+                .map { trait_meta, strata, ss, nm, vcf, tbi ->
+                    if (strata.unique(false).size() != strata.size())
+                        error "MultiSuSiE ${trait_meta.trait}: a stratum appears twice (${strata.join(',')}): one Tractor-GENESIS analysis per stratum"
+                    [trait_meta, strata, ss, nm, vcf, tbi]
+                }
+        }
+
         FINE_MAPPING(
             ch_within_ancestry_fm,
             ch_multi_anc_inputs,
             ch_multi_ancestry_fm_method,
+            ch_multisusie_input,
             params.ld_reference_dir ? file(params.ld_reference_dir) : [],
             params.polyfun_annotations ? file(params.polyfun_annotations) : [],
             params.fm_window_kb,

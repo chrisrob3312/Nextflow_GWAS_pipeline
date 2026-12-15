@@ -1,0 +1,26 @@
+# The conda environment of the MultiSuSiE processes (modules/local/multisusie/main.nf): the R of the plan step
+# (bin/multisusie_inputs.R), the Python of every step, bcftools for the in-sample LD, and MultiSuSiE.
+# The versions are those of envs/gwas-py.yml (Python side, MultiSuSiE at its pinned commit) and envs/gwas-r.yml
+# (r-base, data.table, optparse, bcftools), where the reasons for each pin are written; tests/test_multisusie.sh
+# checks that they agree. No conda solve was run where this file was written.
+name: multisusie
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+dependencies:
+  - python=3.13
+  - numpy=2.5.4
+  - pandas=2.3.3
+  - scipy=1.18.1
+  - r-base=4.5
+  - r-data.table=1.18.6.1
+  - r-optparse=1.8.2
+  - bcftools=1.24
+  - git                # pip installs MultiSuSiE from GitHub at its commit: git must be in the env
+  - pip
+  - pip:
+      - numba==0.68.1
+      - llvmlite==0.50.0
+      - tqdm==4.70.1
+      - "MultiSuSiE @ git+https://github.com/jordanero/MultiSuSiE@a89e091d45297d983118438f116c3eb5bc1219ed"

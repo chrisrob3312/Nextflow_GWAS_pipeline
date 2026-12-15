@@ -45,7 +45,7 @@ flowchart TD
     TR["TRACTOR-GENESIS<br/>AAC (EUR,AFR) + LATINO (EUR,AFR,AMR)<br/>ALL traits: mrd_level quantitative, efs/os time-to-event"]
     META["META_ANALYSIS<br/>MR-MEGA across strata -> POOLED"]
     VIS["VISUALIZATION<br/>Manhattan, QQ, Miami"]
-    FM["FINE_MAPPING<br/>PolyFun+SuSiE (within) / SuSiE-ME, MG-FLASH-FM (multi)"]
+    FM["FINE_MAPPING<br/>PolyFun+SuSiE (within) / MultiSuSiE (one trait), MG-FLASH-FM (related traits), SuSiE-ME (multi)"]
     COLOC["COLOCALIZATION (parallel)<br/>coloc.susie | HyPrColoc | OPERA<br/>on the QTL megaset"]
     H2["HERITABILITY<br/>cov-LDSC, GCTA, local-ancestry h2"]
     PRS["PRS_WORKFLOW<br/>PRS-CSx + GAUDI, DiscoDivas, SDPR_admix, MUSSEL, PROSPER<br/>validation: overall AND per stratum"]
@@ -68,6 +68,7 @@ flowchart TD
     GWAS --> VIS
     GWAS -->|"filtered sumstats"| FM
     META -->|"POOLED sumstats"| FM
+    TR -->|"MultiSuSiE: each group's table, null model and VCF"| FM
     FM -->|"credible sets"| COLOC
     GWAS --> H2
     META --> H2
@@ -99,6 +100,7 @@ flowchart TD
 | `TRACTOR_GENESIS` (`bin/tractor_genesis_adapter.R`) | dosages + hapcounts, phenotype, kinship (survival traits: step 1a's decision for the analysis, its unrelated set or the GRM), the heterozygosity flags (SLURM), covariates; `meta.model` | `<prefix>.tractor_genesis.tsv.gz` (sorted by P_JOINT), `.genomic_order.tsv.gz`, `.top_hits.tsv`, `.significant.tsv`, `.heterogeneous.tsv`, `.<anc>_specific.tsv`, `.null_model.rds`; a survival trait with a study term also `.study_groups.tsv`, `.study_merges.tsv`, `.study_term_sensitivity.tsv` (section 3) | META, GxG |
 | `META_ANALYSIS` | sumstats grouped by trait across strata | MR-MEGA results, heterogeneity table; SLURM path: `bin/meta_analyze_strata.R` -> `POOLED.ivw_descriptive.sumstats.gz` | FM, H2, PRS, FUNC, GxG |
 | `FINE_MAPPING` | filtered sumstats, LD reference / cohort LD | credible sets, PIPs | COLOC |
+| `MULTISUSIE_PLAN` -> `MULTISUSIE_FIT` -> `MULTISUSIE_MERGE` (`modules/local/multisusie`; `single_trait_fm = 'multisusie'`, the default) | per survival / quantitative trait, each Tractor-GENESIS group's table, null model (`TRACTOR_GENESIS` keeps it when MultiSuSiE is selected) and VCF (`PLINK_TO_VCF`) | `windows.tsv`, `hits.tsv`, `inputs/`; one fit per window; `<trait>.multisusie.pip.tsv.gz`, `.credible_sets.tsv` (`docs/methods/MULTISUSIE.md`) | COLOC (credible sets) |
 | `COLOCALIZATION` (`COLOC_RUN` = `bin/run_colocalization.R`) | every ancestry-stratified GWAS (standard + Tractor-GENESIS) and the meta/POOLED GWAS; QTL megaset pooled by type (`curated_qtl_sources.yml` via `download_qtl_datasets.R`, `harmonize_qtl.R`); optional cohort LD | per GWAS: `.coloc_susie.tsv`, `.hyprcoloc.tsv`, `.opera.tsv`; per trait: `coloc_combined.tsv`, `coloc_consensus.tsv`, shared / divergent / meta-only tables, PP4 heatmap | REP |
 | `HERITABILITY` | sumstats, meta results, LD reference | h2 per stratum, local-ancestry h2, genetic correlations | REP |
 | `PRS_WORKFLOW` (`PRS_METHOD` = `bin/calculate_prs_admixed.R`) | ancestry-specific sumstats per trait, LD reference, full-cohort genotypes, local ancestry, phenotype with PC-AiR PCs | per method: weights and `.sscore`; `<trait>.la_partial.scores.tsv` (Tractor dosages x Tractor-GENESIS betas: the part of each score on EUR / AFR / AMR haplotypes); `<trait>.validation.tsv` (OVERALL + one row per stratum, AUC / R2 / C-index); `prs_comparison.tsv`, `best_prs.tsv` (best overall and per stratum, disparity flags) | REP |
@@ -656,6 +658,8 @@ flowchart TD
     S6["STEP 6  submit_gxg_array.sh<br/>per trait: POOLED + each stratum,<br/>then ancestry-heterogeneity job<br/>RUN_GXG=true"]
     S2b["STEP 2b  submit_mrmega.sh, per trait<br/>K strata with sumstats, pc_axes = min(K-2, MRMEGA_PCS)<br/>K=2 fixed effect, K&lt;2 excluded<br/>RUN_MRMEGA=true"]
     S2 -.-> S2b
+    S2c["STEP 2c  submit_multisusie.sh, per survival / quantitative trait<br/>plan: inputs from the null models, windows from the hits<br/>then a window array and the merge (afterok), submitted by the plan job<br/>RUN_MULTISUSIE=true"]
+    S2 -.-> S2c
     F["run record finalise<br/>afterany on every job<br/>trace.tsv + summary.md"]
     S1 --> S2
     S2 -.-> S3 -.-> S5
@@ -693,7 +697,16 @@ trait, and the log says why. `DRY_RUN=1 bash slurm/submit_mrmega.sh <trait>` pri
 Its per-stratum input (one effect per variant: `BETA_TOTAL`, the total-dose test, with `SE_P_TOTAL`, the SE that
 agrees with its corrected p; `SE_TOTAL` for a table written before 1 Dec 2026) comes
 from `bin/sumstats_to_mrmega.py` (CP-19), which checks EA = ALT / NEA = REF against the bundle's
-`.bim`; results go to `results/mrmega/<trait>/` (`docs/SUMSTATS_SCHEMA.md`). The launcher needs `SLURM_PARTITION` and `SLURM_ACCOUNT` in
+`.bim`; results go to `results/mrmega/<trait>/` (`docs/SUMSTATS_SCHEMA.md`).
+STEP 2c (MultiSuSiE, 15 Dec 2026, `RUN_MULTISUSIE=true`; `docs/methods/MULTISUSIE.md`) submits, per survival and
+quantitative trait, a plan job after the trait's combine job (a binary trait is not fine-mapped with it, said in the
+log). The plan job reads each stratum's null model and table (`bin/multisusie_inputs.R`), chooses the windows from the
+hits of the strata and of the pooled IVW file (`bin/multisusie_windows.py`; P < `MSUS_HIT_P`, 5e-6, the paper's rule),
+passes its gate, then submits one array task per window (`bin/run_multisusie.py`: in-sample LD from the bundle's
+phased dose VCFs, MultiSuSiE) and the merge job (`bin/multisusie_merge.py`), `afterok` on the array. Fewer than two
+strata with a table and a null model: the trait is excluded (exit 0, said). `DRY_RUN=1 bash slurm/submit_multisusie.sh
+<trait>` prints the strata, the settings and what it would submit; `MSUS_LOCAL=1` runs every step in one job.
+The launcher needs `SLURM_PARTITION` and `SLURM_ACCOUNT` in
 the environment and puts them on every sbatch line, with absolute log paths under `LOG_DIR`
 (default `<repo>/logs`). Every job activates its conda env first (`source bin/activate_env.sh
 gwas-r`, which also puts `TMPDIR` on disk) and writes its row of the run record,
@@ -701,8 +714,8 @@ gwas-r`, which also puts `TMPDIR` on disk) and writes its row of the run record,
 steps: the combined runbook (the harmonization repo's `genotyping_pipeline/benchmarking/SMOKE_RUNBOOK.md`,
 part "GWAS pipeline").
 
-Results land under `results/gwas/<trait>/<stratum>/`, `results/prs/<trait>/`,
-`results/coloc/<trait>/`, `results/gxg/<trait>/`.
+Results land under `results/gwas/<trait>/<stratum>/`, `results/mrmega/<trait>/`, `results/multisusie/<trait>/`,
+`results/prs/<trait>/`, `results/coloc/<trait>/`, `results/gxg/<trait>/`.
 
 ## 7. Dual structure: both paths call the same scripts
 
@@ -717,6 +730,7 @@ Nextflow modules and the SLURM scripts call:
 | Local ancestry -> Tractor files (`<prefix>.hapcount.<LABEL>.txt.gz`, `<prefix>.dosage.<LABEL>.txt.gz`) | two implementations, same names and columns: `extract_tractor_tracts.py` (+ `flare_to_msp.py`) on the Nextflow path; Tractor's own `extract_tracts.py` / `extract_tracts_flare.py` through `la_to_tractor.sh` on SLURM. They differ at msp window edges (`extract_tractor_tracts.py`: `spos <= POS <= epos`, sites past the last window skipped; Tractor v1.2.0: `spos <= POS < epos`, sites past the last window take its calls), and `extract_tractor_tracts.py` writes a missing allele of a phased GT as NA but skips a record with any unphased GT, `./.` included | `LAI_FLARE_TO_MSP`, `TRACTOR_EXTRACT_TRACTS` | `submit_la_extract.sh` + `submit_tractor_layout.sh` (steps 0b-0d); `slurm/prepare_tractor_inputs.sh` is a by-hand helper, not called |
 | Tractor-GENESIS GWAS | `tractor_genesis_adapter.R` | `TRACTOR_GENESIS` | `submit_gwas_array.sh` |
 | Strata meta-analysis | `meta_analyze_strata.R` | (MR-MEGA in Nextflow) | step 2 |
+| MultiSuSiE fine-mapping across strata | `multisusie_inputs.R`, `multisusie_windows.py`, `run_multisusie.py`, `multisusie_merge.py` | `MULTISUSIE_PLAN`, `MULTISUSIE_FIT`, `MULTISUSIE_MERGE` (the Tractor-GENESIS groups) | `submit_multisusie.sh` (step 2c) |
 | PRS (6 methods, LA partial, stratified validation) | `calculate_prs_admixed.R` | `PRS_METHOD`, `PRS_LA_PARTIAL`, `PRS_VALIDATE_STRATIFIED` | `submit_prs_array.sh` |
 | Colocalization (coloc.susie, HyPrColoc, OPERA) | `run_colocalization.R` | `COLOC_RUN`, `COLOC_COMBINE` | step 4 |
 | GxG interaction | `run_gxg_interaction.R` | `GXG_*` | `submit_gxg_array.sh` |
@@ -861,6 +875,8 @@ is there and did not fail. "The check did not run" and "the check passed" are ke
 | step 0 -> 1 | every GWAS task, before the adapter; step 1a | `pcair_pc_merge`: every row of each `*.phenotypes.with_pcs.tsv` has its PCs; `duplicates_removed`: the duplicate / MZ check ran (below) | `bin/ingest_structure.R` (`pcair_pc_merge` once per file: cohort and each stratum), or the comparator `bin/genesis_pcair_pcrelate.R` |
 | step 1a -> 1 | every survival GWAS task with `SURVIVAL_RELATEDNESS=auto` or `unrelated`, and every binary one with `BINARY_RELATEDNESS=auto` or `unrelated` (2 Dec 2026), before the adapter (`QC_REQUIRE_UNRELATED`) | `unrelated_set`: every analysis's unrelated set, read back from disk, holds no pair above `SURVIVAL_KIN_THRESH` (`FAIL` when one does, is missing, or the kinship was refused) | `bin/unrelated_set.R` (step 1a) |
 | step 1 -> 2 | the combine job, before combining | `adapter_stratum_check` (samples belong to the stratum; `INFO` when no strata file), `adapter_sample_join` (phenotype and Tractor samples overlap), `adapter_grm_cover` (every joined sample is in the GRM; `INFO` without `--kinship`), `adapter_model_n` (the null model was fitted on exactly the complete cases; `INFO` for a stratum skipped below `MIN_STRATUM_N`), `adapter_null_converged` (the null fit converged, with its warnings, e.g. coxph's "coefficient may be infinite" naming the covariate; `INFO` when the fitter reports no convergence, `FAIL` for a survival trait with no event, which also stops the task), `adapter_hapcount_sum` (every sample's hapcounts over the modelled ancestries sum to 2 at every variant; a `FAIL` also stops the task; `INFO` for a one-ancestry stratum without a hapcount file), `adapter_relatedness` (1 Dec 2026: a survival trait fitted on its analysis's unrelated set (`--survival_relatedness unrelated`, or `auto` where step 1a chose it) analysed only members of the set and no pair of them is above the threshold; a `FAIL`, when step 1a's decision or the set is missing, was chosen for another subset or heterozygosity rule, a pair is related, or the frailty model was chosen and coxme is not installed, also stops the task; `INFO` for every other task, naming what it does with relatives, and why), `adapter_study_term` (1 Dec 2026: the study term of a survival trait, its groups and merges, `PASS`; `INFO` for a binary or quantitative trait, without a study term, or when it is a no-op; a `FAIL`, when the study groups needed a merge and the enrolment periods were missing or lacked a group, also stops the task) | `bin/tractor_genesis_adapter.R`, every task |
+| MultiSuSiE plan -> windows | the plan job of step 2c, before it submits anything (`QC_REQUIRE_MULTISUSIE_PLAN`) | `multisusie_inputs` (every stratum's null model and table agree on the model, N and events; `varY` computed), `multisusie_windows` (`PASS`, or `INFO` when there is no hit; not filed when an input is unreadable) | `bin/multisusie_inputs.R`, `bin/multisusie_windows.py` |
+| MultiSuSiE merge | the merge job of step 2c, after it has written its outputs (`QC_REQUIRE_MULTISUSIE`) | the two above, `multisusie_converged` (every window converged, or was refitted with the residual variance fixed and converged), `multisusie_merge` (every window has its results). The gate reads the launch's whole `qc/`, so a window of one trait that did not converge stops the merge of the traits merged after it; `QC_GATE_OVERRIDE=multisusie_converged` proceeds, recorded | `bin/run_multisusie.py` (each window), `bin/multisusie_merge.py` |
 
 `structure_ingest` (`PASS`, or `FAIL` with the reason the ingest refused) is filed too, for the
 record; the ingest's refusal already stops the launch through the job dependency.
@@ -898,7 +914,8 @@ still in the `.fam`. Whether upstream removes them is recorded per bundle (manif
 by the structure step) are copied into the run's `qc/`, each message marked
 `[carried from ..., SKIP_PCAIR=true]`. Without that file the GWAS gate stops on the missing
 `pcair_pc_merge`. The Nextflow path files the same verdicts (into each task's `results/qc`) but
-has no gates.
+has no gates, except MultiSuSiE's: `MULTISUSIE_MERGE` runs the merge gate above on its trait's own verdicts and fails
+the task on a failed or missing one (`multisusie_gate_override`, recorded in the task's `qc/`).
 
 In R: `qc <- read.delim("results/run_record/<run_id>/qc/qc_assertions.tsv")`,
 `acc <- read.delim("results/run_record/<run_id>/qc/sample_accounting.tsv", na.strings = "NA")`.
@@ -1103,3 +1120,15 @@ Recorded here so that what is missing is not mistaken for what is done. Each ite
   by the unit tests of `cox_ops` and by the dry runs, not by an end-to-end adapter run. The same holds for the
   survival frailty model (`SURVIVAL_RELATEDNESS=frailty`, or `auto` above 5 %): the decision and its refusal without
   coxme are tested, its coxme fit is not (coxph on the unrelated set runs end to end in the tests).
+- **MultiSuSiE fine-mapping, what is not done (15 Dec 2026; `docs/methods/MULTISUSIE.md` section 13).** (1) Binary
+  traits (MRD) are refused: the paper's liability-scale conditions are not checked here. (2) The survival traits use
+  our Cox adaptation (`varY` 1, population size N, residual variance fixed at 1), checked by simulation (`tests/multisusie/sim_cox.py`;
+  `tests/sim/sim_multisusie_cox.sh` at cluster scale), not by the paper. (3) What is fine-mapped is the total-dose test
+  (`BETA_TOTAL`), not the ancestry-specific Tractor terms. (4) SLURM: the window jobs are submitted by the plan job,
+  after the launch's finalise job, which therefore does not wait for them (their trace rows appear when the run
+  record is finalised again); the merge gate reads the launch's whole `qc/`, so one trait's unconverged window stops
+  the merges after it. (5) Nextflow: the route has not been run by Nextflow itself (not installed in the test
+  environment). Its three script blocks are run by `tests/test_multisusie.sh` and give the SLURM route's PIPs; its
+  container is a placeholder, to be built from `modules/local/multisusie/environment.yml`. It fine-maps the
+  Tractor-GENESIS groups (AAC, LATINO) and needs `run_tractor = true`; the standard per-ancestry GWAS tables are not
+  used.

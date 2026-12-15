@@ -37,6 +37,11 @@ QC_REQUIRE_GWAS="adapter_stratum_check,adapter_sample_join,adapter_grm_cover,ada
 # or unrelated, 2 Dec 2026) also requires: the unrelated-set step's verdict (step 1a, bin/unrelated_set.R: every
 # analysis's kept list holds no pair above SURVIVAL_KIN_THRESH)
 QC_REQUIRE_UNRELATED="unrelated_set"
+# MultiSuSiE (STEP 2c, slurm/submit_multisusie.sh; 15 Dec 2026): the plan job's own verdicts before it submits the
+# windows (each stratum's samples, N, events and varY from its null model; the windows), and, at the end of the merge job,
+# those and every window's convergence (bin/run_multisusie.py) and the merge's
+QC_REQUIRE_MULTISUSIE_PLAN="multisusie_inputs,multisusie_windows"
+QC_REQUIRE_MULTISUSIE="multisusie_inputs,multisusie_windows,multisusie_converged,multisusie_merge"
 # qc_gate_or_exit REQUIRED_IDS LABEL: stop this job (exit 3) unless every id is there and passed
 qc_gate_or_exit() {
     "$(dirname "${BASH_SOURCE[0]}")/qc_gate.sh" --require "$1" --dir "${GWAS_QC_DIR}" && return 0

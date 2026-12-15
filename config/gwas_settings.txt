@@ -327,8 +327,11 @@ COLUMN_LEVELS = mrd:0/1,mrd_level:1/2/3/4,cyto_risk:favorable/unfavorable/neutra
 REQUIRED_COLUMNS = protocol,study_group,mrd
 
 ## Steps after the GWAS ---------------------------------------------------------
-# RUN_MRMEGA / RUN_PRS / RUN_COLOC / RUN_VALIDATION / RUN_GXG: optional steps.  [true | false]
+# RUN_MRMEGA / RUN_MULTISUSIE / RUN_PRS / RUN_COLOC / RUN_VALIDATION / RUN_GXG: optional steps. RUN_MULTISUSIE is
+#   STEP 2c, MultiSuSiE fine-mapping of each survival and quantitative trait across the strata (the MSUS_* lines
+#   below; docs/methods/MULTISUSIE.md).  [true | false]
 RUN_MRMEGA = false
+RUN_MULTISUSIE = false
 RUN_PRS = false
 RUN_COLOC = false
 RUN_VALIDATION = false
@@ -359,6 +362,40 @@ PRS_ANCESTRY_PROPS = EUR:0.35,AFR:0.15,AMR:0.50
 # LA_MIN_SHARE = 0.01
 # MRMEGA_PCS: most MR-MEGA axes of genetic variation; each trait uses min(K-2, MRMEGA_PCS) for its K strata with sumstats  [whole number >= 1]
 # MRMEGA_PCS = 3
+# MSUS_HIT_P: MultiSuSiE loci: a hit is P_TOTAL below this in a stratum (MAF > MSUS_MAF there) or in the pooled fixed-effect meta-analysis (MAF > MSUS_MAF in at least one stratum); the paper's 5e-6  [a number strictly between 0 and 1]
+# MSUS_HIT_P = 5e-6
+# MSUS_MAF: MultiSuSiE: the MAF a hit needs, and a variant needs in at least one stratum to be fine-mapped  [a number from 0 up to 0.5]
+# MSUS_MAF = 0.01
+# MSUS_WINDOW_MB: MultiSuSiE window length (Mb); windows start every MSUS_STEP_MB from coordinate 1  [a number > 0]
+# MSUS_WINDOW_MB = 3
+# MSUS_STEP_MB: MultiSuSiE window step (Mb): the central MSUS_STEP_MB of a window must hold a hit for it to be fine-mapped  [a number > 0]
+# MSUS_STEP_MB = 1
+# MSUS_EXCLUDE: MultiSuSiE: long-range-LD regions (GRCh38, chr:start-end,...; none = no exclusion) whose hits do not choose a window (Rossen et al. 2026); the chr6 region is the MHC/HLA, so HLA hits are NOT fine-mapped by default (counted, labelled MHC; docs/methods/MULTISUSIE.md section 6 gives the override)  [a path or value]
+# MSUS_EXCLUDE = chr6:27000000-34000000,chr8:7000000-13000000,chr11:45000000-58000000
+# MSUS_L: MultiSuSiE: most causal effects per window (L)  [whole number >= 1]
+# MSUS_L = 10
+# MSUS_RHO: MultiSuSiE: prior correlation of a causal effect between every two strata (rho, strictly between 0 and 1)  [a number strictly between 0 and 1]
+# MSUS_RHO = 0.75
+# MSUS_MAC_MIN: MultiSuSiE: a variant is censored in a stratum where MAC_STRATUM is below this (and a survival stratum with fewer events is left out)  [a number > 0]
+# MSUS_MAC_MIN = 20
+# MSUS_COVERAGE: MultiSuSiE credible-set coverage (strictly between 0 and 1)  [a number strictly between 0 and 1]
+# MSUS_COVERAGE = 0.95
+# MSUS_PURITY_FLAG: MultiSuSiE: a credible set whose purity (min over pairs of the max over strata of abs(r)) is below this is flagged low, never dropped  [a number from 0 to 1]
+# MSUS_PURITY_FLAG = 0.5
+# MSUS_RESIDUAL_VARIANCE: MultiSuSiE residual variance: auto = fixed at varY (1) for a survival trait (a Cox partial likelihood has no residual variance to estimate) and the package's own estimate for a quantitative trait; estimate = the package's estimate per stratum, refitted with it fixed at varY when that fit fails (said in the window's header); fixed = fixed at varY from the start (tests/multisusie/sim_cox.py compares them)  [auto | estimate | fixed]
+# MSUS_RESIDUAL_VARIANCE = auto
+# MSUS_SURVIVAL_N: MultiSuSiE: the population size of a survival stratum: n = its N (the pipeline's Cox adaptation); events = its events (a comparison arm only: over-confident with few events and a strong signal, docs/methods/MULTISUSIE.md section 5)  [n | events]
+# MSUS_SURVIVAL_N = n
+# MSUS_MAX_ITER: MultiSuSiE: most IBSS iterations; a window that has not converged is written, flagged, and fails the merge job's QC gate  [whole number >= 1]
+# MSUS_MAX_ITER = 100
+# MSUS_ARRAY_MAX: MultiSuSiE: most window tasks of one trait running at a time  [whole number >= 1]
+# MSUS_ARRAY_MAX = 50
+# MSUS_CPUS: MultiSuSiE: CPUs per window task  [whole number >= 1]
+# MSUS_CPUS = 2
+# MSUS_MEM: MultiSuSiE: memory per window task (a 3 Mb window at imputed density holds ~15,000 variants: ~1 GB of LD per stratum; a window that needs more stops with its estimate, bin/run_multisusie.py)  [Slurm memory, e.g. 32G]
+# MSUS_MEM = 32G
+# MSUS_TIME: MultiSuSiE: time limit per window task  [Slurm time, e.g. 4:00:00]
+# MSUS_TIME = 4:00:00
 # STRUCTURE_SOURCE: step 0: ingest the bundle's PCs and GRM (bundle), or compute them (compute, the comparator)  [bundle | compute]
 # STRUCTURE_SOURCE = bundle
 # SKIP_PCAIR: skip step 0 and reuse the structure already in results/pcair  [true | false]
