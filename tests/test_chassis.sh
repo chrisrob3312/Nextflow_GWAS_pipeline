@@ -256,7 +256,42 @@ out="$(bash "$AE" gwas-r 2>&1)"; rc=$?
 out="$(env -u GWAS_ENVS_DIR bash -c 'source "$1" gwas-r' _ "$AE" 2>&1)"
 has "$out" "GWAS_ENVS_DIR is not set" && ok "names GWAS_ENVS_DIR when it is needed and unset" || bad "GWAS_ENVS_DIR: $out"
 
+# 16 Dec 2026: is the env at the prefix the one envs.tsv records? The env build job leaves .gwas_env_build.tsv (after a
+# build that passed its check) and .gwas_env_rebuild_failed.tsv (in an old env that a failed rebuild put back).
+PYSHA="$(awk -F'\t' '$1 == "gwas-py" {print $3}' "$REPO/envs.tsv")"; OLDSHA="$(printf '%064d' 7)"
+BREC="${W}/envs/gwas-py/.gwas_env_build.tsv"; BFAIL="${W}/envs/gwas-py/.gwas_env_rebuild_failed.tsv"
+ae_state() { bash -c 'source "$1" gwas-py; echo "rc=$? state=$GWAS_ENV_BUILD_STATE sha=$GWAS_ENV_YML_SHA256"' _ "$AE" 2>&1; }
+out="$(ae_state)"
+has "$out" "rc=0 state=unrecorded sha=${PYSHA}" && ! has "$out" "WARNING" && ok "env without a build record: unrecorded, no warning, sha from envs.tsv" || bad "unrecorded: $out"
+printf 'env\tgwas-py\nyml_sha256\t%s\njob\t101\ndate\t2026-12-16\n' "$PYSHA" > "$BREC"
+out="$(ae_state)"
+has "$out" "rc=0 state=current sha=${PYSHA}" && ! has "$out" "WARNING" && has "$out" "activate_env: gwas-py (yml sha256 ${PYSHA:0:12})" \
+    && ok "build record with the sha256 of envs.tsv: current" || bad "current: $out"
+printf 'env\tgwas-py\nyml_sha256\t%s\njob\t90\ndate\t2026-12-01\n' "$OLDSHA" > "$BREC"
+out="$(ae_state)"
+has "$out" "rc=0 state=stale sha=${OLDSHA}" && has "$out" "WARNING env 'gwas-py'" && has "$out" "is NOT the env envs.tsv records" \
+    && has "$out" "activate_env: gwas-py (NOT CURRENT: built from yml sha256 ${OLDSHA:0:12}, envs.tsv records ${PYSHA:0:12})" \
+    && ok "built from another yml than envs.tsv records: stale, WARNING, the run record gets the sha256 it was built from" || bad "stale by sha: $out"
+rm -f "$BREC"
+printf 'env\tgwas-py\nwanted_yml_sha256\t%s\njob\t102\ndate\t2026-12-17\nreason\tmicromamba exit 1: logs/build_env_gwas-py.log\n' "$PYSHA" > "$BFAIL"
+out="$(ae_state)"
+has "$out" "rc=0 state=stale sha=unknown" && has "$out" "the last rebuild failed (job 102, 2026-12-17: micromamba exit 1: logs/build_env_gwas-py.log)" \
+    && has "$out" "this is the env from before" && has "$out" "NOT CURRENT: built from yml sha256 unknown" \
+    && ok "a failed rebuild put the old env back: it still activates (rc 0), stale, WARNING with job and reason, sha256 unknown (not the new yml's)" || bad "failed rebuild: $out"
+out="$(bash -c 'set -eu; source "$1" gwas-py >/dev/null 2>&1; echo "still-running prefix=$CONDA_PREFIX"' _ "$AE" 2>&1)"
+has "$out" "still-running prefix=${W}/envs/gwas-py" && ok "a stale env does not stop a job under set -e (the old env runs what it ran before)" || bad "stale under set -e: $out"
+
 section "CP-01: bin/check_envs.sh (stub programs in the fake envs)"
+out="$(bash "${C}/bin/check_envs.sh" 2>&1)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "STALE   build record the last rebuild failed (job 102" && has "$out" "HARD FAIL: gwas-py is not the env envs.tsv records" \
+    && has "$out" "check_envs: FAIL (gwas-py)" && grep -q "^ok      MultiSuSiE" <<< "$out" \
+    && ok "check_envs fails an env a failed rebuild left as before (STALE), even when every import answers" || bad "stale env passed check_envs: rc=$rc $(tail -4 <<< "$out")"
+rm -f "$BFAIL"
+printf 'env\tgwas-py\nyml_sha256\t%s\njob\t103\ndate\t2026-12-17\n' "$PYSHA" > "$BREC"
+out="$(bash "${C}/bin/check_envs.sh" 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] && has "$out" "ok      build record built from envs/gwas-py.yml sha256 ${PYSHA:0:12}" && [[ "$(grep -c '^note    build record no build record' <<< "$out")" -eq 3 ]] \
+    && ok "check_envs: a current build record is reported; the three envs without one are noted, not failed" || bad "build record lines: rc=$rc $(grep 'build record' <<< "$out")"
+rm -f "$BREC"
 out="$(bash "${C}/bin/check_envs.sh" 2>&1)"; rc=$?
 [[ $rc -eq 0 ]] && has "$out" "check_envs: PASS" && ok "all present: exit 0, PASS" || bad "all present: rc=$rc $(tail -3 <<< "$out")"
 # Tractor's extraction scripts (placed by hand) are reported; a missing one is a WARNING, not a failure: the launcher

@@ -87,6 +87,27 @@ are built:
   release (Wang et al., Communications Biology 2024, PMID 39543362) and copy the binary to
   `$GWAS_ENVS_DIR/mrmega/bin/`. MR-MEGA itself comes with the env (bioconda `mr-mega=0.2`).
 
+### Is the env on disk the one `envs.tsv` records?
+
+`envs.tsv` and `envs/<env>.yml` say which env *should* be at each prefix. What *is* there is told by two
+small files in the env folder, written by the job that builds the envs (the runbook's build step):
+
+| file in the env folder | written when | what it holds |
+|---|---|---|
+| `.gwas_env_build.tsv` | a build, or a re-check of an env that was kept, passed | `yml_sha256` of the `envs/<env>.yml` it matches, the job, the date |
+| `.gwas_env_rebuild_failed.tsv` | a rebuild failed and the env from before was put back (or never moved) | the `wanted_yml_sha256`, the job, the date, the reason |
+
+- A rebuild moves the old env aside as `<env>.before_<job id>`, builds the new one in its place, checks it
+  (conda packages, pip packages, imports), and deletes the old one only after the check passed. On any
+  failure the old env is moved back, so a failed rebuild never leaves a site without the env it had.
+- `bin/activate_env.sh` reads the two files at every activation. After a failed rebuild it still activates
+  the old env (it runs everything it ran before), prints a `WARNING ... NOT the env envs.tsv records`, sets
+  `GWAS_ENV_BUILD_STATE=stale`, and gives the run record the yml sha256 the env was really built from (or
+  `unknown`), not the new one.
+- `bin/check_envs.sh` fails such an env (`STALE   build record ...`) even when its programs answer.
+- An env with neither file (built by hand, or before 16 Dec 2026) is `unrecorded`: noted, not failed. To
+  record a hand-built env, run the build job once: an env that matches its yml is kept and gets its record.
+
 ## Site notes
 
 (What was fetched by hand and when: flare.jar version, Tractor commit (extract_tracts.py and extract_tracts_flare.py), hyprcoloc commit,

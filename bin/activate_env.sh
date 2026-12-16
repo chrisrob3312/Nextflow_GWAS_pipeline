@@ -19,7 +19,20 @@
 #   4. runs `conda activate <prefix>` (loading conda's shell function first if the job shell
 #      does not have it: `conda shell.bash hook`, or `module load $GWAS_CONDA_MODULE`);
 #   5. exports GWAS_ENV, GWAS_ENV_PREFIX and GWAS_ENV_YML_SHA256 for the run record, and warns
-#      if envs/<env>.yml no longer matches the sha256 recorded in envs.tsv.
+#      if envs/<env>.yml no longer matches the sha256 recorded in envs.tsv;
+#   6. says whether the env at the prefix is the one envs.tsv records (16 Dec 2026). envs.tsv and
+#      envs/<env>.yml describe the env that SHOULD be there; what IS there is told by two small files
+#      the env build job leaves in the env folder (docs/HPC_SITE.md, "Building the envs"):
+#        .gwas_env_build.tsv           the yml sha256 the env was checked against after its build
+#        .gwas_env_rebuild_failed.tsv  a rebuild failed and the env from before was put back
+#      It exports GWAS_ENV_BUILD_STATE:
+#        current     built from the yml envs.tsv records
+#        stale       a rebuild failed, or the env was built from another yml: a loud WARNING, and
+#                    GWAS_ENV_YML_SHA256 becomes the sha256 the env was really built from (or
+#                    "unknown"), so the run record does not credit the env with the new yml.
+#                    The activation still succeeds: the old env runs everything it ran before
+#        unrecorded  neither file is there (an env built by hand, or before 16 Dec 2026)
+#      and GWAS_ENV_BUILD_NOTE, one line saying why. bin/check_envs.sh fails on "stale".
 #
 # On failure it prints why and returns 1. A sourced file returns rather than exits, so the
 # caller decides; a job script running under `set -e` stops right there.
@@ -36,6 +49,7 @@ fi
 _gwas_activate_env() {
     local env_name="${1:-}"
     local repo tsv known row prefix yml_sha yml now token cand dir fstype tmp="" tmp_from="" rejected=""
+    local built_sha fail_file state note shown
     repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     tsv="${repo}/envs.tsv"
 
@@ -133,7 +147,26 @@ _gwas_activate_env() {
             echo "activate_env: WARNING envs/${env_name}.yml changed since envs.tsv was written (recorded ${yml_sha:0:12}, now ${now:0:12}); rebuild the env, then run bin/envs_tsv.sh" >&2
         fi
     fi
-    echo "activate_env: ${env_name} (yml sha256 ${yml_sha:0:12}) at ${prefix}; TMPDIR=${TMPDIR} (${fstype}, from ${tmp_from})"
+    # 6. is the env at the prefix the one envs.tsv records? (the build job's two files, if any)
+    built_sha="$(awk -F'\t' '$1 == "yml_sha256" {print $2; exit}' "${prefix}/.gwas_env_build.tsv" 2>/dev/null)"
+    fail_file="${prefix}/.gwas_env_rebuild_failed.tsv"
+    state=current; note="built from envs/${env_name}.yml sha256 ${yml_sha:0:12}"
+    if [[ -f "$fail_file" ]]; then
+        state=stale
+        note="the last rebuild failed (job $(awk -F'\t' '$1 == "job" {print $2; exit}' "$fail_file"), $(awk -F'\t' '$1 == "date" {print $2; exit}' "$fail_file"): $(awk -F'\t' '$1 == "reason" {print $2; exit}' "$fail_file")); this is the env from before, built from yml sha256 ${built_sha:-unknown}"
+    elif [[ -z "$built_sha" ]]; then
+        state=unrecorded; note="no build record in the env folder: which yml it was built from is not known"
+    elif [[ "$built_sha" != "$yml_sha" ]]; then
+        state=stale; note="built from envs/${env_name}.yml sha256 ${built_sha:0:12}, not the ${yml_sha:0:12} envs.tsv records"
+    fi
+    export GWAS_ENV_BUILD_STATE="$state" GWAS_ENV_BUILD_NOTE="$note"
+    shown="yml sha256 ${yml_sha:0:12}"
+    if [[ "$state" == stale ]]; then
+        export GWAS_ENV_YML_SHA256="${built_sha:-unknown}"
+        echo "activate_env: WARNING env '${env_name}' at ${prefix} is NOT the env envs.tsv records (yml sha256 ${yml_sha:0:12}): ${note}. Rebuild it (docs/HPC_SITE.md, \"Building the envs\"); until then anything envs/${env_name}.yml added since is missing" >&2
+        shown="NOT CURRENT: built from yml sha256 ${GWAS_ENV_YML_SHA256:0:12}, envs.tsv records ${yml_sha:0:12}"
+    fi
+    echo "activate_env: ${env_name} (${shown}) at ${prefix}; TMPDIR=${TMPDIR} (${fstype}, from ${tmp_from})"
     return 0
 }
 

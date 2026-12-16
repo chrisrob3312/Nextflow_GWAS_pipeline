@@ -15,6 +15,10 @@
 #            Tractor's extract_tracts.py (rfmix2) and extract_tracts_flare.py (flare) reported, not failed
 #   mrmega   MR-MEGA on PATH
 #   and envs.tsv still matches envs/*.yml (bin/envs_tsv.sh --check)
+#   and, for each env, its build record (16 Dec 2026; bin/activate_env.sh step 6): an env that a failed
+#   rebuild left as it was before, or that was built from another yml than envs.tsv records, FAILS
+#   here ("STALE") even when every program in it answers. An env with no record (built by hand, or
+#   before 16 Dec 2026) is noted, not failed.
 #
 # Every failure is a hard failure: all checks run, then the script exits 1 if any failed and
 # the last line says FAIL. coxme and metafor get their own message, because without them the
@@ -88,7 +92,16 @@ check_env() {
     echo "== ${env}"
     (
         source "${REPO}/bin/activate_env.sh" "$env" || exit 10
-        "$@"
+        rc=0
+        "$@" || rc=$?
+        case "${GWAS_ENV_BUILD_STATE:-}" in
+            current)    echo "ok      build record ${GWAS_ENV_BUILD_NOTE}" ;;
+            stale)      echo "STALE   build record ${GWAS_ENV_BUILD_NOTE}"
+                        echo "HARD FAIL: ${env} is not the env envs.tsv records; rebuild it (docs/HPC_SITE.md, \"Building the envs\")"
+                        [[ $rc -ne 0 ]] || rc=11 ;;
+            *)          echo "note    build record ${GWAS_ENV_BUILD_NOTE:-none}" ;;
+        esac
+        exit "$rc"
     )
 }
 
