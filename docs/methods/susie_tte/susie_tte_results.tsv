@@ -1,0 +1,44 @@
+## simulated data only (tests/sim/sim_susie_tte.py); MultiSuSiE commit as bin/multisusie_common.py; single_* = MultiSuSiE with one population
+scenario	label	N_A	N_B	N_C	events_A	events_B	events_C	replicates	arm	causal_variants	power_cs	credible_sets	coverage	coverage_lo	coverage_hi	cs_median_size	power_pip0.9	false_pip0.9	expected_false_pip0.9	impure_sets_dropped	fits	refit	failed	neff_per_event	neff_per_N
+shared_20	shared effect, 20 % events	2000	1200	500	400	240	100	250	single_A	372	0.374	140	0.979	0.939	0.993	2	0.194	4	1.82	241	250	0	0	1.000	0.200
+shared_20	shared effect, 20 % events	2000	1200	500	400	240	100	250	single_B	372	0.250	93	1.000	0.960	1.000	1	0.231	0	2.19	216	250	0	0	1.000	0.200
+shared_20	shared effect, 20 % events	2000	1200	500	400	240	100	250	single_C	372	0.027	11	0.909	0.623	0.984	2	0.019	0	0.21	189	250	0	0	1.000	0.200
+shared_20	shared effect, 20 % events	2000	1200	500	400	240	100	250	multi	372	0.833	316	0.981	0.959	0.991	1	0.831	6	2.98	288	250	0	0	1.000	0.200
+shared_20	shared effect, 20 % events	2000	1200	500	400	240	100	250	multi_events_est	372	0.844	323	0.972	0.948	0.985	1	0.841	8	2.62	412	250	0	0	1.000	0.200
+shared_20	shared effect, 20 % events	2000	1200	500	400	240	100	250	meta_ldN	372	0.828	310	0.994	0.977	0.998	1	0.833	2	2.37	136	250	0	0	1.000	0.200
+shared_20	shared effect, 20 % events	2000	1200	500	400	240	100	250	meta_ldInfo	372	0.828	309	0.997	0.982	0.999	1	0.836	1	2.43	137	250	0	0	1.000	0.200
+shared_11	shared effect, 11 % events	2000	1200	500	220	132	55	250	single_A	372	0.177	67	0.955	0.876	0.985	2	0.099	2	1.04	231	250	0	0	1.000	0.110
+shared_11	shared effect, 11 % events	2000	1200	500	220	132	55	250	single_B	372	0.040	15	0.933	0.702	0.988	1	0.038	1	0.55	203	250	0	0	1.000	0.110
+shared_11	shared effect, 11 % events	2000	1200	500	220	132	55	250	single_C	372	0.000	2	0.000	0.000	0.658	2	0.000	2	0.14	146	250	0	0	1.000	0.110
+shared_11	shared effect, 11 % events	2000	1200	500	220	132	55	250	multi	372	0.489	188	0.968	0.932	0.985	1	0.484	7	3.88	391	250	0	0	1.000	0.110
+shared_11	shared effect, 11 % events	2000	1200	500	220	132	55	250	multi_events_est	372	0.511	201	0.940	0.899	0.966	1	0.508	11	3.70	478	250	2	0	1.000	0.110
+shared_11	shared effect, 11 % events	2000	1200	500	220	132	55	250	meta_ldN	372	0.460	171	0.994	0.968	0.999	1	0.473	1	2.88	223	250	0	0	1.000	0.110
+shared_11	shared effect, 11 % events	2000	1200	500	220	132	55	250	meta_ldInfo	372	0.465	171	1.000	0.978	1.000	1	0.478	1	3.11	218	250	0	0	1.000	0.110
+specific_20	effect in group B only, 20 % events	2000	1200	500	400	240	100	250	single_A	0	NA	0	NA	nan	nan	NA	NA	0	0.00	85	250	0	0	1.000	0.200
+specific_20	effect in group B only, 20 % events	2000	1200	500	400	240	100	250	single_B	385	0.525	202	1.000	0.981	1.000	1	0.517	1	4.38	199	250	0	0	1.000	0.200
+specific_20	effect in group B only, 20 % events	2000	1200	500	400	240	100	250	single_C	0	NA	1	0.000	0.000	0.793	1	NA	2	0.13	96	250	0	0	1.000	0.200
+specific_20	effect in group B only, 20 % events	2000	1200	500	400	240	100	250	multi	385	0.532	206	0.995	0.973	0.999	1	0.522	4	4.07	394	250	0	0	1.000	0.200
+specific_20	effect in group B only, 20 % events	2000	1200	500	400	240	100	250	multi_events_est	385	0.582	228	0.978	0.950	0.991	1	0.558	8	3.90	453	250	0	0	1.000	0.200
+specific_20	effect in group B only, 20 % events	2000	1200	500	400	240	100	250	meta_ldN	385	0.031	22	0.545	0.347	0.731	1	0.036	12	0.88	235	250	0	0	1.000	0.200
+specific_20	effect in group B only, 20 % events	2000	1200	500	400	240	100	250	meta_ldInfo	385	0.034	21	0.619	0.409	0.792	1	0.036	10	0.81	233	250	0	0	1.000	0.200
+specific_11	effect in group B only, 11 % events	2000	1200	500	220	132	55	250	single_A	0	NA	0	NA	nan	nan	NA	NA	0	0.00	89	250	0	0	1.000	0.110
+specific_11	effect in group B only, 11 % events	2000	1200	500	220	132	55	250	single_B	378	0.172	65	1.000	0.944	1.000	1	0.177	1	1.98	252	250	0	0	1.000	0.110
+specific_11	effect in group B only, 11 % events	2000	1200	500	220	132	55	250	single_C	0	NA	1	0.000	0.000	0.793	2	NA	0	0.00	117	250	0	0	1.000	0.110
+specific_11	effect in group B only, 11 % events	2000	1200	500	220	132	55	250	multi	378	0.193	79	0.924	0.844	0.965	1	0.190	6	2.15	463	250	0	0	1.000	0.110
+specific_11	effect in group B only, 11 % events	2000	1200	500	220	132	55	250	multi_events_est	378	0.246	105	0.886	0.811	0.933	1	0.228	12	2.35	493	250	0	0	1.000	0.110
+specific_11	effect in group B only, 11 % events	2000	1200	500	220	132	55	250	meta_ldN	378	0.016	9	0.667	0.354	0.879	1	0.026	6	0.65	179	250	0	0	1.000	0.110
+specific_11	effect in group B only, 11 % events	2000	1200	500	220	132	55	250	meta_ldInfo	378	0.016	9	0.667	0.354	0.879	1	0.026	6	0.65	176	250	0	0	1.000	0.110
+unequal_rates	shared effect, 10 / 20 / 30 % events	2000	1200	500	200	240	150	250	single_A	383	0.117	50	0.900	0.786	0.957	2	0.057	1	0.79	261	250	0	0	1.000	0.200
+unequal_rates	shared effect, 10 / 20 / 30 % events	2000	1200	500	200	240	150	250	single_B	383	0.191	74	0.986	0.927	0.998	1	0.185	1	1.97	237	250	0	0	1.000	0.200
+unequal_rates	shared effect, 10 / 20 / 30 % events	2000	1200	500	200	240	150	250	single_C	383	0.065	25	1.000	0.867	1.000	2	0.037	0	0.48	185	250	0	0	1.000	0.200
+unequal_rates	shared effect, 10 / 20 / 30 % events	2000	1200	500	200	240	150	250	multi	383	0.710	277	0.982	0.958	0.992	1	0.713	5	2.80	340	250	0	0	1.000	0.200
+unequal_rates	shared effect, 10 / 20 / 30 % events	2000	1200	500	200	240	150	250	multi_events_est	383	0.726	284	0.979	0.955	0.990	1	0.736	8	2.84	440	250	0	0	1.000	0.200
+unequal_rates	shared effect, 10 / 20 / 30 % events	2000	1200	500	200	240	150	250	meta_ldN	383	0.700	273	0.982	0.958	0.992	1	0.713	5	2.43	201	250	0	0	1.000	0.200
+unequal_rates	shared effect, 10 / 20 / 30 % events	2000	1200	500	200	240	150	250	meta_ldInfo	383	0.710	275	0.989	0.968	0.996	1	0.726	3	2.62	162	250	0	0	1.000	0.200
+few_events	shared strong effect, 11 % events, small groups	600	400	200	66	44	22	250	single_A	387	0.276	109	0.972	0.922	0.991	2	0.145	1	1.60	253	250	0	0	1.001	0.110
+few_events	shared strong effect, 11 % events, small groups	600	400	200	66	44	22	250	single_B	387	0.145	55	1.000	0.935	1.000	1	0.129	0	1.72	241	250	0	0	1.001	0.110
+few_events	shared strong effect, 11 % events, small groups	600	400	200	66	44	22	250	single_C	387	0.028	9	1.000	0.701	1.000	1	0.021	1	0.43	197	250	0	0	1.001	0.110
+few_events	shared strong effect, 11 % events, small groups	600	400	200	66	44	22	250	multi	387	0.742	288	0.997	0.981	0.999	1	0.718	4	3.95	310	250	0	0	1.001	0.110
+few_events	shared strong effect, 11 % events, small groups	600	400	200	66	44	22	250	multi_events_est	387	0.713	286	0.965	0.937	0.981	1	0.690	12	3.89	398	250	132	0	1.001	0.110
+few_events	shared strong effect, 11 % events, small groups	600	400	200	66	44	22	250	meta_ldN	387	0.708	274	1.000	0.986	1.000	1	0.716	0	2.85	176	250	0	0	1.001	0.110
+few_events	shared strong effect, 11 % events, small groups	600	400	200	66	44	22	250	meta_ldInfo	387	0.713	276	1.000	0.986	1.000	1	0.705	0	2.55	170	250	0	0	1.001	0.110
