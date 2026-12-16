@@ -1,0 +1,37 @@
+factor	type	centre	steps	what
+n	int	4000	1000|2000|4000|7000|10000	sample size
+k_anc	int	3	2|3|4|5|7	number of local-ancestry backgrounds K
+admix_mean	chr	auto		mean global-ancestry proportions, K comma-separated values, or auto (background K gets minority_share, the rest equal)
+admix_spread	num	10	1|3|10|30|100	Dirichlet concentration of the admixed people's global ancestry: small = wide spread, large = everyone near the mean
+frac_admixed	num	0.6	0|0.3|0.6|1	share of people who are admixed; the rest are single-background people split by admix_mean (they give mode A its ancestry groups)
+minority_share	num	0.10	0.02|0.05|0.10|0.20|0.33	share of the smallest background (and of the smallest ancestry group)
+fam_share	num	0.15	0|0.05|0.15|0.30|0.50	share of people who belong to a family
+fam_structure	chr	mixed	sibpair|parent_child|trio|nuclear4|threegen|mixed	family structure
+rel_degree	int	1	1|2|3	closest degree of relatedness in the families (1 first-degree, 2 second, 3 third)
+fam_minority_enrich	num	0	0|0.5	share of the minority background's carriers placed in families (0 = no enrichment); the small-minority-with-relatives setting
+fst	num	0.05	0|0.01|0.05|0.10|0.15	allele-frequency distance between backgrounds (Balding-Nichols Fst), every variant: global heterogeneity
+af_gap_local	num	0.05	0|0.02|0.05|0.10|0.20	extra allele-frequency gap of the tested variants between the focal background and the others: local heterogeneity
+maf	num	0.05	0.005|0.01|0.03|0.05|0.20	base minor allele frequency of the tested variants (0.005 and 0.01 are the rare steps)
+maf_pattern	chr	differ	similar|differ	similar: the same frequency on every background (fst and af_gap_local not applied to tested variants); differ: they apply
+baseline_anc	num	0.5	0|0.25|0.5|1.0|1.5	dependence of the trait baseline on global ancestry: shift per unit of the focal background's proportion, in SD / log-odds / log-hazard units
+var_anc_ratio	num	1	1|1.5|2|4	ratio of the residual variance (quantitative traits) between the focal background's people and the others
+effect_pattern	chr	shared	shared|graded|focal|opposite	effect across backgrounds: shared (equal), graded (0, half, full along the backgrounds), focal (background K only), opposite (focal +, background 1 -)
+effect_quant	num	0.004	0.001|0.002|0.004|0.006|0.010	quantitative traits (quant, mrd): variance explained by one causal variant (PLACEHOLDER steps, tuned in the pilot)
+effect_binary	num	0.30	0.10|0.20|0.30|0.40|0.55	binary trait: log odds ratio per allele (PLACEHOLDER steps, tuned in the pilot)
+effect_tte	num	0.25	0.08|0.15|0.25|0.35|0.50	time to event: log hazard ratio per allele (PLACEHOLDER steps, tuned in the pilot)
+n_causal	int	20		causal variants per dataset (unlinked; power comes from them)
+h2_bg	num	0.3	0|0.3|0.5	polygenic background (share of liability variance that follows kinship)
+prevalence	num	0.10	0.01|0.05|0.10|0.20|0.50	binary trait: share of cases
+event_rate	num	0.18	0.05|0.10|0.18|0.30|0.60	time to event: share with the event of interest
+censoring	chr	uniform	uniform|admin|anc_dependent	censoring: uniform, administrative (one end date), or dependent on global ancestry
+nonph	chr	none	none|early|late	non-proportional hazards: the genetic hazard ratio acts only early or only late
+competing_rate	num	0	0|0.1|0.3	share with a competing event (event code 2)
+quant_shape	chr	normal	normal|skew|heavy	residual shape of the quant trait: normal, skewed, heavy-tailed
+mrd_zero_share	num	0.75	0.60|0.75|0.90	mrd trait: share at zero or in (0, 0.01); the rest positive, roughly normal with extreme tails
+dosage_noise	num	0	0|0.05|0.10|0.20	imputation noise: 1 - r2 between the observed haplotype dosage and the true allele
+la_error	num	0	0|0.02|0.05|0.10	local-ancestry call error: share of haplotype-sites whose called background is wrong
+m_null	int	2000		null variants tested per dataset (type I error comes from them)
+m_bg	int	2000		background variants (the polygenic part; the marker set a comparator's step 1 or GRM estimate uses)
+reps_per_block	int	10		phenotype replicates per dataset
+n_blocks	int	20		datasets (replicate blocks) per cell; replicates = n_blocks x reps_per_block
+seed	int	20261216		run seed (the cell's row number and the block are mixed in by ss_seed())

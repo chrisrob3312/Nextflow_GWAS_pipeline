@@ -1,0 +1,59 @@
+method_id	family	method_group	mode	analysis	traits	k_min	k_max	relatives	requires	needs	file	fn	args	note
+eng.strat.base	engine	engine_A	A	stratum	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=base;pooling=strat	null model with the relatedness term, plain score tests, no correction
+eng.strat.spa	engine	engine_A	A	stratum	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=spa;pooling=strat	base + saddlepoint p by rule R1 (fastSPA form for binary, SPACox form for time to event, residual form for quantitative)
+eng.strat.spamix	engine	engine_A	A	stratum	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=spamix;pooling=strat	base + allele frequency modelled on global ancestry inside the saddlepoint (SPAmix)
+eng.strat.spagrm	engine	engine_A	A	stratum	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=spagrm;pooling=strat	base + relatives' genotype correlation inside the saddlepoint (SPAGRM)
+eng.strat.gatevar	engine	engine_A	A	stratum	tte	2	7	model			engine/engine.R	ss_engine	features=gatevar;pooling=strat	base + GATE-style variance for the Cox score test with relatives
+eng.strat.groupvar	engine	engine_A	A	stratum	quant,mrd	2	7	model			engine/engine.R	ss_engine	features=groupvar;pooling=strat	base + residual variance per ancestry group
+eng.strat.firth	engine	engine_A	A	stratum	binary,tte	2	7	model			engine/engine.R	ss_engine	features=firth;pooling=strat	base + Firth-penalised effect refit by rules R2/R3
+eng.strat.melded	engine	engine_A	A	stratum	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=melded;pooling=strat	ONE integrated correction: every part above in one statistic, each part dropping out when not needed
+eng.strat.double	engine	engine_A	A	stratum	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=double;pooling=strat	NEGATIVE CONTROL: corrections literally stacked so the same thing is corrected twice (must mis-calibrate)
+eng.mega.base	engine	engine_A	A	mega	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=base;pooling=mega	null model with the relatedness term, plain score tests, no correction
+eng.mega.spa	engine	engine_A	A	mega	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=spa;pooling=mega	base + saddlepoint p by rule R1 (fastSPA form for binary, SPACox form for time to event, residual form for quantitative)
+eng.mega.spamix	engine	engine_A	A	mega	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=spamix;pooling=mega	base + allele frequency modelled on global ancestry inside the saddlepoint (SPAmix)
+eng.mega.spagrm	engine	engine_A	A	mega	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=spagrm;pooling=mega	base + relatives' genotype correlation inside the saddlepoint (SPAGRM)
+eng.mega.gatevar	engine	engine_A	A	mega	tte	2	7	model			engine/engine.R	ss_engine	features=gatevar;pooling=mega	base + GATE-style variance for the Cox score test with relatives
+eng.mega.groupvar	engine	engine_A	A	mega	quant,mrd	2	7	model			engine/engine.R	ss_engine	features=groupvar;pooling=mega	base + residual variance per ancestry group
+eng.mega.firth	engine	engine_A	A	mega	binary,tte	2	7	model			engine/engine.R	ss_engine	features=firth;pooling=mega	base + Firth-penalised effect refit by rules R2/R3
+eng.mega.melded	engine	engine_A	A	mega	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=melded;pooling=mega	ONE integrated correction: every part above in one statistic, each part dropping out when not needed
+eng.mega.double	engine	engine_A	A	mega	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=double;pooling=mega	NEGATIVE CONTROL: corrections literally stacked so the same thing is corrected twice (must mis-calibrate)
+eng.la.base	engine	engine_B	B	la	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=base;pooling=la	null model with the relatedness term, plain score tests, no correction
+eng.la.spa	engine	engine_B	B	la	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=spa;pooling=la	base + saddlepoint p by rule R1 (fastSPA form for binary, SPACox form for time to event, residual form for quantitative)
+eng.la.spamix	engine	engine_B	B	la	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=spamix;pooling=la	base + allele frequency modelled on global ancestry inside the saddlepoint (SPAmix)
+eng.la.spamixlocal	engine	engine_B	B	la	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=spamixlocal;pooling=la	base + allele frequency per local-ancestry background inside the saddlepoint (SPAmix-local)
+eng.la.spagrm	engine	engine_B	B	la	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=spagrm;pooling=la	base + relatives' genotype correlation inside the saddlepoint (SPAGRM)
+eng.la.gatevar	engine	engine_B	B	la	tte	2	7	model			engine/engine.R	ss_engine	features=gatevar;pooling=la	base + GATE-style variance for the Cox score test with relatives
+eng.la.groupvar	engine	engine_B	B	la	quant,mrd	2	7	model			engine/engine.R	ss_engine	features=groupvar;pooling=la	base + residual variance per ancestry group
+eng.la.firth	engine	engine_B	B	la	binary,tte	2	7	model			engine/engine.R	ss_engine	features=firth;pooling=la	base + Firth-penalised effect refit by rules R2/R3
+eng.la.acat	engine	engine_B	B	la	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=acat;pooling=la	base + Cauchy combination of the joint and per-background tests
+eng.la.melded	engine	engine_B	B	la	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=melded;pooling=la	ONE integrated correction: every part above in one statistic, each part dropping out when not needed
+eng.la.double	engine	engine_B	B	la	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=double;pooling=la	NEGATIVE CONTROL: corrections literally stacked so the same thing is corrected twice (must mis-calibrate)
+ref.today.la	reference	engine_B	B	la	quant,mrd,binary,tte	2	7	none			engine/today.R	ss_engine_today		today's engine unchanged (bin/tractor_model.R test_chunk with the adapter's defaults): the study's first check
+mega.hetjoint	meta	engine_A	A	mega	quant,mrd,binary,tte	2	7	model			meta/mega_hetjoint.R	ss_mega_hetjoint	features=melded	pooled model: main effect + genotype-by-group heterogeneity; tests mega_main, mega_het, mega_joint
+meta.fe	meta	meta	A	meta	quant,mrd,binary,tte	2	7	inherits		strat	meta/meta_methods.R	ss_meta_fe		fixed-effect inverse-variance meta-analysis of the strata; tests fe, het
+meta.re2	meta	meta	A	meta	quant,mrd,binary,tte	2	7	inherits		strat	meta/meta_methods.R	ss_meta_re2		Han-Eskin RE2; test re2
+meta.mrmega	meta	meta	A	meta	quant,mrd,binary,tte	2	7	inherits	bin:MR-MEGA	strat	meta/meta_methods.R	ss_meta_mrmega		MR-MEGA; tests mrmega, mrmega_het_anc, mrmega_het_res; not_applicable when there are too few strata for its axes
+meta.megare2	meta	meta	A	meta	quant,mrd,binary,tte	2	7	inherits		strat+mega	meta/meta_methods.R	ss_meta_megare2		RE2 on top of mega: the mega total-dose test combined with RE2 of the same method's strata; test mega_re2
+cmp.regenie.strat	comparator	cmp_ext	A	stratum	quant,mrd,binary,tte	2	7	model	bin:regenie,bin:plink2		comparators/regenie.R	ss_cmp_regenie	pooling=strat	time to event needs REGENIE >= 4.0: the function returns not_applicable with the version found otherwise
+cmp.regenie.mega	comparator	cmp_ext	A	mega	quant,mrd,binary,tte	2	7	model	bin:regenie,bin:plink2		comparators/regenie.R	ss_cmp_regenie	pooling=mega	time to event needs REGENIE >= 4.0: the function returns not_applicable with the version found otherwise
+cmp.saige.strat	comparator	cmp_ext	A	stratum	quant,mrd,binary	2	7	model	bin:step1_fitNULLGLMM.R,bin:step2_SPAtests.R,bin:plink2		comparators/saige.R	ss_cmp_saige	pooling=strat	SAIGE step 1 + 2
+cmp.saige.mega	comparator	cmp_ext	A	mega	quant,mrd,binary	2	7	model	bin:step1_fitNULLGLMM.R,bin:step2_SPAtests.R,bin:plink2		comparators/saige.R	ss_cmp_saige	pooling=mega	SAIGE step 1 + 2
+cmp.gate.strat	comparator	cmp_r	A	stratum	tte	2	7	model	R:GATE		comparators/gate.R	ss_cmp_gate	pooling=strat	GATE: frailty Cox with saddlepoint
+cmp.gate.mega	comparator	cmp_r	A	mega	tte	2	7	model	R:GATE		comparators/gate.R	ss_cmp_gate	pooling=mega	GATE: frailty Cox with saddlepoint
+cmp.spacox.strat	comparator	cmp_r	A	stratum	tte	2	7	none	R:SPACox		comparators/spacox.R	ss_cmp_spacox	pooling=strat	SPACox; reuse bin/run_spacox.R
+cmp.spacox.mega	comparator	cmp_r	A	mega	tte	2	7	none	R:SPACox		comparators/spacox.R	ss_cmp_spacox	pooling=mega	SPACox; reuse bin/run_spacox.R
+cmp.gwasurvivr.strat	comparator	cmp_r	A	stratum	tte	2	7	none	R:gwasurvivr		comparators/gwasurvivr.R	ss_cmp_gwasurvivr	pooling=strat	Cox Wald test per variant
+cmp.gwasurvivr.mega	comparator	cmp_r	A	mega	tte	2	7	none	R:gwasurvivr		comparators/gwasurvivr.R	ss_cmp_gwasurvivr	pooling=mega	Cox Wald test per variant
+cmp.plink2.strat	comparator	cmp_ext	A	stratum	quant,mrd,binary	2	7	none	bin:plink2		comparators/plink2.R	ss_cmp_plink2	pooling=strat	plink2 --glm (firth-fallback for binary); no relatedness term: a planted-fault comparator when families are present
+cmp.plink2.mega	comparator	cmp_ext	A	mega	quant,mrd,binary	2	7	none	bin:plink2		comparators/plink2.R	ss_cmp_plink2	pooling=mega	plink2 --glm (firth-fallback for binary); no relatedness term: a planted-fault comparator when families are present
+cmp.genesis.strat	comparator	cmp_r	A	stratum	quant,mrd,binary	2	7	model	R:GENESIS		comparators/genesis.R	ss_cmp_genesis	pooling=strat	GENESIS fitNullModel + score test (SPA for binary)
+cmp.genesis.mega	comparator	cmp_r	A	mega	quant,mrd,binary	2	7	model	R:GENESIS		comparators/genesis.R	ss_cmp_genesis	pooling=mega	GENESIS fitNullModel + score test (SPA for binary)
+cmp.gmmat.strat	comparator	cmp_r	A	stratum	quant,mrd,binary	2	7	model	R:GMMAT		comparators/gmmat.R	ss_cmp_gmmat	pooling=strat	GMMAT glmmkin + glmm.score
+cmp.gmmat.mega	comparator	cmp_r	A	mega	quant,mrd,binary	2	7	model	R:GMMAT		comparators/gmmat.R	ss_cmp_gmmat	pooling=mega	GMMAT glmmkin + glmm.score
+cmp.fastgwa.strat	comparator	cmp_ext	A	stratum	quant,mrd,binary	2	7	sparse	bin:gcta64		comparators/fastgwa.R	ss_cmp_fastgwa	pooling=strat	fastGWA (quantitative) / fastGWA-GLMM (binary) with a sparse GRM
+cmp.fastgwa.mega	comparator	cmp_ext	A	mega	quant,mrd,binary	2	7	sparse	bin:gcta64		comparators/fastgwa.R	ss_cmp_fastgwa	pooling=mega	fastGWA (quantitative) / fastGWA-GLMM (binary) with a sparse GRM
+cmp.bolt.strat	comparator	cmp_ext	A	stratum	quant,mrd	2	7	model	bin:bolt		comparators/bolt.R	ss_cmp_bolt	pooling=strat	BOLT-LMM
+cmp.bolt.mega	comparator	cmp_ext	A	mega	quant,mrd	2	7	model	bin:bolt		comparators/bolt.R	ss_cmp_bolt	pooling=mega	BOLT-LMM
+cmp.tractor.la	comparator	cmp_ext	B	la	quant,mrd,binary	2	7	none	bin:run_tractor.py		comparators/tractor.R	ss_cmp_tractor	pooling=la	Tractor as published (linear / logistic), no relatedness term
+cmp.tractormix.la	comparator	cmp_r	B	la	quant,mrd,binary	2	7	model	R:GMMAT,bin:TractorMix.score.R		comparators/tractormix.R	ss_cmp_tractormix	pooling=la	Tractor-Mix score tests on a GMMAT null
+cmp.felix.la	comparator	cmp_r	B	la	quant,mrd,binary	2	7	sparse	R:FELIX		comparators/felix.R	ss_cmp_felix	pooling=la	FELIX as published; comparator only, it has no time to event

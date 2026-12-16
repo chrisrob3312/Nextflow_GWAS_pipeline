@@ -1,0 +1,21 @@
+tag	rule	methods	args	what
+c0	rule_spa	^eng\..*\.(spa|melded)$	spa_cutoff=0	saddlepoint when |z| > 0 (rule R1; 2 is the default; 0 = always)
+c0.5	rule_spa	^eng\..*\.(spa|melded)$	spa_cutoff=0.5	saddlepoint when |z| > 0.5 (rule R1; 2 is the default; 0 = always)
+c1	rule_spa	^eng\..*\.(spa|melded)$	spa_cutoff=1	saddlepoint when |z| > 1 (rule R1; 2 is the default; 0 = always)
+c1.5	rule_spa	^eng\..*\.(spa|melded)$	spa_cutoff=1.5	saddlepoint when |z| > 1.5 (rule R1; 2 is the default; 0 = always)
+c2	rule_spa	^eng\..*\.(spa|melded)$	spa_cutoff=2	saddlepoint when |z| > 2 (rule R1; 2 is the default; 0 = always)
+c2.5	rule_spa	^eng\..*\.(spa|melded)$	spa_cutoff=2.5	saddlepoint when |z| > 2.5 (rule R1; 2 is the default; 0 = always)
+c3	rule_spa	^eng\..*\.(spa|melded)$	spa_cutoff=3	saddlepoint when |z| > 3 (rule R1; 2 is the default; 0 = always)
+c2e0.05	rule_spa	^eng\..*\.(spa|melded)$	spa_cutoff=2;spa_skew_eps=0.05	R1 at 2, or earlier when the predicted skew error of the normal p exceeds 0.05
+c2e0.10	rule_spa	^eng\..*\.(spa|melded)$	spa_cutoff=2;spa_skew_eps=0.10	R1 at 2, or earlier when the predicted skew error of the normal p exceeds 0.10
+c2e0.25	rule_spa	^eng\..*\.(spa|melded)$	spa_cutoff=2;spa_skew_eps=0.25	R1 at 2, or earlier when the predicted skew error of the normal p exceeds 0.25
+f5	rule_firth	^eng\..*\.(firth|melded)$	firth_events=5	Firth below 5 carrier events (rule R2; 10 is the default)
+f10	rule_firth	^eng\..*\.(firth|melded)$	firth_events=10	Firth below 10 carrier events (rule R2; 10 is the default)
+f20	rule_firth	^eng\..*\.(firth|melded)$	firth_events=20	Firth below 20 carrier events (rule R2; 10 is the default)
+r1em3	rule_refit	^eng\..*\.(firth|melded)$	refit_p=1e-3	exact refit below scan p 1e-3 (rules R3/R4; 1e-4 is the default)
+r1em4	rule_refit	^eng\..*\.(firth|melded)$	refit_p=1e-4	exact refit below scan p 1e-4 (rules R3/R4; 1e-4 is the default)
+r1em5	rule_refit	^eng\..*\.(firth|melded)$	refit_p=1e-5	exact refit below scan p 1e-5 (rules R3/R4; 1e-4 is the default)
+b3	rule_bg_floor	^eng\.la\.(acat|melded)$	bg_min_count=3	a background enters the joint and Cauchy tests from 3 allele copies (rule R5; 10 is the default)
+b5	rule_bg_floor	^eng\.la\.(acat|melded)$	bg_min_count=5	a background enters the joint and Cauchy tests from 5 allele copies (rule R5; 10 is the default)
+b10	rule_bg_floor	^eng\.la\.(acat|melded)$	bg_min_count=10	a background enters the joint and Cauchy tests from 10 allele copies (rule R5; 10 is the default)
+b20	rule_bg_floor	^eng\.la\.(acat|melded)$	bg_min_count=20	a background enters the joint and Cauchy tests from 20 allele copies (rule R5; 10 is the default)
