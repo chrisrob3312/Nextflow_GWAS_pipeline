@@ -254,17 +254,30 @@ if (section("calib")) {
               within(r, "total", 0.05) && within(r, "total", 0.001) && !any(grepl("^failed", r$status))) }
     v2 <- vid[seq_len(3000)]
     r <- run_gwas(dsB, "binary", 1, "local", "melded", variants = v2)
-    for (t in c("total", "shared", "joint", "acat", "primary"))
-        check(sprintf("rare + unbalanced binary, mode B melded, %s: within binomial limits at 0.05 (%s) and 0.001 (%s)", t, fmt(rate(r, t, 0.05)[1]), fmt(rate(r, t, 0.001)[1])), within(r, t, 0.05) && within(r, t, 0.001))
+    for (tst in c("total", "shared", "joint", "acat", "primary"))
+        check(sprintf("rare + unbalanced binary, mode B melded, %s: within binomial limits at 0.05 (%s) and 0.001 (%s)", tst, fmt(rate(r, tst, 0.05)[1]), fmt(rate(r, tst, 0.001)[1])), within(r, tst, 0.05) && within(r, tst, 0.001))
     pa <- r[test %in% paste0("anc", 1:3) & status == "ok"]; l5 <- lim(0.05, nrow(pa)); l1 <- lim(0.001, nrow(pa))
     check(sprintf("rare + unbalanced binary, mode B melded, the three backgrounds' own tests pooled (%d): within limits at 0.05 (%s) and 0.001 (%s)", nrow(pa), fmt(mean(pa$p < 0.05)), fmt(mean(pa$p < 0.001))),
           mean(pa$p < 0.05) >= l5[1] && mean(pa$p < 0.05) <= l5[2] && mean(pa$p < 0.001) <= l1[2])
-    rb <- run_gwas(dsB, "binary", 1, "local", "base", variants = v2); jb <- rate(rb, "joint", 0.001)
-    check(sprintf("... where the base joint test is inflated at 0.001 (%s, upper limit %s)", fmt(jb[1]), fmt(lim(0.001, jb[2])[2])), jb[1] > lim(0.001, jb[2])[2])
-    rt <- run_gwas(dsB, "tte", 1, "local", "melded", variants = v2)
-    for (t in c("total", "joint", "primary")) { a5 <- rate(rt, t, 0.05); l <- lim(0.05, a5[2])
-        check(sprintf("rare variants + few events, time to event, mode B melded, %s: not above the binomial limit at 0.05 (%s) and within at 0.001 (%s)", t, fmt(a5[1]), fmt(rate(rt, t, 0.001)[1])), a5[1] <= l[2] && within(rt, t, 0.001)) }
     drop(dsB)
+    # (1b) the same design for time to event (8 % events), three independent datasets pooled. One dataset is one
+    # phenotype: its tail counts move more than three pooled ones (seed 11 above gives 0.016 at 0.01 for the total
+    # test, and the exact within-background permutation test gives the same excess on that dataset).
+    PT <- list()
+    for (sd in 12:14) { dsT <- eng_test_dataset(dsdir(paste0("rare_t", sd)), n = 2000, K = 3, m = 6000, maf = c(0.004, 0.03), prevalence = 0.04, event_rate = 0.08, seed = sd)
+        vt <- dsT$variants$variant_id[dsT$idx$null]; vl <- vt[seq_len(1500)]
+        add <- function(tag, r) PT[[tag]] <<- rbind(PT[[tag]], r[, .(test, p, status)])
+        add("mega base", run_gwas(dsT, "tte", 1, "mega", "base", variants = vt)); add("mega melded", run_gwas(dsT, "tte", 1, "mega", "melded", variants = vt))
+        add("la base", run_gwas(dsT, "tte", 1, "local", "base", variants = vl)); add("la melded", run_gwas(dsT, "tte", 1, "local", "melded", variants = vl)); drop(dsT) }
+    a <- rate(PT[["mega base"]], "total", 0.001)
+    check(sprintf("rare variants + few events, time to event, base: inflated at 0.001 (%s over %d null tests in 3 datasets, upper limit %s)", fmt(a[1]), a[2], fmt(lim(0.001, a[2])[2])), a[1] > lim(0.001, a[2])[2])
+    check(sprintf("rare variants + few events, time to event, melded (mode A): within binomial limits at 0.05 (%s) and 0.001 (%s), no failed saddlepoint", fmt(rate(PT[["mega melded"]], "total", 0.05)[1]), fmt(rate(PT[["mega melded"]], "total", 0.001)[1])),
+          within(PT[["mega melded"]], "total", 0.05) && within(PT[["mega melded"]], "total", 0.001) && !any(grepl("^failed", PT[["mega melded"]]$status)))
+    for (tst in c("total", "joint", "primary"))
+        check(sprintf("rare variants + few events, time to event, mode B melded, %s: within binomial limits at 0.05 (%s) and 0.001 (%s)", tst, fmt(rate(PT[["la melded"]], tst, 0.05)[1]), fmt(rate(PT[["la melded"]], tst, 0.001)[1])),
+              within(PT[["la melded"]], tst, 0.05) && within(PT[["la melded"]], tst, 0.001))
+    jb <- rate(PT[["la base"]], "joint", 0.001)
+    check(sprintf("... where the base joint test is inflated at 0.001 (%s over %d, upper limit %s)", fmt(jb[1]), jb[2], fmt(lim(0.001, jb[2])[2])), jb[1] > lim(0.001, jb[2])[2])
     # (2) common variants, sib pairs with a shared family effect
     dsF <- eng_test_dataset(dsdir("fam"), n = 1500, K = 3, m = 3000, maf = c(0.01, 0.3), npair = 500, fam_sd = 1.2, prevalence = 0.15, event_rate = 0.4, seed = 12)
     vid <- dsF$variants$variant_id[dsF$idx$null]
