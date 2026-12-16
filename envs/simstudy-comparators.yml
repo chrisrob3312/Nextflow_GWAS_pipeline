@@ -1,0 +1,27 @@
+# simstudy-comparators: the comparator PROGRAMS of the simulation study (simstudy/comparators/) that bioconda carries.
+# The R-package comparators are in envs/simstudy-comparators-r.yml: ONE env with both does not solve (r-base 4.4 and
+# htslib / regenie want different libdeflate builds; checked 2026-12-16), so there are two, and a job puts both on PATH:
+#     micromamba create -n simstudy-comparators   -f envs/simstudy-comparators.yml
+#     micromamba create -n simstudy-comparators-r -f envs/simstudy-comparators-r.yml
+#     export PATH="$(micromamba env list | awk '$1=="simstudy-comparators"{print $NF}')/bin:$PATH"   # programs; R from the -r env
+#     Rscript simstudy/comparators/probe.R         # what the wrappers can see, with versions
+# What neither channel carries (FELIX, GATE, SPACox, GMMAT, Tractor, Tractor-Mix) is installed as the table in
+# simstudy/comparators/README.md says. The wrappers find each program on PATH or through SS_TOOL_<NAME> and record
+# `not_installed` for what is missing.
+#
+# Pins = what `micromamba create --dry-run` solved for linux-64 on 2026-12-16 (conda-forge + bioconda):
+#   regenie 4.1.3.1 h9a87a4f_0, gcta 1.94.1 h9ee0642_0, bolt-lmm 2.5 h15e0e67_0, mr-mega 0.2 h3be2455_0,
+#   plink2 2.0.0b1.post4 hea6131b_0, htslib 1.24 ha79157c_0.
+# bgenix is left out: no wrapper needs it and it does not solve next to these.
+name: simstudy-comparators
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+dependencies:
+  - regenie=4.1          # --t2e (time to event) needs >= 4.0; the wrapper checks --help for it
+  - gcta=1.94.1          # fastGWA, fastGWA-GLMM (binary gcta64)
+  - bolt-lmm=2.5
+  - mr-mega=0.2
+  - plink2               # --glm, and the dosage / BGEN converters (the wrappers were run with v2.00a6)
+  - htslib>=1.17         # bgzip, tabix: GATE and FELIX read an indexed VCF
