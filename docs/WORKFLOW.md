@@ -228,3 +228,21 @@ across backgrounds. The per-stratum SLURM runs add stratum-level results
 background across strata. PRS adds the local-ancestry partial scores, and
 GxG reports every interaction pooled, per stratum, and for ancestry
 modification.
+
+## 9. Simulation study (`simulate.nf`, `slurm/submit_simulations.sh`)
+
+Before trusting a default, the package can measure it. `bin/simulate_admixed_cohort.py`
+builds an admixed, partly related cohort (strata with their own global-ancestry mix,
+local-ancestry tracts, families by simulated meiosis, pedigree kinship) and a binary,
+quantitative or survival trait whose causal effects can differ by local-ancestry background
+or by stratum. It writes the pipeline's own inputs (phased VCF, RFMix MSP, Tractor hapcount /
+ancdose files, phenotype TSV, kinship). `bin/sim_evaluate_methods.py` runs the competing
+strategies on each replicate: pooled 1-df, LA-adjusted 1-df, Tractor joint k-df with
+per-ancestry and heterogeneity tests, ACAT, stratified + meta (std and Tractor), each with
+relatedness ignored, pruned or modelled (LMM / logistic GLMM), and scores power, type-I
+error and λ on an unlinked null chromosome, heterogeneity detection and per-ancestry effect
+bias. `sim/scenarios.tsv` holds the grid (calibration, heterogeneity, relatedness,
+confounding, trait type, sample size, strata, admixture generations, MAC gate); one SLURM
+array task per scenario; `bin/sim_aggregate.py` writes the report. `bin/sim_run_engine.R`
+pushes a simulated replicate through the real `tractor_genesis_adapter.R` and compares it
+with the Python implementation. Design, metrics and decision rules: `docs/SIMULATION_DESIGN.md`.

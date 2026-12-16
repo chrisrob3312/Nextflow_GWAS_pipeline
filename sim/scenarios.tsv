@@ -1,0 +1,41 @@
+scenario_id	group	description	args
+null_bin_rel00	calibration	binary, no causal effects, unrelated	--trait-type binary --n-causal 1 --effect 0 --related-fraction 0.0 --n-variants 300 --n-null-variants 4000
+null_bin_rel30	calibration	binary, no causal effects, 30% in families	--trait-type binary --n-causal 1 --effect 0 --related-fraction 0.3 --n-variants 300 --n-null-variants 4000
+null_bin_rel60_h2hi	calibration	binary, no causal effects, 60% in families, strong polygenic background	--trait-type binary --n-causal 1 --effect 0 --related-fraction 0.6 --h2-bg 0.5 --n-variants 300 --n-null-variants 4000
+null_quant_rel60_h2hi	calibration	quantitative, no causal effects, 60% in families, strong polygenic background	--trait-type quantitative --n-causal 1 --effect 0 --related-fraction 0.6 --h2-bg 0.5 --n-variants 300 --n-null-variants 4000
+null_surv_rel30	calibration	survival, no causal effects, 30% in families	--trait-type survival --n-causal 1 --effect 0 --related-fraction 0.3 --n-variants 300 --n-null-variants 4000
+null_bin_confound	calibration	binary, no causal effects, strong ancestry confounding (gamma=2 on Q_AMR)	--trait-type binary --n-causal 1 --effect 0 --confounding 2.0 --related-fraction 0.3 --n-variants 300 --n-null-variants 4000
+null_bin_confound_noadj	calibration	as above but NO ancestry adjustment (shows what the PCs buy)	--trait-type binary --n-causal 1 --effect 0 --confounding 2.0 --related-fraction 0.3 --n-variants 300 --n-null-variants 4000 --ancestry-adjust none
+het_homog	heterogeneity	binary, homogeneous effect across LA backgrounds (1-df should win)	--trait-type binary --n-causal 10 --effect 0.6 --het-model homogeneous --related-fraction 0.3
+het_scaled05	heterogeneity	binary, mild LA-specific scaling of effects (het 0.5)	--trait-type binary --n-causal 10 --effect 0.6 --het-model scaled --het 0.5 --related-fraction 0.3
+het_scaled10	heterogeneity	binary, strong LA-specific scaling (het 1.0)	--trait-type binary --n-causal 10 --effect 0.6 --het-model scaled --het 1.0 --related-fraction 0.3
+het_amr05	heterogeneity	binary, effect 2x larger on AMR background (het 0.5)	--trait-type binary --n-causal 10 --effect 0.6 --het-model anc_specific --het 0.5 --het-anc AMR --related-fraction 0.3
+het_amr10	heterogeneity	binary, effect ONLY on AMR background	--trait-type binary --n-causal 10 --effect 0.6 --het-model anc_specific --het 1.0 --het-anc AMR --related-fraction 0.3
+het_afr10	heterogeneity	binary, effect ONLY on AFR background	--trait-type binary --n-causal 10 --effect 0.6 --het-model anc_specific --het 1.0 --het-anc AFR --related-fraction 0.3
+het_signflip	heterogeneity	binary, opposite sign on AMR background	--trait-type binary --n-causal 10 --effect 0.6 --het-model sign_flip --het 1.0 --het-anc AMR --related-fraction 0.3
+het_strata	heterogeneity	binary, LA-homogeneous but effect modified by global stratum (environment)	--trait-type binary --n-causal 10 --effect 0.6 --het-model strata --het 1.0 --related-fraction 0.3
+het_la_direct	heterogeneity	binary, homogeneous allele effect plus a direct local-ancestry effect at causal loci	--trait-type binary --n-causal 10 --effect 0.6 --het-model homogeneous --la-effect 0.3 --related-fraction 0.3
+rel_homog_00	relatedness	binary, homogeneous, unrelated	--trait-type binary --n-causal 10 --effect 0.6 --related-fraction 0.0
+rel_homog_30	relatedness	binary, homogeneous, 30% in families	--trait-type binary --n-causal 10 --effect 0.6 --related-fraction 0.3
+rel_homog_60	relatedness	binary, homogeneous, 60% in families	--trait-type binary --n-causal 10 --effect 0.6 --related-fraction 0.6
+rel_homog_60_h2hi	relatedness	binary, homogeneous, 60% in families, strong polygenic background	--trait-type binary --n-causal 10 --effect 0.6 --related-fraction 0.6 --h2-bg 0.5
+rel_amr_60_h2hi	relatedness	binary, AMR-only effect, 60% in families, strong polygenic background	--trait-type binary --n-causal 10 --effect 0.6 --het-model anc_specific --het 1.0 --related-fraction 0.6 --h2-bg 0.5
+rel_homog_60_grm	relatedness	as rel_homog_60 but kinship ESTIMATED from the simulated genotypes (GRM) instead of pedigree	--trait-type binary --n-causal 10 --effect 0.6 --related-fraction 0.6 --kinship grm
+rel_quant_60_h2hi	relatedness	quantitative, homogeneous, 60% in families, strong background (LMM vs OLS)	--trait-type quantitative --n-causal 10 --effect 0.4 --related-fraction 0.6 --h2-bg 0.5
+conf_pcs	confounding	binary, homogeneous, strong confounding, PC adjustment	--trait-type binary --n-causal 10 --effect 0.6 --confounding 2.0 --related-fraction 0.3 --ancestry-adjust pcs
+conf_q	confounding	binary, homogeneous, strong confounding, true global-proportion adjustment	--trait-type binary --n-causal 10 --effect 0.6 --confounding 2.0 --related-fraction 0.3 --ancestry-adjust q
+conf_pcs_stratumcov	confounding	binary, homogeneous, strong confounding, PCs plus stratum dummies	--trait-type binary --n-causal 10 --effect 0.6 --confounding 2.0 --related-fraction 0.3 --ancestry-adjust pcs --stratum-covariate
+surv_homog	trait_type	survival (OS/DFS-like), homogeneous effects, 40% censoring	--trait-type survival --n-causal 10 --effect 0.5 --censoring 0.4 --related-fraction 0.3
+surv_amr10	trait_type	survival, effect only on AMR background	--trait-type survival --n-causal 10 --effect 0.5 --censoring 0.4 --het-model anc_specific --het 1.0 --related-fraction 0.3
+quant_homog	trait_type	quantitative, homogeneous effects	--trait-type quantitative --n-causal 10 --effect 0.35 --related-fraction 0.3
+quant_amr10	trait_type	quantitative, effect only on AMR background	--trait-type quantitative --n-causal 10 --effect 0.35 --het-model anc_specific --het 1.0 --related-fraction 0.3
+n2x_homog	sample_size	binary, homogeneous, cohort doubled (2300)	--trait-type binary --n-causal 10 --effect 0.45 --related-fraction 0.3 --strata EUR:600:0.96,0.02,0.02;AAC:300:0.20,0.78,0.02;LAT1:800:0.45,0.08,0.47;LAT2:600:0.65,0.05,0.30
+n2x_amr10	sample_size	binary, AMR-only effect, cohort doubled	--trait-type binary --n-causal 10 --effect 0.45 --het-model anc_specific --het 1.0 --related-fraction 0.3 --strata EUR:600:0.96,0.02,0.02;AAC:300:0.20,0.78,0.02;LAT1:800:0.45,0.08,0.47;LAT2:600:0.65,0.05,0.30
+latino_only	strata	binary, LAT1+LAT2 only (what a Latino-only Tractor run sees)	--trait-type binary --n-causal 10 --effect 0.6 --het-model anc_specific --het 1.0 --related-fraction 0.3 --strata LAT1:500:0.45,0.08,0.47;LAT2:400:0.65,0.05,0.30
+small_strata	strata	binary, strata with a small EAS-like group below min N (gets pooled into OTHER)	--trait-type binary --n-causal 10 --effect 0.6 --related-fraction 0.3 --ancestries EUR,AFR,AMR,EAS --fst 0.12,0.16,0.14,0.15 --strata EUR:300:0.95,0.02,0.02,0.01;AAC:150:0.2,0.77,0.02,0.01;LAT1:400:0.45,0.08,0.46,0.01;LAT2:300:0.64,0.05,0.30,0.01;EAS:25:0.03,0.01,0.01,0.95
+fewer_generations	admixture	binary, AMR-only effect, 6 generations since admixture (longer tracts)	--trait-type binary --n-causal 10 --effect 0.6 --het-model anc_specific --het 1.0 --generations 6 --related-fraction 0.3
+more_generations	admixture	binary, AMR-only effect, 20 generations since admixture (shorter tracts)	--trait-type binary --n-causal 10 --effect 0.6 --het-model anc_specific --het 1.0 --generations 20 --related-fraction 0.3
+null_strat_mac10	mac_gate	binary null, 30% relateds, per-ancestry MAC gate 10 (stratified Tractor calibration)	--trait-type binary --n-causal 1 --effect 0 --related-fraction 0.3 --n-variants 300 --n-null-variants 4000 --mac-min 10
+null_strat_mac20	mac_gate	binary null, 30% relateds, per-ancestry MAC gate 20	--trait-type binary --n-causal 1 --effect 0 --related-fraction 0.3 --n-variants 300 --n-null-variants 4000 --mac-min 20
+null_strat_mac40	mac_gate	binary null, 30% relateds, per-ancestry MAC gate 40	--trait-type binary --n-causal 1 --effect 0 --related-fraction 0.3 --n-variants 300 --n-null-variants 4000 --mac-min 40
+het_amr10_mac20	mac_gate	binary, AMR-only effect, MAC gate 20 (power cost of the stricter gate)	--trait-type binary --n-causal 10 --effect 0.6 --het-model anc_specific --het 1.0 --het-anc AMR --related-fraction 0.3 --mac-min 20
