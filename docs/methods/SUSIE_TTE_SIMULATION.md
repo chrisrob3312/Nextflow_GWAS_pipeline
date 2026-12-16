@@ -218,7 +218,7 @@ Pooled over scenarios (sums of the rows above):
 - **Combining groups is where the power comes from.** With a shared effect, MultiSuSiE put 83 % of causal variants
   in a credible set at 20 % events against 37 %, 25 % and 3 % for groups A, B and C alone (lines 3-6).
 - **Halving the events roughly halves the power.** From 20 % to 11 % events, MultiSuSiE went from 0.83 to 0.49
-  (lines 6, 13); the OS-like rate will fine-map fewer loci than the EFS-like rate at the same effect size.
+  (lines 6, 13); a trait with fewer events will fine-map fewer loci than one with more at the same effect size.
 - **Meta-then-SuSiE is as good as MultiSuSiE only when the effect really is the same everywhere.** Here that
   assumption was true by construction in four scenarios, and there the meta arm was as powerful and slightly better
   calibrated. When the effect was in group B only it failed (lines 22-23, 29-30). In real data one does not know
