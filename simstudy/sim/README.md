@@ -6,7 +6,7 @@ One call makes one dataset (`INTERFACES.md` section 1) for one grid cell and one
 Rscript simstudy/sim/simulate_block.R --grid <run>/grid.tsv --cell_id c00012 --block 3 --out_dir <run>/data/c00012/b003
 Rscript simstudy/sim/simulate_block.R --grid <run>/grid.tsv --cell_id c00012 --block 3 --run_dir <run>
 Rscript simstudy/sim/simulate_cell.R  --grid <run>/grid.tsv --cell c00012 --rep-block 3 --out <dataset folder>
-Rscript simstudy/tests/sim/test_sim.R                       # 87 checks, about a minute
+Rscript simstudy/tests/sim/test_sim.R                       # 89 checks, about a minute
 ```
 
 - `--out_dir` is the dataset folder. `--run_dir` derives it. `simulate_cell.R` is the same program under other option names.
