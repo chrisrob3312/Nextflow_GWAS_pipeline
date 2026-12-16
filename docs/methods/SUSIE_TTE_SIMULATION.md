@@ -13,9 +13,10 @@ method still give honest answers on Cox results, and is it better than (a) fine-
 - When the causal variant acts in **every** group, MultiSuSiE and meta-then-SuSiE find about the same number of
   causal variants (power 0.83 against 0.83 at 20 % events; 0.49 against 0.46-0.47 at 11 %), and both find far more
   than any single group (best single group 0.37 and 0.18).
-- When the causal variant acts in **one group only**, meta-then-SuSiE breaks: power 0.03 and only 55-62 % of its
-  credible sets hold a causal variant (the target is 95 %). MultiSuSiE keeps the power of that group analysed alone
-  (0.53 against 0.53) with coverage 0.995.
+- When the causal variant acts in **one group only**, meta-then-SuSiE breaks: power 0.02-0.03 and only 55-67 % of
+  its credible sets hold a causal variant (the target is 95 %). MultiSuSiE keeps the power of that group analysed
+  alone (0.53 against 0.53 at 20 % events, coverage 0.995; 0.19 against 0.17 at 11 %, where its coverage fell to
+  0.924, section 6).
 - The number of **events**, not the number of people, sets how much each group contributes: the information in a Cox
   estimate equalled events × genotype variance to within 1 % in every scenario.
 - Giving MultiSuSiE "n = events" and letting it estimate the residual variance makes it over-confident: 59 false
@@ -72,7 +73,11 @@ elsewhere. MultiSuSiE instead assumes a causal variant is causal in every group 
 differ by group (it estimates one effect-size variance per group, which can shrink towards zero where there is no
 effect). Both read per-group summary statistics and per-group LD, so the Cox adaptation in section 3 would apply to
 MESuSiE unchanged. **MESuSiE was not run**: it is not installed here (`requireNamespace("MESuSiE")` is FALSE) and it
-is not part of the pipeline. This paragraph is from the two papers' descriptions, not from a test.
+is not part of the pipeline.
+
+> **UNVERIFIED.** The description of MESuSiE above, and the contrast with MultiSuSiE, was written from memory of
+> the two papers. It was not checked against the papers or the MESuSiE code when this note was written, and nothing
+> in this simulation tests it. Check it against Gao and Zhou before quoting it.
 
 ## 3. The adaptation points for time-to-event results
 
