@@ -341,7 +341,7 @@ Plots, `<run>/plots/`, each as `.pdf` and `.png`; `<factor>` is a grid factor, t
 <run>/code/                      snapshot of simstudy/ bin/ envs.tsv envs/; every job runs from here, never the checkout
 <run>/config.tsv                 key, value: every argument of the submission, resolved
 <run>/grid.tsv
-<run>/tasks/<stage>.tsv          task, task_key, cell_id, block, method_group, est_sec (one row per array task)
+<run>/tasks/<stage>.tsv          task, task_key, cell_id, block, method_group, est_sec (wall: --time), ..., est_cpu_sec (CPU of the whole task, all cores: CPU-hours) (one row per array task)
 <run>/data/<cell_id>/b<BBB>/     section 1
 <run>/results/<cell_id>/b<BBB>/  <method_group>.results.tsv.gz, <method_group>.calls.tsv, meta.results.tsv.gz, meta.calls.tsv
 <run>/summary/  <run>/plots/  <run>/report/

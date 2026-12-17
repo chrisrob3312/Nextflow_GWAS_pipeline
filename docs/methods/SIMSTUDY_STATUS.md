@@ -204,7 +204,8 @@ report with them in mind.
 - The eight comparators listed above as not installed have never been started.
 - No result of the study yet. `tiny5` checks the plumbing; the smoke run measures cost; stage 1 is the first run
   whose numbers mean anything.
-- CPU-hour estimates for smoke and stage 1 are extrapolations from the tiny run and one n = 1,200 probe (below).
+- CPU-hour estimates for smoke and stage 1 are the planner's, scaled from the tiny run and one n = 1,200 probe
+  (`chain/timing_reference.tsv`, below) with an n-exponent that predates the null cache.
   The smoke run's `record/timing.tsv` replaces them (`--timing`).
 - Open decisions from the 17 Dec round, for the owner:
   - melded's per-group residual variance by a rule (R6, `groupvar_p`) or always fitted, as one paper of the
@@ -232,23 +233,72 @@ less than at n = 1,200.
 
 **Per replicate at n = 4,000.** Before the cache it cost about 18,000 CPU s, 84 % of it time to event, because each
 of the 27 time-to-event engine ids fitted its own `coxme` null. With the probe's measured savings (engine_A x 0.26,
-engine_B x 0.46) it is about 6,800 CPU s. The savings grow with n (the null fit grows about as n^2.4, the
-per-variant work about as n^1.2), so 6,800 s is the upper end and the earlier "null fitted once" estimate of about
+engine_B x 0.46) it is about 6,800 CPU s (a hand estimate; the planner's figures
+below supersede it for stage 1). The savings grow with n (the null fit grows about as n^2.4, the per-variant work about as n^1.2), so 6,800 s is the upper end and the earlier "null fitted once" estimate of about
 4,400 s the lower end.
 
-**Smoke** (6 cells; the design plans from `chain/timing_reference.tsv`, now the post-cache rows): the dry run prints
-**about 163 CPU-hours** (257 before the cache), slowest task c00003 engine_B about 17.4 h with one replicate per
-dataset. These are scaled from wall seconds of a shared machine, so they are on the high side.
+**How the planner counts** (since this round): CPU-hours are summed from CPU seconds (`est_cpu_sec` of the task
+lists, scaled from the reference timing's `cpu_sec`); wall seconds only set the `--time` requests and the partition
+check. Both scale linearly in replicates, so splitting a cell into one replicate per dataset does not change the
+total. The 438,000 printed before this round was the same model summed on wall seconds (2.2x the CPU here, because
+the reference was measured on a loaded machine), not a per-dataset start-up ceiling as this section said. The
+split by stage and method group is in `<run>/record/cost.tsv`.
 
-**Stage 1** (177 cells x 20 datasets x 10 replicates; engines dominate):
-- extrapolated from the per-replicate cost above: **about 50,000 to 75,000 CPU-hours** (it was about 190,000);
-- the planner with `--timing chain/timing_reference.tsv` prints about 438,000 CPU-hours. That figure is wall-based
-  (inflated about 2x here) and sizes every dataset to one replicate, so each of 35,400 datasets pays its own
-  start-up, simulation and per-task floor: a ceiling, not an estimate;
-- **the two n = 10,000 cells (c00171, c00172) still do not fit a 48-hour partition**: one replicate of engine_B is
-  about 106 h and of engine_A about 55 h by the reference timing (136 h before the cache). The planner stops before
-  submitting and names them. Run them on a partition with longer jobs, leave them out of stage 1, or measure them
-  in the smoke run first (the smoke design has two n = 10,000 cells for that).
+**Smoke** (6 cells; design `timing timing_reference.tsv`):
+`Rscript simstudy/chain/plan.R --action init --run_dir <dir> --preset smoke` prints **about 74 CPU-hours**
+(wall-based 163 core-hours), slowest task c00003 engine_B about 34.7 h wall (two replicates).
+
+**Stage 1** (177 cells x 20 datasets x 10 replicates; the `stage1` design now plans from the same reference timing):
+`Rscript simstudy/chain/plan.R --action init --run_dir <dir> --preset stage1` prints
+
+    about 200455 CPU-hours ... (wall-based: 438419 core-hours); by group: simulate 13,092, engine_A 51,245,
+    engine_B 126,519, cmp_r 3,506, cmp_ext 1,578, meta 4,514
+
+- That is the one stage-1 figure: **about 200,000 CPU-hours** (scaled from `chain/timing_reference.tsv`; its limits below).
+  The two n = 10,000 cells take 31,755 of it and the other 175 cells 168,700 (summed from the task lists of that
+  planner run).
+- The earlier "50,000 to 75,000" was a hand extrapolation from one n = 4,000 replicate cost and is withdrawn: the
+  planner's figure is the one to quote. It still carries two known biases: the engines' n-exponent 1.85 predates
+  the null cache (below), and simulate is scaled per dataset although its marginal-truth draw is cached once per
+  cell, so simulate's 13,092 is high.
+- The n-exponent after the cache, re-measured on 17 Dec (at 93e3f12; the centre cell at n = 1,000 and 2,000, 80
+  tested variants, one replicate, through the chain with the local backend): CPU exponent **1.26 for engine_A**
+  (166 -> 397 CPU s) and **1.38 for engine_B** (294 -> 764 CPU s); wall 1.33 and 1.54 on the loaded machine. The
+  default 1.85 was fitted to pre-cache measurements and is too high after the cache. A what-if with
+  `ch_estimate()` at 1.26 / 1.38 over the same stage-1 task list gives engine_A about 23,100 and engine_B about
+  66,800 CPU-hours, so **stage 1 would be about 113,000 CPU-hours**, and one n = 10,000 replicate of engine_B
+  about 39 h wall / 21 CPU h (engine_A 16 h / 6 CPU h). The default was not changed on one small probe: 80
+  tested variants overweight the null fit, and a smoke run fits the exponent from its own two sample sizes.
+
+**The two n = 10,000 cells (c00171, c00172)** do not fit a 48-hour partition. Per replicate, from the stage-1 task
+list above (reference timing, n-exponent 1.85, sweeps included):
+
+| group | wall h | CPU h |
+|---|---|---|
+| engine_B | 105.9 | 56.0 |
+| engine_A | 55.1 | 21.7 |
+| simulate | 1.2 | 0.9 |
+| cmp_r | 1.3 | 0.4 |
+| cmp_ext | 0.7 | 0.1 |
+
+Even on CPU seconds one engine_B replicate is over 48 h. A `submit.sh --design simstudy/chain/designs/stage1.tsv
+--dry_run` against a 48-hour partition now stops before planning and names the four tasks (before this round, with
+no timing, the design's default estimates sized them at about 4 h and they would have been submitted). The options:
+
+1. **Split variant blocks within a replicate** (decision 18: fit the null once, then an array over variant
+   blocks). Not supported by the chain yet: `run_analyse.R` runs one task per dataset x method group over all
+   variants. The engines already accept a variant subset (`variants=`) and share null fits through the disk cache
+   (`SS_ENGINE_CACHE_DIR`), so what is missing is chain work: task rows per (dataset, group, variant block); a
+   `run_analyse.R --vblock i/N` that passes its subset; one "null" task per (dataset, group) that runs first so
+   the blocks do not race to fit the same null; per-block result files and done markers that `meta` and
+   `summarise` merge; and the input hashes, the after-correction pairing and the sizing taught about blocks.
+   Three blocks would bring one engine_B replicate under a 48 h limit at the current estimate (105.9 / 3 =
+   35.3 h, 44.3 h with the margin), two at the lower exponent.
+2. **Leave them out of stage 1** (a design without the two special cells), or move them to stage 2 once a smoke
+   run has measured n = 10,000 after the cache (the smoke design has two n = 10,000 cells for that).
+3. **A partition with longer jobs**: one replicate of engine_B needs a limit of at least about 133 h (105.9 h x
+   1.25 + 10 min) at the reference's wall rate; less on unshared cores, where wall approaches CPU, and less again
+   if the lower n-exponent above holds (39 h, so 49 h with the margin).
 
 The smoke run's `record/timing.tsv` replaces every number here (`--timing`).
 

@@ -6,3 +6,5 @@ specials	stage1	the special cells tagged stage1 in chain/specials.tsv
 sweeps	centre,special	rule-cutoff sweeps on the centre and the special cells
 keep_data	yes	
 smoke_tiny	yes	
+size_blocks	yes	
+timing	timing_reference.tsv	the time, memory and CPU-hour estimates when no --timing is given: chain/timing_reference.tsv, as the smoke design (see chain/README.md); the smoke run's record/timing.tsv replaces it

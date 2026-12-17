@@ -84,7 +84,7 @@ scientific factor (those are in `lib/grid_factors.tsv`).
 | `keep_data` | `yes` or `no` (`no`: a block's haplotype files are deleted once it is analysed) |
 | `smoke_tiny` | `yes` or `no`: whether the smoke job also runs the `tiny` design end to end |
 | `size_blocks` | `yes` (default) or `no`: whether `--timing` may reset replicates per dataset to `--target_min` (`smoke`: `no`) |
-| `timing` | `none` (default) or a timing table in `chain/` for the estimates when no `--timing` is given (`smoke`: `timing_reference.tsv`) |
+| `timing` | `none` (default) or a timing table in `chain/` for the estimates when no `--timing` is given (`smoke` and `stage1`: `timing_reference.tsv`) |
 
 Cell counts (`Rscript simstudy/chain/make_grid.R --preset <name> --list`):
 
@@ -115,15 +115,25 @@ With `--timing <record/timing.tsv>`:
   This assumes a sweep call costs what the method's own call costs; the timing run has no sweeps.
 - The choice per cell is written to `record/block_sizing.tsv`.
 - Without `--timing`, the design's block size is kept. The estimates then come from the design's reference
-  timing (`timing` key; the `smoke` design has one) or else from the defaults of `resources.tsv`, and the log
+  timing (`timing` key; the `smoke` and `stage1` designs have one) or else from the defaults of `resources.tsv`, and the log
   says which: "scaled from the reference timing ..." or "DEFAULT times of chain/resources.tsv, not measured".
 
 ### The cost model (`ch_estimate()` in `chain_lib.R`)
 
 From the measured task of the same stage and method group nearest in people and backgrounds (n0, m0, reps0):
 
-    seconds = wall0 x (n / n0)^n_exp x (m / m0)^m_exp x reps / reps0        (at least 20 s)
-    memory  = peak0 + mem_mb_per_1k x (n - n0) / 1000   (only when n > n0)
+    seconds     = wall0 x (n / n0)^n_exp x (m / m0)^m_exp x reps / reps0    (at least 20 s)
+    CPU seconds = cpu0  x the same factors                                   (at least 20 s)
+    memory      = peak0 + mem_mb_per_1k x (n - n0) / 1000   (only when n > n0)
+
+- The wall estimate (`est_sec` of `tasks/<stage>.tsv`) sets the `--time` request, so a job is not killed. The
+  CPU estimate (`est_cpu_sec`: user + system time of the whole task, all its threads, as `getrusage` counts it)
+  is what the CPU-hour totals add up: the planner's log line, `record/cost.tsv` (per stage and method group,
+  with the wall-based core-hours beside it) and `status.sh`. A timing row without `cpu_sec`, or a stage with
+  no measurement, counts wall x cores.
+- Both are linear in replicates: one dataset of 10 replicates costs what 10 datasets of one replicate cost,
+  apart from the 20 s floor and the simulate task each extra dataset adds. Splitting a cell into more datasets
+  does not inflate the total; wall seconds measured on a shared machine do (below).
 
 - `m` is all variants for `simulate`, the tested ones for `analyse` and `meta`.
 - Memory is a fixed part plus a per-person part. It does not grow with variants: the simulator, the engines
@@ -133,10 +143,20 @@ From the measured task of the same stage and method group nearest in people and 
   Otherwise they, and always `m_exp`, are the stage's columns of `resources.tsv`.
 - A cell of 1,000 people or more is scaled from a measurement of 1,000 or more when the table has one: small
   runs are dominated by start-up.
-- `resources.tsv` defaults: engines `n_exp` 1.85 (chosen so that the n 1,200 measurement of the reference
-  timing scales to the 35 to 43 h measured for one n 10,000 smoke task of two replicates), `m_exp` 0.5;
-  `cmp_r` 1.5, `cmp_ext` 1.2; `simulate` and `meta` 1 and 1. They are rough: a site's own smoke run
-  (`--timing <smoke run>/record/timing.tsv`) replaces them.
+- `resources.tsv` defaults: engines `n_exp` 1.85, `m_exp` 0.5; `cmp_r` 1.5, `cmp_ext` 1.2; `simulate` and
+  `meta` 1 and 1. They are rough: a site's own smoke run (`--timing <smoke run>/record/timing.tsv`) replaces
+  them.
+- **The engines' 1.85 predates the null cache and is not validated.** It was chosen so that an n 1,200
+  measurement scaled to the 35 to 43 h measured for one n 10,000 smoke task of two replicates, and both of
+  those measurements were taken before the engines cached their null-model fits. The cache removes most of the
+  null fit, the part that grows fastest with n, so the exponent after the cache is probably lower; the reference
+  timing cannot fit it (only one of its sample sizes is 1,000 or more). A small
+  re-measurement after the cache (17 Dec, at 93e3f12: the centre cell at n 1,000 and 2,000, 80 tested variants,
+  one replicate, through the chain; `record/timing.tsv` of that run) gave CPU exponents of 1.26 for engine_A
+  (166 -> 397 CPU s) and 1.38 for engine_B (294 -> 764 CPU s); wall 1.33 and 1.54 on a loaded machine. With so few
+  variants the null fit weighs more than it will in a real cell, so these are if anything high. The default is
+  left at 1.85 (one probe, one replicate) and the estimates from it are on the high side; a smoke run's timing,
+  which has two sample sizes of 1,000 or more, fits the exponent itself.
 
 ### Partition limits
 
@@ -161,8 +181,9 @@ not from the defaults. It holds the record/timing.tsv rows of a `tiny5` run (n 3
 and of one probe dataset at n 1,200 (150 tested variants, two replicates; simulate and the two engine groups
 measured at a076ece, the comparator and meta rows kept from 5b2a0c8, which the null cache does not touch). All
 rows are from after the engines began caching their null-model fits, on one shared machine: wall seconds there
-ran 1.9 to 2.5 times the CPU seconds because other work shared the cores, and the planner scales wall seconds, so
-its estimates from this file are on the high side. It is not your site's: replace it with a newer
+ran 1.9 to 2.5 times the CPU seconds because other work shared the cores. The CPU-hour totals are scaled from
+its CPU seconds; the `--time` requests and the partition check from its wall seconds, so they are on the safe
+(high) side. The `stage1` design plans with it too. It is not your site's: replace it with a newer
 `record/timing.tsv`, or plan with `--timing`.
 
 ## Checkpoints and resume

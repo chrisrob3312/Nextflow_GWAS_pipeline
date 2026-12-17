@@ -166,15 +166,16 @@ if (opt$action == "init") {
     est <- function(stage, group, ci) {
         r <- ch_stage_resources(stage, group, res)
         fac <- if (stage == "analyse") cell_fac(group, ci) else rep(1, length(ci))
-        if (is.null(timing)) return(list(sec = r$est_sec * fac, mem = rep(NA_real_, length(ci)), cpus = r$cpus))
+        if (is.null(timing)) return(list(sec = r$est_sec * fac, cpu = r$est_sec * r$cpus * fac, mem = rep(NA_real_, length(ci)), cpus = r$cpus))
         u <- unique(ci); e <- lapply(u, function(i) ch_estimate(timing, stage, group, gt$n[i], gt$k_anc[i], if (stage == "simulate") m_all[i] else m_tested[i], gt$reps_per_block[i]))
-        sec <- vapply(e, `[[`, 0, "sec"); mem <- vapply(e, `[[`, 0, "mem_mb")
-        sec[is.na(sec)] <- r$est_sec
-        list(sec = sec[match(ci, u)] * fac, mem = mem[match(ci, u)], cpus = r$cpus)
+        sec <- vapply(e, `[[`, 0, "sec"); cpu <- vapply(e, `[[`, 0, "cpu_sec"); mem <- vapply(e, `[[`, 0, "mem_mb")
+        sec[is.na(sec)] <- r$est_sec; cpu[is.na(cpu)] <- sec[is.na(cpu)] * r$cpus     # not measured: wall x cores
+        list(sec = sec[match(ci, u)] * fac, cpu = cpu[match(ci, u)] * fac, mem = mem[match(ci, u)], cpus = r$cpus)
     }
     mk <- function(stage, group, hash) { e <- est(stage, group, blocks$ci)
         data.table(task = NA_integer_, task_key = if (is.na(group)) blocks$task_key else paste(blocks$task_key, group, sep = "."), cell_id = blocks$cell_id, block = blocks$block,
-                   method_group = group, est_sec = round(e$sec), block_row = blocks$block_row, cpus = e$cpus, est_mem_mb = round(e$mem), input_hash = hash[blocks$ci]) }
+                   method_group = group, est_sec = round(e$sec), block_row = blocks$block_row, cpus = e$cpus, est_mem_mb = round(e$mem), input_hash = hash[blocks$ci],
+                   est_cpu_sec = round(e$cpu)) }
     t_sim <- mk("simulate", NA_character_, sim_hash); t_sim[, task := .I]
     sweeps_on <- gt$design %in% sweep_designs
     an <- lapply(groups, function(gr) mk("analyse", gr, ch_md5(paste("analyse", gr, sim_hash, opt$methods, paste(traits, collapse = ","), reg_md5, ifelse(sweeps_on, sw_md5, "no_sweeps")))))
@@ -183,7 +184,7 @@ if (opt$action == "init") {
     t_meta <- mk("meta", NA_character_, ch_md5(paste("meta", an_hash, reg_md5))); t_meta[, task := .I]
     single <- function(stage) { r <- ch_stage_resources(stage, NA_character_, res)
         data.table(task = 1L, task_key = stage, cell_id = NA_character_, block = NA_integer_, method_group = NA_character_, est_sec = r$est_sec, block_row = NA_integer_,
-                   cpus = r$cpus, est_mem_mb = NA_real_, input_hash = ch_md5(paste(stage, ch_md5_file(file.path(run, "grid.tsv"))))) }
+                   cpus = r$cpus, est_mem_mb = NA_real_, input_hash = ch_md5(paste(stage, ch_md5_file(file.path(run, "grid.tsv")))), est_cpu_sec = r$est_sec * r$cpus) }
     tl <- list(smoke = single("smoke"), simulate = t_sim, analyse = t_an, meta = t_meta, summarise = single("summarise"), report = single("report"), collect = single("collect"))
     for (st in names(tl)) { data.table::setcolorder(tl[[st]], CH_TASK_COLS); ss_fwrite(tl[[st]], file.path(run, "tasks", paste0(st, ".tsv"))) }
 
@@ -205,10 +206,18 @@ if (opt$action == "init") {
                 file.path(run, "record", "run.tsv"))
     ss_fwrite(ss_software_table(reg$requires), file.path(run, "record", "software.tsv"))
     ss_fwrite(rbindlist(lapply(sort(unique(gt$k_anc)), function(k) cbind(K = k, ss_applicability_matrix(reg, K = k)))), file.path(run, "record", "applicability.tsv"))
-    cpu_h <- sum(t_sim$est_sec * t_sim$cpus, t_an$est_sec * t_an$cpus, t_meta$est_sec * t_meta$cpus) / 3600
+    # CPU-hours from the CPU estimates (est_cpu_sec: the whole task, all cores); the wall estimates (est_sec) only set --time. The wall-based
+    # total is printed beside it, and the per-stage / per-group split is written to record/cost.tsv.
     all_t <- rbind(t_sim, t_an, t_meta); slow <- all_t[which.max(all_t$est_sec)]
-    ss_log(sprintf("tasks: simulate %d, analyse %d (%s), meta %d; about %.0f CPU-hours, slowest task %s about %.1f h (%s)", nrow(t_sim), nrow(t_an), paste(groups, collapse = ", "),
-                   nrow(t_meta), cpu_h, slow$task_key, slow$est_sec / 3600, tlabel))
+    cpu_h <- sum(all_t$est_cpu_sec) / 3600; wall_h <- sum(all_t$est_sec * all_t$cpus) / 3600
+    cost <- rbind(data.table(stage = "simulate", method_group = NA_character_, t = list(t_sim)), data.table(stage = "analyse", method_group = groups, t = lapply(groups, function(gr) t_an[t_an$method_group == gr])),
+                  data.table(stage = "meta", method_group = NA_character_, t = list(t_meta)))
+    cost <- cost[, .(tasks = nrow(t[[1]]), cpu_hours = round(sum(t[[1]]$est_cpu_sec) / 3600), wall_core_hours = round(sum(t[[1]]$est_sec * t[[1]]$cpus) / 3600),
+                     slowest_task_h = round(max(t[[1]]$est_sec) / 3600, 1)), by = .(stage, method_group)]
+    ss_fwrite(cost, file.path(run, "record", "cost.tsv"))
+    ss_log(sprintf("tasks: simulate %d, analyse %d (%s), meta %d; about %.0f CPU-hours, slowest task %s about %.1f h (%s); CPU-hours from CPU seconds (wall-based: %.0f core-hours); by group: %s",
+                   nrow(t_sim), nrow(t_an), paste(groups, collapse = ", "), nrow(t_meta), cpu_h, slow$task_key, slow$est_sec / 3600, tlabel, wall_h,
+                   paste(sprintf("%s %s", ifelse(is.na(cost$method_group), cost$stage, cost$method_group), format(cost$cpu_hours, big.mark = ",", trim = TRUE)), collapse = ", ")))
     quit(status = 0)
 }
 

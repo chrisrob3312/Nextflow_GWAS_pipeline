@@ -121,11 +121,18 @@ ok(identical(fl$reps, c(5L, 1L, 1L, 1L)) && identical(fl$time_bad, c(FALSE, FALS
 fl0 <- ch_fit_limits(c(1000, 1e6), c(1, 1e6), reps = c(10, 3))
 ok(identical(fl0$reps, c(10L, 3L)) && !any(fl0$time_bad) && !any(fl0$mem_bad), "ch_fit_limits without limits changes nothing")
 ok(is.na(ch_estimate(tt, "analyse", "cmp_r", 4000, 3, 1020, 2)$sec), "ch_estimate: NA for a method group that was not measured (the planner then uses the default)")
+# CPU seconds: scaled by the same factors from cpu_sec; a table without cpu_sec gives CPU = wall
+tc <- copy(tt); tc$cpu_sec <- tc$wall_sec / 2; tc$cpu_sec[tc$method_group %in% "cmp_ext"] <- NA
+ec <- ch_estimate(tc, "analyse", "engine_A", 9000, 3, 1020, 2); ew <- ch_estimate(tt, "analyse", "engine_A", 9000, 3, 1020, 2)
+ok(isTRUE(all.equal(ec$cpu_sec, 1000 * 0.9^b_A)) && isTRUE(all.equal(ec$sec, ew$sec)) && is.na(ew$cpu_sec) &&
+   is.na(ch_estimate(tc, "analyse", "cmp_ext", 8000, 3, 1020, 2)$cpu_sec) && !is.na(ch_estimate(tc, "analyse", "cmp_ext", 8000, 3, 1020, 2)$sec),
+   "ch_estimate: CPU seconds scale cpu_sec by the wall's factors (half the wall here); without cpu_sec (or NA) cpu_sec is NA (the planner counts wall x cores); the wall estimate is unchanged")
 ok(suppressWarnings(fails(ch_read_timing(file.path(tmp, "grid.tsv")))), "a file that is not a timing table is refused")
 # the smoke design plans with the reference timing and keeps its own block size
-ds <- ch_read_design(ch_design_path("smoke")); dt <- ch_read_design(ch_design_path("tiny"))
-ok(ds$timing == "timing_reference.tsv" && ds$size_blocks == "no" && dt$timing == "none" && dt$size_blocks == "yes" && nrow(ch_read_timing(file.path(CH_DIR, ds$timing))) > 0,
-   "designs: smoke has timing = timing_reference.tsv (a valid timing table) and size_blocks = no; the default is none / yes")
+ds <- ch_read_design(ch_design_path("smoke")); dt <- ch_read_design(ch_design_path("tiny")); d1 <- ch_read_design(ch_design_path("stage1"))
+ok(ds$timing == "timing_reference.tsv" && ds$size_blocks == "no" && dt$timing == "none" && dt$size_blocks == "yes" && nrow(ch_read_timing(file.path(CH_DIR, ds$timing))) > 0 &&
+   d1$timing == "timing_reference.tsv" && d1$size_blocks == "yes",
+   "designs: smoke and stage1 have timing = timing_reference.tsv (a valid timing table; smoke keeps its blocks, size_blocks = no); the default is none / yes")
 bd <- file.path(tmp, "bad_timing.tsv"); writeLines(c("key\tvalue", "what\tx", "timing\tno_such_file.tsv"), bd)
 bs2 <- file.path(tmp, "bad_size.tsv"); writeLines(c("key\tvalue", "what\tx", "size_blocks\tmaybe"), bs2)
 ok(fails(ch_read_design(bd)) && fails(ch_read_design(bs2)), "designs: a timing file that is not in chain/, or size_blocks other than yes / no, is refused")
@@ -164,6 +171,12 @@ ok(rc(o) == 0L, "plan.R init --preset tiny")
 tl <- lapply(setNames(nm = CH_STAGES), function(s) ch_tasks(run, s))
 ok(nrow(tl$simulate) == 8L && nrow(tl$analyse) == 32L && nrow(tl$meta) == 8L && all(vapply(tl[c("smoke", "summarise", "report", "collect")], nrow, 0L) == 1L), "task lists: 8 datasets, 4 x 8 analyse tasks, 8 meta tasks, one task for each single stage")
 ok(all(vapply(tl, function(t) identical(names(t)[1:6], c("task", "task_key", "cell_id", "block", "method_group", "est_sec")) && identical(t$task, seq_len(nrow(t))), NA)), "task lists start with the contract's six columns; task = row number")
+ok(all(vapply(tl, function(t) identical(names(t), CH_TASK_COLS) && all(t$est_cpu_sec > 0), NA)), "task lists carry est_cpu_sec (CPU, for CPU-hours) beside est_sec (wall, for --time)")
+old_tl <- file.path(run, "tasks", "meta.tsv"); keep_tl <- readLines(old_tl); ss_fwrite(tl$meta[, setdiff(CH_TASK_COLS, "est_cpu_sec"), with = FALSE], old_tl)
+ok(isTRUE(all.equal(ch_tasks(run, "meta")$est_cpu_sec, ch_tasks(run, "meta")$est_sec * ch_tasks(run, "meta")$cpus)), "a task list written before est_cpu_sec is read with est_cpu_sec = est_sec x cpus"); writeLines(keep_tl, old_tl)
+cst <- fread(file.path(run, "record", "cost.tsv"))
+ok(identical(names(cst), c("stage", "method_group", "tasks", "cpu_hours", "wall_core_hours", "slowest_task_h")) && sum(cst$tasks) == 8L + 32L + 8L && any(grepl("CPU-hours from CPU seconds \\(wall-based: [0-9]+ core-hours\\)", o)),
+   "plan.R init writes record/cost.tsv (CPU-hours and wall core-hours per stage and method group) and says the total is from CPU seconds")
 ok(identical(tl$simulate$task_key[3], "c00002.b001") && identical(tl$analyse$task_key[9], "c00001.b001.engine_B") && identical(tl$meta$task_key, tl$simulate$task_key), "task keys as ss_task_key() makes them")
 ok(all(vapply(CH_ANALYSE_GROUPS, function(g) identical(tl$analyse$block_row[tl$analyse$method_group == g], tl$simulate$block_row), NA)), "every analyse array lists the datasets in the simulate order (what aftercorr pairs)")
 ok(!anyDuplicated(tl$analyse$input_hash[tl$analyse$block == 1L]) && length(unique(tl$simulate$input_hash)) == 4L, "input hashes: one per cell and method group, shared by a cell's blocks")

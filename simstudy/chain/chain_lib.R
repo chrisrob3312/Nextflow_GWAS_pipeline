@@ -12,7 +12,10 @@ CH_STAGES <- c("smoke", "simulate", "analyse", "meta", "summarise", "report", "c
 CH_BLOCK_STAGES <- c("simulate", "analyse", "meta")          # one task per cell x block (x method group)
 CH_ANALYSE_GROUPS <- setdiff(SS_METHOD_GROUPS, "meta")       # engine_A engine_B cmp_r cmp_ext
 CH_SCALE_FACTORS <- c("n", "m_null", "m_bg", "n_blocks", "reps_per_block", "seed")   # what a preset may rescale
-CH_TASK_COLS <- c("task", "task_key", "cell_id", "block", "method_group", "est_sec", "block_row", "cpus", "est_mem_mb", "input_hash")
+CH_TASK_COLS <- c("task", "task_key", "cell_id", "block", "method_group", "est_sec", "block_row", "cpus", "est_mem_mb", "input_hash", "est_cpu_sec")
+# est_sec is the WALL estimate (what --time is made from); est_cpu_sec the CPU estimate of the whole task, all its cores
+# together (user + system, as getrusage counts it: what CPU-hours are summed from, not multiplied by cpus again).
+# Task lists written before est_cpu_sec existed are read with est_cpu_sec = est_sec x cpus.
 
 # --- hashing ----------------------------------------------------------------------------------------------------------
 # md5 of each string (vectorised). digest when installed; otherwise one small file per string and tools::md5sum.
@@ -163,6 +166,7 @@ ch_tasks <- function(run_dir, stage) {
     if (!file.exists(f)) ss_stop("no task list for stage '", stage, "' in ", run_dir, " (tasks/", stage, ".tsv)")
     t <- data.table::fread(f, sep = "\t", header = TRUE, quote = "", na.strings = "NA",
                            colClasses = list(character = c("task_key", "cell_id", "method_group", "input_hash")))
+    if (identical(names(t), setdiff(CH_TASK_COLS, "est_cpu_sec"))) t[, est_cpu_sec := est_sec * cpus]     # a run planned before est_cpu_sec
     if (!identical(names(t), CH_TASK_COLS)) ss_stop(f, ": columns must be ", paste(CH_TASK_COLS, collapse = " "))
     t[]
 }
@@ -292,9 +296,15 @@ ch_read_timing <- function(path) {
     t[]
 }
 # The cost model (O2). From the measured task of the same stage and group nearest in sample size and number of
-# backgrounds (n0, m0, reps0, wall0, rss0):
-#   seconds = max(20, wall0) x (n / n0)^n_exp x (m / m0)^m_exp x reps / reps0       (floor 20 s: start-up)
-#   memory  = rss0 + mem_mb_per_1k x max(0, n - n0) / 1000                          (MB)
+# backgrounds (n0, m0, reps0, wall0, cpu0, rss0):
+#   seconds     = max(20, wall0) x (n / n0)^n_exp x (m / m0)^m_exp x reps / reps0    (floor 20 s: start-up)
+#   CPU seconds = max(20, cpu0)  x the same factors          (cpu0 = cpu_sec, user + system of all the task's threads)
+#   memory      = rss0 + mem_mb_per_1k x max(0, n - n0) / 1000                       (MB)
+# The wall estimate sets the --time request (a job must not be killed); the CPU estimate is what CPU-hour totals add
+# up: on a machine where other work shares the cores, wall runs above CPU (1.9 to 2.5 x in the reference timing), and
+# a Slurm job of one core on its own core takes about its CPU time. A timing table without cpu_sec (or a row with it
+# NA) gives cpu_sec NA, and the planner then counts wall x cores for that task. Both are linear in replicates: one dataset of 10 replicates costs what 10
+# datasets of one replicate cost, except for the 20 s floor and the simulate task each dataset adds.
 # m is all variants for simulate, the tested ones for analyse and meta. Memory has a fixed part (R, its packages, the
 # measured peak) and a per-person part, and does NOT grow with variants: the simulator, the engine and the meta layer
 # stream variants in blocks. The exponents and the per-person memory are read from the timing table where it can say
@@ -321,20 +331,24 @@ ch_scaling <- function(t, stage, group = NA_character_, res = ch_resources()) {
     }
     out
 }
-# ch_estimate(timing, stage, group, n, k, m, reps): list(sec, mem_mb, n_exp, n_exp_from) of one task by the model above;
-# sec and mem_mb are NA where the timing table has no task of that stage and group.
+# ch_estimate(timing, stage, group, n, k, m, reps): list(sec, cpu_sec, mem_mb, n_exp, n_exp_from) of one task by the model
+# above; sec, cpu_sec and mem_mb are NA where the timing table has no task of that stage and group (cpu_sec also where
+# the nearest rows have no cpu_sec).
 ch_estimate <- function(timing, stage, group, n, k, m, reps, res = ch_resources()) {
     ..s <- stage; t <- timing[timing$stage == ..s]
     if (!is.na(group)) t <- t[!is.na(t$method_group) & t$method_group == group]
-    if (!nrow(t)) return(list(sec = NA_real_, mem_mb = NA_real_, n_exp = NA_real_, n_exp_from = NA_character_))
+    if (!nrow(t)) return(list(sec = NA_real_, cpu_sec = NA_real_, mem_mb = NA_real_, n_exp = NA_real_, n_exp_from = NA_character_))
     sc <- ch_scaling(t, stage, group, res)
     if (n >= CH_FIT_MIN_N && any(t$n >= CH_FIT_MIN_N)) t <- t[t$n >= CH_FIT_MIN_N]   # a large cell is scaled from a large measurement
     ms <- if (stage == "simulate") t$m_all else t$m_tested
     d <- abs(log(n / t$n)) + abs(k - t$k_anc) / 2
     near <- which(d == min(d))
-    sec <- max(pmax(20, t$wall_sec[near]) * (n / t$n[near])^sc$n_exp * (m / ms[near])^sc$m_exp * (reps / t$reps[near]))
+    f <- (n / t$n[near])^sc$n_exp * (m / ms[near])^sc$m_exp * (reps / t$reps[near])
+    sec <- max(pmax(20, t$wall_sec[near]) * f)
+    c0 <- if ("cpu_sec" %in% names(t)) suppressWarnings(as.numeric(t$cpu_sec[near])) else rep(NA_real_, length(near))
+    cpu <- if (all(is.na(c0))) NA_real_ else max(pmax(20, c0) * f, na.rm = TRUE)
     mem <- suppressWarnings(max(t$max_rss_kb[near] / 1024 + sc$mem_mb_per_1k * pmax(0, n - t$n[near]) / 1000, na.rm = TRUE))
-    list(sec = max(20, sec), mem_mb = if (is.finite(mem)) mem else NA_real_, n_exp = sc$n_exp, n_exp_from = sc$n_exp_from)
+    list(sec = max(20, sec), cpu_sec = if (is.na(cpu)) NA_real_ else max(20, cpu), mem_mb = if (is.finite(mem)) mem else NA_real_, n_exp = sc$n_exp, n_exp_from = sc$n_exp_from)
 }
 
 # --- partition limits (O1) --------------------------------------------------------------------------------------------

@@ -217,6 +217,9 @@ if want dry; then
     [[ "${rc}" == 0 ]] && has 'c00003 2 -> 1 per dataset, c00006 2 -> 1 per dataset' "${D}" && has 'grid: 6 cells, 8 datasets' "${D}" && [[ "$(maxtime)" -le 2880 ]]; ok $? "O1: smoke under a 2-day limit: the two n 10,000 cells become 2 datasets of 1 replicate; no job asks for more than 2 days"
     slurm_env "${S}" SS_STUB_MAXTIME=4:00:00 bash "${SUBMIT}" --preset smoke --dry_run --out "${W}/run_dry" > "${D}" 2>&1; rc=$?
     [[ "${rc}" != 0 ]] && has 'c00003 \(n 10000, K 3\) engine_A: about [0-9.]+ h' "${D}" && has 'c00006 \(n 10000' "${D}" && ! has '^\[DRY-RUN\] sbatch' "${D}"; ok $? "O1: smoke under a 4-hour limit: STOP before any sbatch, naming the n 10,000 cells and their estimate"
+    # stage 1 plans from the same reference timing (before, with no timing, its n 10,000 cells were sized at the 4 h default)
+    slurm_env "${S}" SS_STUB_MAXTIME=2-00:00:00 bash "${SUBMIT}" --preset stage1 --dry_run --out "${W}/run_dry" > "${D}" 2>&1; rc=$?
+    [[ "${rc}" != 0 ]] && has 'c00171 \(n 10000, K 3\) engine_B: about [0-9.]+ h' "${D}" && has 'c00172 \(n 10000' "${D}" && has 'scaled from the reference timing chain/timing_reference.tsv' "${D}" && ! has '^\[DRY-RUN\] sbatch' "${D}"; ok $? "stage1 under a 2-day limit: estimates from the reference timing; STOP naming the n 10,000 cells (c00171, c00172)"
     [[ ! -e "${S}/sbatch.log" && ! -e "${W}/run_dry" ]]; ok $? "after every dry run: still nothing submitted, nothing created"
 fi
 

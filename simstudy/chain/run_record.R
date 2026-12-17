@@ -83,7 +83,7 @@ status_table <- function() {
     live <- live_jobs()
     rbindlist(lapply(CH_STAGES, function(st) { s <- stage_states(st, live)
         data.table(stage = st, tasks = nrow(s), done = sum(s$state == "done"), running = sum(s$state == "running"), failed = sum(s$state == "failed"), pending = sum(s$state == "pending"),
-                   cpu_hours_left = round(sum(s$est_sec[s$state != "done"] * s$cpus[s$state != "done"]) / 3600, 2)) }))
+                   cpu_hours_left = round(sum(s$est_cpu_sec[s$state != "done"]) / 3600, 2)) }))
 }
 
 # ------------------------------------------------------------------------------------------------------------------------
@@ -164,7 +164,7 @@ if (opt$action == "collect") {
         chk <- trimws(o[length(o)]) }
     s <- rbindlist(lapply(setdiff(CH_STAGES, "collect"), function(x) { d <- st[st$stage == x]
         data.table(stage = x, tasks = nrow(d), done = sum(d$state == "done"), running = sum(d$state == "running"), failed = sum(d$state == "failed"), pending = sum(d$state == "pending"),
-                   cpu_hours_left = round(sum(d$est_sec[d$state != "done"] * d$cpus[d$state != "done"]) / 3600, 2)) }))
+                   cpu_hours_left = round(sum(d$est_cpu_sec[d$state != "done"]) / 3600, 2)) }))
     ss_fwrite(s, file.path(run, "record", "status.tsv"))
     ss_log(sprintf("collect: %d of %d tasks done, %d not done (record/failures.tsv); contract check of grid and summary: %s", sum(s$done), sum(s$tasks), nrow(fail), chk))
     if (nrow(fail)) { cat("NOT DONE, by stage and reason:\n"); print(fail[, .N, by = .(stage, state, reason = substr(reason, 1, 100))][order(stage, -N)], row.names = FALSE) }
