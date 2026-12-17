@@ -22,7 +22,13 @@ Rscript simstudy/report/report.R    --run_dir <run>                   # -> <run>
 Tables beyond the eight of the contract: `calibration.tsv` (type I with replicate-aware intervals and a flag),
 `power_matched.tsv` (power at each method's own empirical critical value), `paired.tsv` (difference in -log10 p from
 the base version), `cutoff.tsv`, `cutoff_check.tsv`, `reduction.tsv`, `fault.tsv`, `pooled_type1.tsv`,
-`scoreboard.tsv`, `choice.tsv`, `verdict.tsv`, `memory.tsv`, `notes.tsv`, `hist.tsv.gz`.
+`scoreboard.tsv` (with the read-outs below beside each tile), `choice.tsv`, `verdict.tsv`, `memory.tsv`, `notes.tsv`, `hist.tsv.gz`,
+and the read-outs of the 17 Dec literature review: `direction.tsv` (sign-error rate and directional power), `power_pattern.tsv`
+(power on shared vs focal, ancestry-specific effects, and per background), `claims.tsv` (the level-2 false-claim rate of
+"variant, then which background"), plus `effect_truth.tsv` (whether effects were scored against `beta_marginal` or `beta`).
+
+A scoreboard tile is FAIL only when its interval excludes the nominal rate and null tests x alpha is at least
+`type1.fail_min_expected` (20); otherwise it is `too_few_nulls`.
 
 Tests (synthetic result tables with known type I error, power and inflation; about 4 minutes):
 

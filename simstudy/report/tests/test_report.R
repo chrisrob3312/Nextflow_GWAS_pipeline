@@ -14,7 +14,7 @@ suppressPackageStartupMessages(library(data.table))
 npass <- 0L; nfail <- 0L
 ok <- function(cond, what) { if (isTRUE(cond)) { npass <<- npass + 1L; cat("ok    ", what, "\n") } else { nfail <<- nfail + 1L; cat("FAIL  ", what, "\n") } }
 tmp <- if (is.na(tmp_arg)) tempfile("rp_test_") else file.path(tmp_arg, sprintf("rp_test_%d", Sys.getpid())); dir.create(tmp, recursive = TRUE)
-if (!keep) on.exit(unlink(tmp, recursive = TRUE))
+# (on.exit() does nothing at the top level of a script: the folder is removed explicitly at the end)
 rs <- function(script, ...) { out <- suppressWarnings(system2("Rscript", c(shQuote(file.path(RP, script)), ...), stdout = TRUE, stderr = TRUE)); st <- attr(out, "status"); list(status = if (is.null(st)) 0L else st, out = paste(out, collapse = "\n")) }
 contract <- function(sdir) { out <- suppressWarnings(system2("Rscript", c(shQuote(file.path(SS_ROOT, "tests", "contract_test.R")), "--summary_dir", shQuote(sdir)), stdout = TRUE, stderr = TRUE)); is.null(attr(out, "status")) && any(grepl("0 failed", out)) }
 rd <- function(run, name) { f <- file.path(run, "summary", name); if (!file.exists(f)) return(NULL); fread(f, sep = "\t", quote = "", na.strings = "NA") }
@@ -83,7 +83,7 @@ ok(!is.null(ch) && !any(grepl("#", ch$feature)) && ch[feature == "double", candi
 # ---- 3. memory-bounded reading gives the same tables ---------------------------------------------------------------
 run2 <- file.path(tmp, "run_chunks"); invisible(rp_make_synth(run2, seed = 1))
 r <- rs("summarise.R", "--run_dir", shQuote(run2), "--chunk_rows", "1000"); ok(r$status == 0, "summarise.R runs with 1,000-row chunks"); if (r$status != 0) cat(r$out, "\n")
-same <- vapply(c("type1.tsv", "lambda.tsv", "power.tsv", "power_matched.tsv", "effect.tsv", "rules.tsv", "paired.tsv", "cutoff.tsv", "verdict.tsv", "scoreboard.tsv", "reduction.tsv", "fault.tsv"), function(f) isTRUE(all.equal(rd(run, f), rd(run2, f), tolerance = 1e-9)), TRUE)
+same <- vapply(c("type1.tsv", "lambda.tsv", "power.tsv", "power_matched.tsv", "effect.tsv", "rules.tsv", "paired.tsv", "cutoff.tsv", "verdict.tsv", "scoreboard.tsv", "reduction.tsv", "fault.tsv", "direction.tsv", "power_pattern.tsv", "claims.tsv"), function(f) isTRUE(all.equal(rd(run, f), rd(run2, f), tolerance = 1e-9)), TRUE)
 ok(all(same), paste0("small chunks give the same tables as one chunk", if (!all(same)) paste0(" (differ: ", paste(names(same)[!same], collapse = ", "), ")") else ""))
 r <- rs("summarise.R", "--run_dir", shQuote(run2), "--cell_id", "c00002", "--force"); ok(r$status == 0 && file.exists(file.path(run2, "summary", "cells", "c00002", "type1.tsv")), "--cell_id summarises one cell")
 r <- rs("summarise.R", "--run_dir", shQuote(run2), "--merge_only"); ok(r$status == 0 && isTRUE(all.equal(rd(run, "type1.tsv"), rd(run2, "type1.tsv"), tolerance = 1e-9)), "--merge_only rebuilds the same study tables")
@@ -132,4 +132,38 @@ e6 <- file.path(tmp, "badrules"); invisible(rp_make_synth(e6, m_null = 200, m_ca
 r <- rs("summarise.R", "--run_dir", shQuote(e6), "--pass_rules", shQuote(file.path(e6, "rules.tsv"))); ok(r$status != 0 && grepl("type1.alpha_main", r$out, fixed = TRUE), "a rules file without a needed key stops the run and names the key")
 r <- rs("plots.R", "--run_dir", shQuote(e6)); ok(r$status != 0 && grepl("summar", r$out), "plots.R before summarise.R stops and says to summarise first")
 
+# ---- 6. read-outs with known answers: directional power, shared vs specific power, level-2 claims, marginal truth ---------
+ro <- file.path(tmp, "readouts"); dir.create(ro); invisible(rp_make_synth_readouts(ro, marginal = TRUE))
+r <- rs("summarise.R", "--run_dir", shQuote(ro)); ok(r$status == 0, "summarise.R runs on the hand-set read-out fixture"); if (r$status != 0) cat(r$out, "\n")
+a4 <- function(d) d[abs(alpha - 1e-4) < 1e-12]
+dt_ <- a4(rd(ro, "direction.tsv"))[test == "total"]
+ok(nrow(dt_) == 1 && dt_$n_tests == 40 && dt_$n_reject == 30 && dt_$n_right_sign == 27 && dt_$n_wrong_sign == 3 && near(dt_$dir_power, 0.675, 1e-12) && near(dt_$sign_error, 0.1, 1e-12), "direction: total test, 30 of 40 rejected, 3 wrong-signed: directional power 0.675, sign-error rate 0.1")
+d3 <- a4(rd(ro, "direction.tsv"))[test == "anc3"]; ok(nrow(d3) == 1 && d3$n_tests == 20 && d3$n_wrong_sign == 4 && near(d3$sign_error, 0.2, 1e-12), "direction: anc3 counts only the 20 backgrounds that carry an effect; 4 wrong-signed (0.2)")
+pp <- rd(ro, "power_pattern.tsv"); pp4 <- a4(pp)
+g <- function(tt, sc, pt) { x <- pp4[test %in% tt & scope == sc & pattern %in% pt]; if (nrow(x)) sum(x$n_reject) / sum(x$n_tests) else NA }
+ok(near(g("total", "variant", "shared"), 1, 1e-12) && near(g("total", "variant", "focal"), 0.5, 1e-12), "pattern: power on total 1 for shared effects, 0.5 for focal (ancestry-specific) ones")
+ok(near(g(c("anc1", "anc2", "anc3"), "background_effect", c("shared", "focal")), 70 / 80, 1e-12) && near(g(c("anc1", "anc2", "anc3"), "background_null", "focal"), 0, 1e-12) &&
+   near(pp[abs(alpha - 0.01) < 1e-12 & scope == "background_null", sum(n_reject) / sum(n_tests)], 8 / 40, 1e-12), "pattern: per-background power 70 / 80 where the background carries the effect; 0 / 40 (8 / 40 at 0.01) where it does not")
+cm <- a4(rd(ro, "claims.tsv")); cc_ <- cm[set == "causal"]; cn_ <- cm[set == "null"]
+ok(nrow(cc_) == 1 && cc_$test == "joint" && cc_$n_parent == 40 && cc_$n_level1 == 30 && cc_$n_claims == 75 && cc_$n_false_claims == 5 && cc_$n_sign_wrong == 4 && near(cc_$false_claim_rate, 5 / 75, 1e-12),
+   "claims: causal variants: 30 pass level 1, 75 background claims, 5 false (gated: v31-v33 do not count), 4 right-but-wrong-signed")
+ok(nrow(cn_) == 1 && cn_$n_parent == 100 && cn_$n_level1 == 2 && cn_$n_claims == 2 && cn_$n_false_claims == 2, "claims: the two null variants that pass level 1 make 2 claims, both false")
+sbr <- rd(ro, "scoreboard.tsv")[method_id == "eng.la.base"]
+ok(nrow(sbr) == 1 && near(sbr$power, 0.75, 1e-12) && sbr$dir_test == "total" && near(sbr$dir_power, 0.675, 1e-12) && near(sbr$sign_error, 0.1, 1e-12) && near(sbr$power_shared, 1, 1e-12) && near(sbr$power_specific, 0.5, 1e-12) &&
+   sbr$n_claims == 77 && near(sbr$level2_false_claim, 7 / 77, 1e-12), "scoreboard carries the read-outs at readout.alpha: power, directional power, sign error, shared / specific power, level-2 false-claim rate 7 / 77")
+ef1 <- rd(ro, "effect.tsv")[test == "anc1"]; et1 <- rd(ro, "effect_truth.tsv")
+ok(near(ef1$truth_mean, 0.4, 1e-12) && near(ef1$bias, 0, 1e-12) && et1$truth_column == "beta_marginal" && et1$n_fallback_beta == 0 && rd(ro, "summary_info.tsv")[key == "effect_truth", value] == "beta_marginal",
+   "effect: with beta_marginal in truth.tsv the estimates (0.4) are scored against it (bias 0), and the summary says beta_marginal was used")
+ro2 <- file.path(tmp, "readouts_cond"); dir.create(ro2); invisible(rp_make_synth_readouts(ro2, marginal = FALSE)); r <- rs("summarise.R", "--run_dir", shQuote(ro2))
+ef2 <- rd(ro2, "effect.tsv")[test == "anc1"]
+ok(r$status == 0 && near(ef2$truth_mean, 0.5, 1e-12) && near(ef2$bias, -0.1, 1e-12) && rd(ro2, "effect_truth.tsv")$truth_column == "beta" && near(a4(rd(ro2, "direction.tsv"))[test == "total", dir_power], 0.675, 1e-12),
+   "effect: without beta_marginal the planted beta is the truth (bias -0.1) and the table says beta; signs and claims do not depend on it")
+tr3 <- fread(file.path(ro2, "data", "c00001", "b001", "truth.tsv")); tr3[, beta_marginal := ifelse(k == 1, NA_real_, 0.8 * beta)]; ss_fwrite(tr3, file.path(ro2, "data", "c00001", "b001", "truth.tsv"))
+r <- rs("summarise.R", "--run_dir", shQuote(ro2), "--force"); et3 <- rd(ro2, "effect_truth.tsv")
+ok(r$status == 0 && grepl("beta where missing", et3$truth_column) && et3$n_fallback_beta == 40 && near(rd(ro2, "effect.tsv")[test == "anc1", truth_mean], 0.5, 1e-12), "effect: a truth row without beta_marginal falls back to beta, and the count of such rows is recorded")
+r <- rs("report.R", "--run_dir", shQuote(ro), "--no_html"); md <- if (file.exists(file.path(ro, "report", "REPORT.md"))) paste(readLines(file.path(ro, "report", "REPORT.md")), collapse = "\n") else ""
+ok(r$status == 0 && grepl("Sign-error rate and directional power", md) && grepl("Shared vs specific power", md) && grepl("Level-2 false-claim rate", md) && grepl("\\*\\*beta_marginal\\*\\*", md), "REPORT.md has the three read-out tables and names the truth column of the effect estimates")
+pr_ <- rd(run, "direction.tsv"); ok(!is.null(pr_) && nrow(pr_) > 0 && all(c("power_pattern.tsv", "claims.tsv", "effect_truth.tsv") %in% list.files(file.path(run, "summary"))), "the standard synthetic study writes the read-out tables too")
+
+if (!keep) unlink(tmp, recursive = TRUE)
 cat(sprintf("%d passed, %d failed\n", npass, nfail)); quit(status = if (nfail) 1L else 0L)
