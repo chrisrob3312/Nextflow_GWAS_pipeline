@@ -323,7 +323,8 @@ fi
 if want local; then
     echo "== local: the tiny design end to end on this machine"
     R="${W}/run_local"; O="${W}/local.out"
-    SS_STUB_FAIL_METHOD=eng.strat.spa local_env bash "${SUBMIT}" --preset tiny --backend local --workers 4 --method_groups engine_A,engine_B --traits quant,binary --out "${R}" > "${O}" 2>&1; rc=$?
+    mkdir -p "${W}/tmpd"
+    SS_STUB_FAIL_METHOD=eng.strat.spa local_env TMPDIR="${W}/tmpd" bash "${SUBMIT}" --preset tiny --backend local --workers 4 --method_groups engine_A,engine_B --traits quant,binary --out "${R}" > "${O}" 2>&1; rc=$?
     [[ "${rc}" == 0 ]]; ok $? "tiny, --backend local --workers 4: exit 0"
     [[ "${rc}" == 0 ]] || tail -n 30 "${O}"
     grep -Eq '^all +36 +36 +0 +0 +0' "${O}"; ok $? "all 36 tasks done (smoke, 8 simulate, 16 analyse, 8 meta, summarise, report, collect)"
@@ -341,6 +342,7 @@ if want local; then
     ok $? "meta layer: meta.fe@<strat>, meta.megare2 with its pooled partner, and a recorded status where the upstream method failed"
     awk -F'\t' '$4 ~ /^meta.mrmega@/ && $8 == "not_installed" { n++ } $4 ~ /^meta.mrmega@/ && $8 != "not_installed" && $8 != "not_applicable" && $8 !~ /^failed:upstream/ { bad = 1 } END { exit !(n > 0 && !bad) }' "${M}"; ok $? "a meta method whose program is not installed is recorded not_installed (or not_applicable, or its upstream failure), never dropped"
     [[ "$(awk -F'\t' 'NR > 1' "${R}/record/failures.tsv" | wc -l)" == 0 ]]; ok $? "record/failures.tsv is empty"
+    [[ -z "$(find "${W}/tmpd" -mindepth 1 -maxdepth 1 -name 'ss_*')" ]]; ok $? "analyse tasks leave no scratch folder (ss_<task>_<pid>) in TMPDIR (top-level on.exit never ran; an exit finalizer does)"
     for f in run.tsv software.tsv applicability.tsv software.smoke.tsv smoke.tsv timing.tsv status.tsv contract_check.txt; do [[ -s "${R}/record/${f}" ]] || { echo "       missing record/${f}"; false; }; done; ok $? "the run record: run.tsv, software.tsv, applicability.tsv, software.smoke.tsv, timing.tsv, status.tsv, contract_check.txt"
     awk -F'\t' '$1 == "wall_sec" && $2 > 0 { a = 1 } $1 == "max_rss_kb" && $2 > 0 { b = 1 } $1 == "seed" && $2 > 0 { c = 1 } $1 == "R_version" { d = 1 } $1 == "input_hash" { e = 1 } END { exit !(a && b && c && d && e) }' "${R}/record/tasks/simulate/c00003.b002.tsv"
     ok $? "a task record: wall time, peak memory, seed, R version, input hash"

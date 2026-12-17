@@ -62,9 +62,12 @@ sweeps <- if (nrow(cell) == 1L && cell$design %in% setdiff(ch_csv(cfg$sweeps), "
 rdir <- ss_results_dir(run, opt$cell_id, opt$block); dir.create(rdir, recursive = TRUE, showWarnings = FALSE)
 out_res <- file.path(rdir, paste0(opt$method_group, ".results.tsv.gz")); out_calls <- file.path(rdir, paste0(opt$method_group, ".calls.tsv"))
 tmp_res <- file.path(rdir, sprintf(".tmp%d.%s.results.tsv", Sys.getpid(), opt$method_group)); unlink(tmp_res)
-on.exit(unlink(c(tmp_res, paste0(tmp_res, ".gz"))), add = TRUE)
+# on.exit() does nothing at the top level of an Rscript, so the temporary files are removed by an exit finalizer
+# (runs at the end of the R process, after an error stop too)
+.ss_cleanup <- new.env(); .ss_cleanup$paths <- c(tmp_res, paste0(tmp_res, ".gz"))
+reg.finalizer(.ss_cleanup, function(e) unlink(e$paths, recursive = TRUE), onexit = TRUE)
 scratch <- file.path(Sys.getenv("TMPDIR", tempdir()), sprintf("ss_%s_%d", key, Sys.getpid())); dir.create(scratch, recursive = TRUE, showWarnings = FALSE)
-on.exit(unlink(scratch, recursive = TRUE), add = TRUE)
+.ss_cleanup$paths <- c(.ss_cleanup$paths, scratch)
 args <- list(threads = opt$threads)
 if (grepl("^cmp_", opt$method_group)) args$cache_dir <- file.path(scratch, "cmp_cache")   # the comparators' converted inputs, once per dataset
 
