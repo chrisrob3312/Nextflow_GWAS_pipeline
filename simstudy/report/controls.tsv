@@ -1,0 +1,20 @@
+check_id	kind	feature	method_regex	traits	cells	what	source
+clean.spa	reduction	spa	^eng\.(strat|mega|la)\.spa$	quant,mrd,binary,tte	maf>=0.05;prevalence>=0.1;event_rate>=0.18;quant_shape=normal	saddlepoint p where the normal p is already right: common variant, balanced outcome	SPEC v3 6.6 / DESIGN v4 4.1 (F01, F09, F12)
+clean.spamix	reduction	spamix	^eng\.(strat|mega|la)\.spamix$	quant,mrd,binary,tte	maf_pattern=similar|fst=0;af_gap_local=0	allele frequency does not depend on ancestry	DESIGN v4 4.1 (F10)
+clean.spamixlocal	reduction	spamixlocal	^eng\.la\.spamixlocal$	quant,mrd,binary,tte	maf_pattern=similar|fst=0;af_gap_local=0	equal frequencies on every background	DESIGN v4 4.1 (F11)
+clean.spagrm	reduction	spagrm	^eng\.(strat|mega|la)\.spagrm$	quant,mrd,binary,tte	fam_share=0	no relatives	DESIGN v4 4.1 (F02, F03)
+clean.gatevar	reduction	gatevar	^eng\.(strat|mega|la)\.gatevar$	tte	fam_share=0	no relatives	DESIGN v4 4.1 (F02, F03)
+clean.groupvar	reduction	groupvar	^eng\.(strat|mega|la)\.groupvar$	quant,mrd	var_anc_ratio=1	equal residual variance in every group	OURS
+clean.firth	reduction	firth	^eng\.(strat|mega|la)\.firth$	binary,tte	maf>=0.05;prevalence>=0.1;event_rate>=0.18	enough carrier events everywhere	DESIGN v4 4.1 (F09, F12)
+clean.melded	reduction	melded	^eng\.(strat|mega|la)\.melded$	quant,mrd,binary,tte	fam_share=0;maf_pattern=similar;var_anc_ratio=1;maf>=0.05;prevalence>=0.1;event_rate>=0.18;quant_shape=normal;dosage_noise=0;la_error=0	nothing to correct: the integrated correction must reduce to the base version	INTERFACES 3.3 (melded must reduce to base in a clean cell)
+with.spa	situation	spa		quant,mrd,binary,tte	maf<=0.01	rare variant: few carrier events	DESIGN v4 4.1 (F12)
+with.spamix	situation	spamix		quant,mrd,binary,tte	fst>=0.1;maf_pattern=differ	frequency differs strongly by global ancestry	DESIGN v4 4.1 (F10)
+with.spamixlocal	situation	spamixlocal		quant,mrd,binary,tte	af_gap_local>=0.1;maf_pattern=differ	frequency differs by local-ancestry background	DESIGN v4 4.1 (F11)
+with.spagrm	situation	spagrm		quant,mrd,binary,tte	fam_share>=0.3	many relatives	DESIGN v4 4.1 (F02, F03)
+with.gatevar	situation	gatevar		tte	fam_share>=0.3	many relatives	DESIGN v4 4.1 (F02, F03)
+with.groupvar	situation	groupvar		quant,mrd	var_anc_ratio>=2	residual variance differs by group	OURS
+with.firth	situation	firth		binary,tte	maf<=0.01	rare variant: few carrier events	DESIGN v4 4.1 (F09, F12)
+with.melded	situation	melded		quant,mrd,binary,tte	fam_share>=0.3|fst>=0.1;maf_pattern=differ|maf<=0.01|var_anc_ratio>=2	any of the situations above	OURS
+fault.no_relatives	fault		^(cmp\.(plink2|tractor|spacox|gwasurvivr)\.|ref\.today\.la$)	quant,mrd,binary,tte	fam_share>=0.3;h2_bg>0	methods without a relatedness term, many relatives and a heritable trait: must be inflated	DESIGN v4 4.1 (F02, F03, F08b); INTERFACES 3.3 (relatives = none)
+fault.double	fault	double	^eng\.(strat|mega|la)\.double$	quant,mrd,binary,tte	fam_share>=0.3|fst>=0.1;maf_pattern=differ	corrections stacked twice: must be visibly wrong where relatives or frequency differences exist	INTERFACES 3.3 (double)
+fault.base_rare	fault	base	^eng\.(strat|mega|la)\.base$	binary,tte	maf<=0.01	normal p with too few carrier events: the uncorrected version must fail	SPEC v3 6.6 (sample size, event rate)
