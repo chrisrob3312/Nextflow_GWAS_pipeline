@@ -140,7 +140,7 @@ ss_tractor_chunk <- function(ds, idx, dosage = FALSE) {
     h <- ss_read_hap(ds, idx); hd <- if (dosage) ss_read_hapdose(ds, idx) else NULL
     v <- ds$variants[idx]
     list(variant_info = data.table(CHR = v$chr, POS = v$pos, ID = v$variant_id, REF = "G", ALT = "A"),
-         hapcount = setNames(lapply(ss_hapcount(h, ds$K), t), ds$anc), dosage = setNames(lapply(ss_anc_dose(h, ds$K, hd), t), ds$anc))
+         hapcount = setNames(lapply(ss_hapcount(h, ds$K), base::t), ds$anc), dosage = setNames(lapply(ss_anc_dose(h, ds$K, hd), base::t), ds$anc))
 }
 # ss_pheno(ds, trait, rep): the phenotype of one replicate, in sample order.
 #   quantitative / binary: list(trait, type, y)
