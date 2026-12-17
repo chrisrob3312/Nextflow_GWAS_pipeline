@@ -32,6 +32,19 @@ cmp_parse_genesis <- function(a, ids) {
         rule_spa = if (spa) as.integer(!is.na(a$SPA.pval) & !is.na(a$Score.pval) & a$SPA.pval != a$Score.pval) else NA_integer_)
 }
 
+# genesis_sparse_grm(grm, keep): the stratum's GRM as a sparse symmetric Matrix with dimnames = the kept sample indices
+# (never densified). genesis_has_related_pair(cm): TRUE when any off-diagonal entry is non-zero, read from the stored
+# entries only.
+genesis_sparse_grm <- function(grm, keep) {
+    cm <- Matrix::forceSymmetric(methods::as(grm[keep, keep, drop = FALSE], "CsparseMatrix"), uplo = "U")
+    dimnames(cm) <- list(as.character(keep), as.character(keep))
+    cm
+}
+genesis_has_related_pair <- function(cm) {
+    tt <- methods::as(cm, "TsparseMatrix")
+    any(tt@i != tt@j & tt@x != 0)
+}
+
 ss_cmp_genesis <- function(ds, trait, mode, args) {
     no <- cmp_require("genesis"); if (!is.null(no)) return(no)
     type <- SS_TRAITS[[trait]]; if (type == "tte") return(ss_status("not_applicable", "GENESIS has no time-to-event model"))
@@ -46,11 +59,13 @@ ss_cmp_genesis <- function(ds, trait, mode, args) {
         # (covariates renamed cv_<name>: the annotation class reserves "sex" for M / F)
         cd <- as.data.frame(d[, cov, with = FALSE]); cov <- paste0("cv_", cov); names(cd) <- cov
         df <- GWASTools::ScanAnnotationDataFrame(data.frame(scanID = as.integer(keep), y = d$y, cd, check.names = FALSE))
-        cm <- as.matrix(grm[keep, keep]); dimnames(cm) <- list(as.character(keep), as.character(keep))
+        # the GRM stays a sparse Matrix (GENESIS accepts one as cov.mat): a dense copy is 800 MB at n = 10,000, and
+        # the dense upper-triangle test below would allocate as much again
+        cm <- genesis_sparse_grm(grm, keep)
         # No related pair in this stratum: the GRM is a multiple of the identity, so its variance component cannot be
         # told from the residual and AI-REML stops on a singular matrix. GENESIS is then fitted without cov.mat
         # (its own lm / glm null model), and every row says so (grm=none:no_related_pairs).
-        rel <- any(cm[upper.tri(cm)] != 0)
+        rel <- genesis_has_related_pair(cm)
         nm <- GENESIS::fitNullModel(df, outcome = "y", covars = if (length(cov)) cov else NULL, cov.mat = if (rel) cm else NULL, family = if (type == "binary") "binomial" else "gaussian", verbose = FALSE)
         res <- list()
         for (lo in seq(1L, length(idx), by = 2000L)) {
