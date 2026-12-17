@@ -1,0 +1,13 @@
+key	value	what
+what	tiny5	the tiny design plus a five-background cell: the end-to-end check with K = 2, 3 and 5, with and without relatives; its numbers mean nothing
+set.n	300	people
+set.m_null	30	null variants
+set.m_bg	60	background variants
+set.n_blocks	2	datasets per cell
+set.reps_per_block	2	phenotype replicates per dataset
+oat	k_anc:2|5,fam_share:0	three one-factor cells: two backgrounds; five backgrounds; no relatives
+interactions	none	
+specials	clean	the clean control
+sweeps	centre	rule-cutoff sweeps (lib/sweeps.tsv) run on these designs' cells
+keep_data	yes	keep the haplotype files after the analysis
+smoke_tiny	no	the smoke job runs the two test scripts only (this IS the tiny run)
