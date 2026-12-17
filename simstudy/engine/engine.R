@@ -3,7 +3,7 @@
 #   run_gwas(dataset, trait, rep, mode = "stratified" | "mega" | "local", features = "melded", <rule cutoffs>, ...)
 #       the user-facing function: every setting is an argument; 'settings' may name a key / value file whose entries
 #       fill in arguments that were not given.
-#   ss_engine(ds, trait, mode, args)     the registry function of the 29 ids eng.<strat|mega|la>.<features>
+#   ss_engine(ds, trait, mode, args)     the registry function of the 31 ids eng.<strat|mega|la>.<features>
 #   eng_plan(features, type, pooling)    what a feature set means, as options of the components
 # ONE score-test core, five components; a feature is an OPTION of a component, never a second pass over a p-value:
 #   (a) null model with the relatedness term           null_model.R   eng_null()
@@ -26,7 +26,7 @@ local({
     for (f in c("linalg.R", "null_model.R", "cgf.R")) sys.source(file.path(SS_ROOT, "engine", f), envir = e)
 })
 
-ENG_FEATURES <- c("base", "spa", "spamix", "spamixlocal", "spagrm", "gatevar", "groupvar", "firth", "acat", "melded", "double")
+ENG_FEATURES <- c("base", "spa", "spamix", "spamixlocal", "spagrm", "gatevar", "groupvar", "robust", "firth", "acat", "melded", "double")
 ENG_TESTS_1DF <- c("total", "shared")
 
 # eng_plan(): the options each feature set picks. A single feature is "base + that one part".
@@ -39,10 +39,12 @@ eng_plan <- function(features, type, pooling) {
     if (features %in% c("spamixlocal", "acat") && !la) why <- paste0("feature '", features, "' exists in the local-ancestry mode only")
     if (features == "gatevar" && type != "tte") why <- "the GATE-style variance is for time to event"
     if (features == "groupvar" && type != "quantitative") why <- "per-group residual variance is for quantitative traits"
+    if (features == "robust" && type != "quantitative") why <- "the sandwich (robust) variance is for quantitative traits"
+    if (features == "robust" && la) why <- "the sandwich (robust) variance exists in mega and stratified mode only"
     if (features == "firth" && type == "quantitative") why <- "the Firth refit is for binary and time-to-event traits"
     p <- list(features = features, not_applicable = why,
               variance = if (type == "tte") "plain" else "model",                # base: what a standard tool does (today: plain Cox information)
-              groupvar = FALSE, groupvar_rule = FALSE, gvar_always = FALSE, spa = "none", af = "pooled", dep = "indep", ratio = FALSE, firth = FALSE, acat = FALSE, joint = "model")
+              groupvar = FALSE, groupvar_rule = FALSE, gvar_always = FALSE, robust = FALSE, spa = "none", af = "pooled", dep = "indep", ratio = FALSE, firth = FALSE, acat = FALSE, joint = "model")
     melded <- features %in% c("melded", "double")
     if (features == "spa") p$spa <- "trait"
     if (features == "spamix") { p$spa <- "geno"; p$af <- "individual" }
@@ -51,6 +53,7 @@ eng_plan <- function(features, type, pooling) {
     if (features == "gatevar" || melded) p$variance <- "model"
     if (features == "groupvar" || (melded && type == "quantitative")) p$groupvar <- TRUE
     if (melded && type == "quantitative") p$groupvar_rule <- TRUE                 # rule R6: melded fits it only where the spreads differ
+    if (features == "robust") p$robust <- TRUE                                   # sandwich variance of the score (mode A, quantitative)
     if (features == "firth" || (melded && type != "quantitative")) p$firth <- TRUE
     if (features == "acat" || (melded && la)) p$acat <- TRUE
     if (melded) { p$spa <- "geno"; p$af <- if (la) "both" else "individual"; p$dep <- "pairs" }
@@ -240,6 +243,7 @@ ss_engine <- function(ds, trait, mode, args) {
                Xa = if (plan$af %in% c("individual", "both", "stacked")) eng_clean_design(X[, grep("^qhat_", colnames(X)), drop = FALSE], intercept = TRUE) else NULL,
                pairs = if (plan$dep == "pairs") eng_pairs(ibd, keep, ds$samples) else NULL,
                share = if (la) as.matrix(ds$samples[keep, paste0("qhat_", seq_len(K)), with = FALSE]) else NULL)
+    if (plan$robust) st$res <- as.numeric(nul$y - nul$X1 %*% nul$beta)              # marginal residual for the sandwich variance
     if (plan$spa == "trait") st$tspa <- spa_prepare(if (type == "binary") "bernoulli" else "empirical", resid = nul$r, X = if (ncol(Xc)) Xc else NULL,
                                                     mu = if (type == "binary") nul$mu else NULL, cutoff = a$spa_cutoff)
     refit_how <- ""
@@ -284,10 +288,18 @@ ss_engine <- function(ds, trait, mode, args) {
     ev_tot <- cev(G, 2, minor_alt)
     # ---- (b) the score and its model variance, all variants at once ----
     T1 <- list()                                                                 # the 1-df tests: U, V, beta, se, mac, ev, usable
-    PG <- NULL; zs <- NULL
+    PG <- NULL; zs <- NULL; extra <- rep("", B)
     if (!la) {
         PG <- st$proj(G); Ut <- as.numeric(crossprod(G, r)); Vt <- colSums(G * PG)
         T1$total <- list(U = Ut, V = Vt, beta = Ut / Vt, se = 1 / sqrt(Vt), mac = mac, ev = ev_tot, ok = testable & Vt > 0)
+        if (plan$robust) {
+            # sandwich (robust) variance of the score: U = sum_i (PG)_i e_i with e = y - X beta (P X = 0), so its variance
+            # without the model's residual-variance assumption is sum over families (connected relatedness components)
+            # of (sum_i (PG)_i e_i)^2, times n / (n - p) (HC1). The model variance Vt stays the information (beta = U / Vt).
+            Vr <- colSums(rowsum(PG * st$res, st$nul$comp, reorder = FALSE)^2) * n / max(n - ncol(st$nul$X1), 1)
+            T1$total$V <- Vt^2 / Vr; T1$total$se <- sqrt(Vr) / Vt; T1$total$ok <- T1$total$ok & Vr > 0
+            extra <- paste0(extra, ";robust=1;v_ratio=", format(signif(Vr / Vt, 4), trim = TRUE))
+        }
     } else {
         cols <- c(Hk[seq_len(K - 1L)], Dk); p <- length(cols); iz <- seq_len(K - 1L); id <- K - 1L + seq_len(K)
         PA <- lapply(cols, st$proj)
@@ -320,7 +332,6 @@ ss_engine <- function(ds, trait, mode, args) {
     }
     for (t in names(T1)) { T1[[t]]$z <- T1[[t]]$beta / T1[[t]]$se; T1[[t]]$p_base <- 2 * stats::pnorm(-abs(T1[[t]]$z)); T1[[t]]$p <- T1[[t]]$p_base
         T1[[t]]$fired <- rep(FALSE, B); T1[[t]]$fail <- rep(FALSE, B) }
-    extra <- rep("", B)
     # ---- (c) + (d) rule R1: the saddlepoint ----
     if (plan$spa == "geno") {
         af <- eng_af(plan$af, Dk, Hk, st$Xa, a$af_min_mac, a$af_slope_p)

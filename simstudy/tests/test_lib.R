@@ -125,13 +125,13 @@ ok(identical(names(ss_empty_results()), names(SS_RESULT_COLS)) && identical(ss_v
 
 # --- registry and runner ---
 reg <- ss_registry()
-ok(nrow(reg) == 58 && !anyDuplicated(reg$method_id), "registry.tsv: 58 methods, unique ids")
-ok(all(paste0("eng.", rep(c("strat", "mega", "la"), each = 3), ".", c("base", "melded", "double")) %in% reg$method_id) && all(paste0("eng.la.", SS_FEATURE_SETS) %in% reg$method_id), "engine: base, every single feature, melded and the double-count control are registered")
+ok(nrow(reg) == 60 && !anyDuplicated(reg$method_id), "registry.tsv: 60 methods, unique ids")
+ok(all(paste0("eng.", rep(c("strat", "mega", "la"), each = 3), ".", c("base", "melded", "double")) %in% reg$method_id) && all(paste0("eng.la.", setdiff(SS_FEATURE_SETS, SS_FEATURES_MODE_A)) %in% reg$method_id) && all(paste0("eng.", rep(c("strat", "mega"), each = length(SS_FEATURES_MODE_A)), ".", SS_FEATURES_MODE_A) %in% reg$method_id) && !any(paste0("eng.la.", SS_FEATURES_MODE_A) %in% reg$method_id), "engine: base, every single feature (the mode-A-only ones in strat and mega), melded and the double-count control are registered")
 ok(all(c("meta.fe", "meta.re2", "meta.mrmega", "meta.megare2", "mega.hetjoint") %in% reg$method_id), "meta layer registered (fixed effect, RE2, MR-MEGA, RE2 on mega, mega + heterogeneity joint)")
 cmp <- c("regenie", "saige", "gate", "spacox", "gwasurvivr", "plink2", "genesis", "gmmat", "fastgwa", "bolt", "tractor", "tractormix", "felix")
 ok(all(vapply(cmp, function(x) any(grepl(paste0("^cmp\\.", x, "\\."), reg$method_id)), NA)), "all 13 comparators registered")
 ok(!grepl("tte", reg[method_id == "cmp.felix.la", traits]) && reg[method_id == "cmp.felix.la", family] == "comparator", "FELIX is a comparator without time to event")
-ok(all(reg[grepl("gatevar", method_id), traits] == "tte") && all(reg[grepl("groupvar", method_id), traits] == "quant,mrd"), "GATE variance is time to event only; group variance is quantitative only")
+ok(all(reg[grepl("gatevar", method_id), traits] == "tte") && all(reg[grepl("groupvar|robust", method_id), traits] == "quant,mrd"), "GATE variance is time to event only; group variance and the sandwich variance are quantitative only")
 am <- ss_applicability_matrix(reg, K = 3L)
 ok(nrow(am) == nrow(reg) && all(unlist(am[, names(SS_TRAITS), with = FALSE]) %in% c("ok", "not_applicable", "not_installed")) && am[method_id == "cmp.felix.la", tte] == "not_applicable", "applicability matrix: every method x trait has a recorded value")
 # a toy registry around the toy method

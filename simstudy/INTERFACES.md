@@ -195,13 +195,13 @@ of these), `fe`, `re2`, `mrmega`, `mrmega_het_anc`, `mrmega_het_res`, `mega_main
 Beside it, `<method_group>.calls.tsv`: one row per method call (`SS_CALL_COLS`: `cell_id`, `block`, `rep`,
 `method_id`, `trait`, `mode`, `analysis`, `status`, `n_rows`, `n_ok`, `runtime_sec`, `seed`, `started`, `node`).
 
-### 3.3 The method ids (`lib/registry.tsv`, 58 rows)
+### 3.3 The method ids (`lib/registry.tsv`, 60 rows)
 
 Registry columns: `method_id`, `family`, `method_group`, `mode`, `analysis`, `traits`, `k_min`, `k_max`,
 `relatives` (`model`, `sparse`, `none`, `inherits`), `requires` (`R:<package>`, `bin:<program>`), `needs` (empty,
 `strat`, `strat+mega`), `file`, `fn`, `args`, `note`.
 
-**Integrated engine**: one function, `ss_engine(ds, trait, mode, args)` in `engine/engine.R`, for all 29 ids
+**Integrated engine**: one function, `ss_engine(ds, trait, mode, args)` in `engine/engine.R`, for all 31 ids
 `eng.<pooling>.<features>`:
 
 - `pooling`: `strat` (mode A, one fit per `group`, rows with `analysis = stratum`, `stratum = <group>`, test `total`),
@@ -218,6 +218,7 @@ Registry columns: `method_id`, `family`, `method_group`, `mode`, `analysis`, `tr
 | `spagrm` | + relatives' genotype correlation inside the saddlepoint | all | all |
 | `gatevar` | + GATE-style variance for the Cox score test with relatives | `tte` | all |
 | `groupvar` | + residual variance per ancestry group | `quant`, `mrd` | all |
+| `robust` | + sandwich (robust) variance of the score, summed within families (connected relatedness components), HC1 factor n / (n - p); `rule_other` `robust=1;v_ratio=` (robust / model variance). Asymptotic: it can run liberal for rare variants | `quant`, `mrd` | `strat`, `mega` |
 | `firth` | + Firth-penalised effect refit by rules R2 / R3 | `binary`, `tte` | all |
 | `acat` | + Cauchy combination of the joint and per-background tests | all | `la` |
 | `melded` | ONE integrated correction: every part in one statistic, each dropping out by itself when not needed | all | all |

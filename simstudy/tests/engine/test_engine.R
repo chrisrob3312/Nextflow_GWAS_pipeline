@@ -71,6 +71,15 @@ if ("exact" %in% only) {
     check("quantitative, unrelated: beta equals lm()", max(abs(r$beta[ok] - lmr[, 1])) < 1e-9, fmt(max(abs(r$beta[ok] - lmr[, 1]))))
     check("quantitative, unrelated: score statistic equals lm()'s t, mapped to the score scale", max(abs(r$stat[ok]^2 - z2)) < 1e-8, fmt(max(abs(r$stat[ok]^2 - z2))))
     check("quantitative, unrelated: no relatedness term was fitted (tau 0, fixed-effects null)", attr(run_gwas(dsU, "quant", 1, "mega", "base"), "null")$ALL$tau == 0)
+    # feature 'robust': the HC1 sandwich score test, by hand from lm (no relatives: every person is their own cluster)
+    rr <- run_gwas(dsU, "quant", 1, "mega", "robust"); rr <- rr[match(vidU, variant_id)]; okr <- rr$status == "ok"
+    X1 <- cbind(1, XU); e0 <- lm.fit(X1, y)$residuals; Gt <- GU[, okr] - X1 %*% qr.coef(qr(X1), GU[, okr]); nn <- length(y); pp <- qr(X1)$rank
+    zr <- colSums(Gt * e0) / sqrt(colSums(Gt^2 * e0^2) * nn / (nn - pp))
+    check("feature robust, quantitative, unrelated: the score statistic equals the HC1 sandwich score test by hand; beta stays the model's",
+          sum(okr) > 50 && max(abs(rr$stat[okr] - zr)) < 1e-8 && max(abs(rr$beta[okr] - r$beta[okr])) < 1e-12 && all(grepl("robust=1;v_ratio=", rr$rule_other[okr])), fmt(max(abs(rr$stat[okr] - zr))))
+    check("feature robust: not_applicable for binary and time to event, and in local-ancestry mode",
+          all(run_gwas(dsU, "binary", 1, "mega", "robust")$status == "not_applicable") && all(run_gwas(dsU, "tte", 1, "mega", "robust")$status == "not_applicable") &&
+          all(run_gwas(dsU, "quant", 1, "local", "robust")$status == "not_applicable"))
     r <- run_gwas(dsU, "binary", 1, "mega", "base"); r <- r[match(vidU, variant_id)]; y <- ss_pheno(dsU, "binary", 1)$y; ok <- r$status == "ok"
     g0 <- glm(y ~ XU, family = binomial); rao <- sapply(which(ok), function(j) anova(g0, glm(y ~ XU + GU[, j], family = binomial), test = "Rao")$Rao[2])
     check("binary, unrelated: score statistic equals glm's score (Rao) test", max(abs(r$stat[ok]^2 - rao) / pmax(1, rao)) < 1e-4, fmt(max(abs(r$stat[ok]^2 - rao))))
@@ -325,6 +334,8 @@ if (section("calib")) {
         check(sprintf("families (500 sib pairs), %s, %s: within binomial limits at 0.05 (%s) and 0.001 (%s)", tr, f, fmt(rate(r, "total", 0.05)[1]), fmt(rate(r, "total", 0.001)[1])), within(r, "total", 0.05) && within(r, "total", 0.001)) }
     r <- run_gwas(dsF, "tte", 1, "mega", "gatevar", variants = vid, null_backend = "fallback")
     check(sprintf("families, time to event, gatevar (GATE-style variance, fallback null): within binomial limits at 0.05 (%s) and 0.001 (%s)", fmt(rate(r, "total", 0.05)[1]), fmt(rate(r, "total", 0.001)[1])), within(r, "total", 0.05) && within(r, "total", 0.001))
+    r <- run_gwas(dsF, "quant", 1, "mega", "robust", variants = vid)
+    check(sprintf("families, quantitative, robust (sandwich summed within families): within binomial limits at 0.05 (%s) and 0.001 (%s)", fmt(rate(r, "total", 0.05)[1]), fmt(rate(r, "total", 0.001)[1])), within(r, "total", 0.05) && within(r, "total", 0.001))
     r <- run_gwas(dsF, "quant", 1, "mega", "groupvar", variants = vid)
     check(sprintf("families, quantitative, groupvar: within binomial limits at 0.05 (%s) and 0.001 (%s)", fmt(rate(r, "total", 0.05)[1]), fmt(rate(r, "total", 0.001)[1])), within(r, "total", 0.05) && within(r, "total", 0.001))
     if ("control" %in% only) {
@@ -342,7 +353,7 @@ if (section("calib")) {
 if (section("contract")) {
     fx <- dsdir("fixture"); dir.create(fx, recursive = TRUE); ss_make_fixture(fx, n = 240, K = 3, m_null = 40, seed = 5); ds <- ss_open_dataset(fx)
     reg <- ss_registry(); ids <- reg$method_id[grepl("^eng\\.", reg$method_id) | reg$method_id == "ref.today.la"]
-    check("the registry holds 29 engine ids and ref.today.la, all served by simstudy/engine/", sum(grepl("^eng\\.", ids)) == 29L && "ref.today.la" %in% ids && all(reg[method_id %in% ids]$file %in% c("engine/engine.R", "engine/today.R")))
+    check("the registry holds 31 engine ids and ref.today.la, all served by simstudy/engine/", sum(grepl("^eng\\.", ids)) == 31L && "ref.today.la" %in% ids && all(reg[method_id %in% ids]$file %in% c("engine/engine.R", "engine/today.R")))
     all_res <- list(); bad <- character(0); nrun <- 0L; nna <- 0L
     for (id in ids) for (tr in names(SS_TRAITS)) {
         o <- ss_run_method(id, ds, tr, 1L, registry = reg); nrun <- nrun + 1L

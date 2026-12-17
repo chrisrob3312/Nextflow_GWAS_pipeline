@@ -5,7 +5,7 @@ p-value. Contract: `../INTERFACES.md` section 3.3.
 
 | file | what |
 |---|---|
-| `engine.R` | `run_gwas()` (the user-facing function), `ss_engine()` (the registry function of the 29 `eng.*` ids), `eng_plan()` (what a feature set means), the rules, the mode B tests, the refit at hits |
+| `engine.R` | `run_gwas()` (the user-facing function), `ss_engine()` (the registry function of the 31 `eng.*` ids), `eng_plan()` (what a feature set means), the rules, the mode B tests, the refit at hits |
 | `null_model.R` | (a) `eng_null()`: null model with the relatedness term, quantitative / binary / Cox; (b) `eng_projector()`: the score's variance |
 | `cgf.R` | (c) `eng_af()`, `eng_pairs()`, `eng_cgf_chunk()`: the genotype null distribution; `eng_spa_two_sided()`: THE saddlepoint |
 | `linalg.R` | sweep operator for many variants at once, family components, block inverse |
@@ -41,7 +41,11 @@ iteration with an AI-REML step for the variance for binary and Cox). Each row sa
 (quantitative, binary); for Cox the GATE-style `(I + tau W Psi)^-1 W` with W the Cox information over people,
 computed with sparse solves, never an n x n dense inverse. `plain`: the Cox information without the frailty
 (what today's engine uses; conservative when the null has a frailty). Per-group residual variance (`groupvar`) is an
-option of the null model, so it reaches the variance through Sigma.
+option of the null model, so it reaches the variance through Sigma. `robust` (quantitative, mega / stratified only)
+replaces the model variance of the score by the sandwich: with e = y - X beta, Var(U) = sum over families (connected
+relatedness components) of (sum_i (PG)_i e_i)^2, times n / (n - p) (HC1); beta stays U / (G'PG), se = sqrt(robust) / (G'PG),
+and `rule_other` carries `robust=1;v_ratio=` (robust over model variance). It is asymptotic and can be liberal for rare
+variants.
 
 **(c) Genotype null distribution** (`cgf.R`). The score is a weighted sum of alleles over haplotypes, residuals held
 fixed. Each haplotype's allele is Bernoulli with a frequency from the chosen model: `pooled`; `individual` (a
@@ -89,6 +93,7 @@ coxme for time to event when installed (`refit=coxme`), otherwise the fixed-effe
 | `spagrm` | as base | genotype side | pooled | pairs | |
 | `gatevar` (tte) | GATE-style | none | | | |
 | `groupvar` (quant, mrd) | model, a residual variance per group | none | | | |
+| `robust` (quant, mrd; mega / strat) | sandwich (HC1), summed within families | none | | | |
 | `firth` (binary, tte) | as base | none | | | R2 / R3 |
 | `acat` (local) | as base | none | | | `acat`, `primary` rows |
 | `melded` | model (+ groupvar by rule R6; GATE-style in local-ancestry mode only: in mega / stratified mode a time-to-event melded p never uses it, so the projection is skipped, `var=plain`) | genotype side, once | individual (local mode: both) | pairs | R2 / R3, `acat`, `primary` |
