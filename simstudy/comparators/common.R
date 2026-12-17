@@ -86,9 +86,10 @@ cmp_strata <- function(ds, pooling) {
     else ss_stop("pooling must be strat, mega or la (got '", pooling, "')")
 }
 # cmp_covars(ds, keep, extra): the covariate matrix of the analysed people, full column rank with the intercept
-# (constant and collinear columns dropped, in column order: the earlier column stays). attr "dropped" names them.
+# (constant and collinear columns dropped, in column order: the earlier column stays; then near-collinear ones until
+# every VIF <= vif_max, group dummies first). attr "dropped" names them.
 # extra: more columns (n x p, e.g. group indicators of a pooled model).
-cmp_covars <- function(ds, keep = seq_len(ds$n), extra = NULL, group_dummies = FALSE) {
+cmp_covars <- function(ds, keep = seq_len(ds$n), extra = NULL, group_dummies = FALSE, vif_max = 50) {
     X <- ss_covariates(ds)[keep, , drop = FALSE]
     if (group_dummies && length(ds$groups) > 1) {
         g <- ds$samples$group[keep]; lv <- ds$groups[ds$groups %in% g]
@@ -97,7 +98,20 @@ cmp_covars <- function(ds, keep = seq_len(ds$n), extra = NULL, group_dummies = F
     if (!is.null(extra)) X <- cbind(X, extra[keep, , drop = FALSE])
     q <- qr(cbind(1, X), tol = 1e-8)
     ok <- seq_len(ncol(X)) %in% (q$pivot[seq_len(q$rank)] - 1L)
-    out <- X[, ok, drop = FALSE]; attr(out, "dropped") <- colnames(X)[!ok]; out
+    out <- X[, ok, drop = FALSE]; dropped <- colnames(X)[!ok]
+    # Near-collinear columns pass the rank check but not the tools' own checks (plink2 --glm stops when a covariate's
+    # variance inflation factor is above 50, its --vif default: seen with K = 5 group dummies next to the ancestry
+    # proportions). Columns are dropped one at a time, highest VIF first, a group dummy before any other column,
+    # until every VIF is at most vif_max; every comparator gets the same set, and the count is in rule_other.
+    repeat {
+        if (ncol(out) < 2L) break
+        v <- tryCatch(diag(solve(stats::cor(out))), error = function(e) rep(Inf, ncol(out)))
+        if (all(is.finite(v) & v <= vif_max)) break
+        bad <- which(!is.finite(v) | v > vif_max); g <- bad[startsWith(colnames(out)[bad], "grp_")]
+        j <- if (length(g)) g[which.max(v[g])] else bad[which.max(v[bad])]
+        dropped <- c(dropped, colnames(out)[j]); out <- out[, -j, drop = FALSE]
+    }
+    attr(out, "dropped") <- dropped; out
 }
 # cmp_stratum_check(ph, keep, min_n, min_events): "" when the stratum can be analysed, else the reason
 cmp_stratum_check <- function(ph, keep, min_n = 30, min_events = 5) {
