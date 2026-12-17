@@ -156,6 +156,16 @@ if (opt$action == "init") {
 if (opt$action == "pending") {
     if (is.na(opt$stamp) || !grepl("^[A-Za-z0-9_]+$", opt$stamp)) ss_stop("pending: --stamp must hold letters, digits and _ only")
     cfg <- ch_config(run); res <- ch_resources()
+    # the task lists, their input hashes and every done marker were made from grid.tsv as it was planned: a grid edited
+    # since then would be run under the old plan (O4), so it stops here instead
+    rr <- file.path(run, "record", "run.tsv")
+    if (file.exists(rr)) {
+        want <- ss_read_kv(rr)$grid_md5; now <- ch_md5_file(file.path(run, "grid.tsv"))
+        if (!is.null(want) && !identical(as.character(want), now))
+            ss_stop("grid.tsv of ", run, " is not the grid this run was planned with (md5 ", now, ", record/run.tsv says ", want, "). The task lists ",
+                    "and done markers belong to the planned grid, so nothing was submitted. Put the planned grid.tsv back to resume this run, ",
+                    "or start a new run with the change (submit.sh --design <a design file with it> --out <a new directory>).")
+    }
     stages <- sp(opt$stages); bad <- setdiff(stages, CH_STAGES); if (length(bad) || !length(stages)) ss_stop("--stages: ", paste(bad, collapse = ", "), " is not one of ", paste(CH_STAGES, collapse = ", "))
     if (opt$array_max < 1) ss_stop("--array_max must be >= 1")
     pdir <- file.path(run, "tasks", "pending"); dir.create(pdir, recursive = TRUE, showWarnings = FALSE)

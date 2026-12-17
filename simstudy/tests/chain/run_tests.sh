@@ -332,6 +332,17 @@ if want local; then
     has 'to do: simulate 0, analyse 0, meta 1 task' "${O}"; ok $? "O5: an analyse result written again (other modification time, analysis still done): its block's meta task is pending"
     awk -F'\t' '$1 == "upstream_fp" && length($2) == 32 { f = 1 } END { exit !f }' "${R}/done/meta/c00001.b001.done"; ok $? "O5: the meta done marker carries the fingerprint of the result files it read (upstream_fp)"
     local_env bash "${SUBMIT}" --resume --backend local --stages meta --out "${R}" > /dev/null 2>&1
+    # O4: a grid edited after planning is refused on --resume, nothing run
+    cp "${R}/grid.tsv" "${W}/grid.planned"
+    awk -F'\t' 'BEGIN { OFS = "\t" } NR == 1 { for (i = 1; i <= NF; i++) if ($i == "n") c = i } NR > 1 && $1 == "c00001" { $c = $c + 1 } { print }' "${W}/grid.planned" > "${R}/grid.tsv"
+    ! cmp -s "${W}/grid.planned" "${R}/grid.tsv"; ok $? "O4 setup: n of c00001 changed by hand in grid.tsv"
+    local_env bash "${SUBMIT}" --resume --backend local --dry_run --out "${R}" > "${O}" 2>&1; rc=$?
+    [[ "${rc}" != 0 ]] && has 'is not the grid this run was planned with' "${O}" && ! has 'to do:' "${O}"; ok $? "O4: --resume --dry_run with an edited grid.tsv STOPS and says why (no plan, no silent reuse)"
+    local_env bash "${SUBMIT}" --resume --backend local --stages collect --out "${R}" > "${O}" 2>&1; rc=$?
+    [[ "${rc}" != 0 ]] && has 'is not the grid this run was planned with' "${O}"; ok $? "O4: --resume (not dry) with an edited grid.tsv STOPS too"
+    cp "${W}/grid.planned" "${R}/grid.tsv"
+    local_env bash "${SUBMIT}" --resume --backend local --dry_run --out "${R}" > "${O}" 2>&1; rc=$?
+    [[ "${rc}" == 0 ]] && has 'to do: simulate 0, analyse 0, meta 0 task' "${O}"; ok $? "O4: the planned grid put back: --resume goes on, nothing to do"
     # a planted failure: exit 1, failure table, then resume
     R2="${W}/run_fail"
     SS_STUB_FAIL_SIM=c00001.b002 local_env bash "${SUBMIT}" --preset tiny --backend local --workers 4 --stages simulate,analyse,meta,summarise,report,collect --method_groups cmp_r --traits quant --out "${R2}" > "${O}" 2>&1; rc=$?
