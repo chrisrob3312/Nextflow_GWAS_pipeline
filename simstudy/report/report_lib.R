@@ -702,8 +702,9 @@ rp_merge <- function(run_dir, R = rp_read_rules(), controls = rp_read_controls()
     d <- data.table::rbindlist(lapply(fs, function(f) { x <- tryCatch(ss_read_kv(f), error = function(e) NULL); if (is.null(x)) return(NULL)
         k <- grep("rss|mem", names(x), ignore.case = TRUE, value = TRUE); if (!length(k)) return(NULL)
         p <- strsplit(sub("\\.tsv$", "", basename(f)), ".", fixed = TRUE)[[1]]
-        data.table::data.table(stage = basename(dirname(f)), method_group = if (length(p) >= 3) p[3] else "-", key = k, value = suppressWarnings(as.numeric(unlist(x[k])))) }))
+        data.table::data.table(stage = basename(dirname(f)), method_group = if (length(p) >= 3) p[3] else "-", key_ = k, value = suppressWarnings(as.numeric(unlist(x[k])))) }))   # key_: "key =" is data.table()'s own sort-key argument
     if (!nrow(d)) return(.rp_empty(cols))
+    data.table::setnames(d, "key_", "key")
     d[!is.na(value), .(n_tasks = .N, median = stats::median(value), max = max(value)), by = .(stage, method_group, key)]
 }
 # rp_summarise(run_dir, ...): the whole stage. cells = NULL: every cell that has results or is in the grid.
