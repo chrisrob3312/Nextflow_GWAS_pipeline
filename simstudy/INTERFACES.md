@@ -87,7 +87,7 @@ ss_dose(h, hd = NULL)                      # n x B total ALT dose
 ss_hapcount(h, K)                          # list of K: haplotypes on background k (0, 1, 2)
 ss_anc_dose(h, K, hd = NULL)               # list of K: ALT dose on background k
 ss_tractor_chunk(ds, idx, dosage = FALSE)  # the shape bin/tractor_model.R test_chunk() takes (variants x samples)
-ss_pheno(ds, trait, rep)                   # list(trait, type, y) or list(trait, type, time, event, event_code)
+ss_pheno(ds, trait, rep)                   # list(trait, type, y) or list(trait, type, time, event, event_code, entry); entry = delayed entry (tte_entry__r<NNN>) or NULL
 ss_covariates(ds, ancestry = TRUE)         # numeric matrix: meta covariates + qhat_2..qhat_K, no intercept
 ss_read_kinship(ds); ss_read_grm(ds)       # sparse symmetric n x n; GRM = 2 x kinship; dimnames iid
 ss_read_ibd(ds)                            # related pairs (i < j): kinship, ibd1, ibd2, iid1, iid2
@@ -188,7 +188,8 @@ with `ss_write_results()`, read with `ss_read_results()`. Columns, in this order
 
 Test names (`SS_TEST_REGEX`): `total` (1-df total dose), `shared` (1-df shared effect, local ancestry adjusted),
 `anc1`..`anc7` (1-df, background k), `joint` (K-df), `het` (heterogeneity across backgrounds, or Cochran's Q across
-strata), `acat` (Cauchy of the joint and per-background tests), `primary` (a method's own headline p when it is none
+strata), `acat` (Cauchy of the joint and per-background tests; every p is capped at 1 - 1e-15 before a Cauchy
+combination, in the engine and in the comparators' `cmp_cauchy()`), `primary` (a method's own headline p when it is none
 of these), `fe`, `re2`, `mrmega`, `mrmega_het_anc`, `mrmega_het_res`, `mega_main`, `mega_het`, `mega_joint`,
 `mega_re2`. Row key: (`cell_id`, `block`, `rep`, `method_id`, `trait`, `analysis`, `stratum`, `variant_id`, `test`).
 

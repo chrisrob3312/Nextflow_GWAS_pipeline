@@ -69,14 +69,17 @@ eng_plan <- function(features, type, pooling) {
 }
 
 # Cauchy combination over the columns of a matrix of p-values, row by row (bin/tractor_model.R acat(), same formula;
-# NA entries are left out; a row with no p gives NA)
+# NA entries are left out; a row with no p gives NA). S10: every p is capped at 1 - 1e-15 first, so a p of exactly 1
+# (a capped saddlepoint can give one) enters as a large negative term instead of forcing the combined p to 1 (the
+# ACAT package's rule, which bin/ acat() keeps); any p = 0 still gives 0.
+ENG_ACAT_PMAX <- 1 - 1e-15
 eng_acat <- function(P) {
-    P <- as.matrix(P); ok <- !is.na(P); n <- rowSums(ok)
+    P <- as.matrix(P); P[!is.na(P) & P > ENG_ACAT_PMAX] <- ENG_ACAT_PMAX; ok <- !is.na(P); n <- rowSums(ok)
     small <- ok & P < 1e-16; big <- ok & !small
     Tn <- rowSums(ifelse(big, tan((0.5 - ifelse(big, P, 0.5)) * pi), 0)) + rowSums(ifelse(small, 1 / ifelse(small, P, 1) / pi, 0))
     Tn <- Tn / pmax(n, 1)
     out <- ifelse(Tn > 1e15, (1 / Tn) / pi, stats::pcauchy(Tn, lower.tail = FALSE))
-    out[rowSums(ok & P == 0) > 0] <- 0; out[rowSums(ok & P >= 1) > 0 & !(rowSums(ok & P == 0) > 0)] <- 1
+    out[rowSums(ok & P == 0) > 0] <- 0
     out[n == 0] <- NA_real_
     out
 }
@@ -219,8 +222,10 @@ ss_engine <- function(ds, trait, mode, args) {
     if (small) return(list(rows = .eng_na_rows(ds, idx, stratum, tests, "not_applicable", n), info = list(status = "too small")))
     X <- Xall[keep, , drop = FALSE]
     fit_null <- function(gv) {
-        key <- list(dataset = a$dskey, trait = a$trait, rep = a$rep, type = type, keep = keep, groupvar = gv && type == "quantitative", backend = a$null_backend, version = 1L)
+        key <- list(dataset = a$dskey, trait = a$trait, rep = a$rep, type = type, keep = keep, groupvar = gv && type == "quantitative", backend = a$null_backend,
+                    entry = if (type == "tte" && !is.null(ph$entry)) .eng_hash(ph$entry[keep]), version = 1L)
         .eng_null_cached(key, function() eng_null(type, y = if (type != "tte") ph$y[keep], time = if (type == "tte") ph$time[keep], event = if (type == "tte") ph$event[keep],
+                                                  entry = if (type == "tte" && !is.null(ph$entry)) ph$entry[keep],
                                                   X = X, grm = grm[keep, keep, drop = FALSE], group = ds$samples$group[keep], groupvar = gv, backend = a$null_backend),
                          dir = a$null_cache_dir)
     }
@@ -253,7 +258,11 @@ ss_engine <- function(ds, trait, mode, args) {
         # is the fixed-effects fit WITHOUT the relatedness term and every row says so (refit=no_rel). The random effects
         # of the null cannot stand in as a covariate: they are a function of each person's own outcome.
         Xr <- if (ncol(Xc)) Xc else NULL; rel <- nul$tau > 0
-        if (type == "tte" && rel && ss_has_pkg("coxme")) { ids <- as.character(seq_len(n)); Kd <- as.matrix(nul$Psi); dimnames(Kd) <- list(ids, ids)
+        if (type == "tte" && !is.null(nul$entry) && any(nul$entry > 0)) {
+            # S10: bin/tractor_model.R exact_refit() fits Surv(time, event) and cannot take entry times; a refit that
+            # ignored the left truncation would replace a correct scan by a wrong refit, so the refit is skipped
+            st$a$refit_p <- 0; refit_how <- ";refit=skipped_entry" }
+        else if (type == "tte" && rel && ss_has_pkg("coxme")) { ids <- as.character(seq_len(n)); Kd <- as.matrix(nul$Psi); dimnames(Kd) <- list(ids, ids)
             st$refit <- list(type = "coxme", K = Kd, ids = ids, time = nul$time, event = nul$event, strata = NULL, X = Xr); refit_how <- ";refit=coxme" }
         else { st$refit <- if (type == "tte") list(type = "cox", time = nul$time, event = nul$event, strata = NULL, X = Xr) else list(type = "binary", y = nul$y, X = Xr)
             refit_how <- if (rel) ";refit=no_rel" else ";refit=plain" }

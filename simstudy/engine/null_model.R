@@ -1,6 +1,9 @@
 # simstudy/engine/null_model.R: component (a) the null model, and component (b) the variance of the score
 # ---------------------------------------------------------------------------------------------------------------------
-# (a) eng_null(type, y | time + event, X, grm, group, groupvar, backend)
+# (a) eng_null(type, y | time + event, X, grm, group, groupvar, backend, entry)
+#     entry (time to event only): the entry time of each person (left truncation, counting-process risk sets); NULL or
+#     all 0 = everyone at risk from time 0. Every Cox piece (fixed fit, fallback frailty fit, coxme, the information
+#     operator of the score variance) uses the same (entry, exit] risk sets.
 #     One model form for the three trait types, the relatedness term always in:
 #       quantitative   y = X a + b + e,       b ~ N(0, tau Psi),  e_i ~ N(0, s2[group_i])  (one s2 unless groupvar)
 #       binary         logit P(y = 1) = X a + b                     (penalised quasi-likelihood, as GMMAT / GENESIS)
@@ -40,36 +43,48 @@ eng_clean_design <- function(X, intercept = TRUE) {
 }
 
 # --- the Cox (Breslow) quantities at a linear predictor eta ---------------------------------------------------------
-# eng_cox_parts(time, event, eta): baseline, expected counts mu_i = Lambda0(t_i) exp(eta_i), martingale residuals, and
-# what the information operator needs. W = diag(mu) - C C' with C[i, j] = w_i 1(t_i >= u_j) sqrt(d_j) / S0_j over the
-# distinct event times u_j (d_j events, S0_j = sum of w over the risk set).
-eng_cox_parts <- function(time, event, eta) {
-    n <- length(time); w <- exp(eta - max(eta)); sc <- exp(max(eta))        # scale-free: mu does not depend on sc
-    o <- order(time, -event); ts <- time[o]; ws <- w[o]; es <- event[o]
-    rcs <- rev(cumsum(rev(ws)))
-    ut <- unique(ts[es == 1]); J <- length(ut)
+# eng_cox_parts(time, event, eta, entry): baseline, expected counts mu_i = exp(eta_i) (Lambda0(t_i) - Lambda0(entry_i)),
+# martingale residuals, and what the information operator needs. Counting-process risk sets: person i is at risk at an
+# event time u when entry_i < u <= t_i (entry = NULL or 0: everyone from time 0; left truncation otherwise).
+# W = diag(mu) - C C' with C[i, j] = w_i 1(i at risk at u_j) sqrt(d_j) / S0_j over the distinct event times u_j (d_j
+# events, S0_j = sum of w over the risk set). cj_i / ej_i = the number of event times <= t_i / <= entry_i, so i is at
+# risk at u_j exactly when ej_i < j <= cj_i.
+eng_cox_parts <- function(time, event, eta, entry = NULL) {
+    n <- length(time); w <- exp(eta - max(eta))                            # scale-free: mu does not depend on the scale
+    ut <- sort(unique(time[event == 1])); J <- length(ut)
     if (!J) stop("eng_cox_parts: no event")
-    d <- tabulate(match(ts[es == 1], ut), J); first <- match(ut, ts); S0 <- rcs[first]
-    cj <- findInterval(ts, ut)                                               # event times <= t_i
-    Lam <- c(0, cumsum(d / S0))[cj + 1L]
-    mu <- numeric(n); mu[o] <- ws * Lam
-    list(n = n, o = o, ws = ws, cj = cj, first = first, d = d, S0 = S0, J = J, mu = mu, mart = event - mu, w = w, events = sum(event == 1))
+    d <- tabulate(match(time[event == 1], ut), J)
+    cj <- findInterval(time, ut)
+    ej <- if (is.null(entry) || !any(entry > 0)) integer(n) else findInterval(entry, ut)
+    if (any(ej > cj)) stop("eng_cox_parts: an entry time is after the exit time")
+    cp <- list(n = n, w = w, cj = cj, ej = ej, d = d, J = J, entry = !all(ej == 0L))
+    cp$S0 <- as.numeric(.eng_cox_rs(cp, matrix(w, n, 1L)))
+    if (any(!(cp$S0 > 0))) stop("eng_cox_parts: an event time with nobody at risk")
+    Lam <- c(0, cumsum(d / cp$S0))
+    cp$mu <- w * (Lam[cj + 1L] - Lam[ej + 1L]); cp$mart <- event - cp$mu; cp$events <- sum(event == 1)
+    cp
 }
-# W A for an n x B matrix A (rows in the original order)
-eng_cox_W <- function(cp, A) {
-    A <- as.matrix(A); As <- A[cp$o, , drop = FALSE]
-    wA <- cp$ws * As
-    rc <- eng_colcumsum(wA[cp$n:1, , drop = FALSE])[cp$n:1, , drop = FALSE]  # sum over t_l >= t_i
-    S1 <- rc[cp$first, , drop = FALSE]                                       # J x B
-    cum <- rbind(0, eng_colcumsum(S1 * (cp$d / cp$S0^2)))
-    Lam <- c(0, cumsum(cp$d / cp$S0))[cp$cj + 1L]
-    out <- matrix(0, cp$n, ncol(A)); out[cp$o, ] <- cp$ws * (Lam * As - cum[cp$cj + 1L, , drop = FALSE])
+# sums over each event time's risk set: J x B, row j = sum over the people at risk at u_j of V
+.eng_cox_rs <- function(cp, V) {
+    V <- as.matrix(V); J <- cp$J
+    acc <- function(idx) { M <- matrix(0, J + 1L, ncol(V)); r <- rowsum(V, idx); M[as.integer(rownames(r)) + 1L, ] <- r
+        eng_colcumsum(M[(J + 1L):1, , drop = FALSE])[(J + 1L):1, , drop = FALSE] }   # row j + 1: sum over idx >= j
+    out <- acc(cp$cj)[-1L, , drop = FALSE]
+    if (cp$entry) out <- out - acc(cp$ej)[-1L, , drop = FALSE]
     out
 }
+# W A for an n x B matrix A
+eng_cox_W <- function(cp, A) {
+    A <- as.matrix(A)
+    S1 <- .eng_cox_rs(cp, cp$w * A)                                         # J x B
+    cum <- rbind(0, eng_colcumsum(S1 * (cp$d / cp$S0^2)))
+    Lam <- c(0, cumsum(cp$d / cp$S0))
+    cp$w * ((Lam[cp$cj + 1L] - Lam[cp$ej + 1L]) * A - (cum[cp$cj + 1L, , drop = FALSE] - cum[cp$ej + 1L, , drop = FALSE]))
+}
 eng_cox_C <- function(cp) {
-    Cs <- outer(cp$cj, seq_len(cp$J), ">=") * cp$ws
-    Cs <- sweep(Cs, 2, sqrt(cp$d) / cp$S0, `*`)
-    C <- matrix(0, cp$n, cp$J); C[cp$o, ] <- Cs; C
+    jj <- seq_len(cp$J)
+    C <- (outer(cp$cj, jj, ">=") & outer(cp$ej, jj, "<")) * cp$w
+    sweep(C, 2, sqrt(cp$d) / cp$S0, `*`)
 }
 
 # --- Sigma^-1 = Wh (I + tau Wh Psi Wh)^-1 Wh as a sparse matrix (Wh = sqrt(w); works with w = 0) ---------------------
@@ -84,7 +99,7 @@ eng_sigma_inv <- function(w, tau, Psi, comp) {
 .eng_dense <- function(M) { M <- as.matrix(M); dimnames(M) <- NULL; M }
 
 # --- fixed-effects fits (the limit when nobody is related) ------------------------------------------------------------
-.eng_fit_fixed <- function(type, y, time, event, X1) {
+.eng_fit_fixed <- function(type, y, time, event, X1, entry = NULL) {
     n <- nrow(X1)
     if (type == "quantitative") {
         f <- stats::lm.fit(X1, y); eta <- as.numeric(X1 %*% f$coefficients); s2 <- sum((y - eta)^2) / (n - ncol(X1))
@@ -96,7 +111,8 @@ eng_sigma_inv <- function(w, tau, Psi, comp) {
         return(list(beta = f$coefficients, eta = eta, mu = mu, w = mu * (1 - mu), s2 = NA_real_, converged = isTRUE(f$converged), iter = f$iter))
     }
     if (ncol(X1)) {
-        f <- survival::coxph(survival::Surv(time, event) ~ X1, ties = "breslow")
+        f <- if (is.null(entry)) survival::coxph(survival::Surv(time, event) ~ X1, ties = "breslow")
+             else survival::coxph(survival::Surv(entry, time, event) ~ X1, ties = "breslow")
         b <- stats::coef(f); eta <- as.numeric(X1 %*% b)
         conv <- (f$iter %||% 0) < survival::coxph.control()$iter.max
     } else { b <- numeric(0); eta <- rep(0, n); conv <- TRUE; f <- list(iter = 0L) }
@@ -150,7 +166,7 @@ eng_sigma_inv <- function(w, tau, Psi, comp) {
 }
 
 # --- binary and Cox: working-response iteration with one AI-REML step for tau at every pass ----------------------------
-.eng_fit_pql <- function(type, y, time, event, X1, Psi, comp, start, tau0 = NULL, fix_tau = FALSE, maxit = 100, tol = 1e-6) {
+.eng_fit_pql <- function(type, y, time, event, X1, Psi, comp, start, tau0 = NULL, fix_tau = FALSE, maxit = 100, tol = 1e-6, entry = NULL) {
     n <- nrow(X1); q0 <- ncol(X1)
     # Cox: the level of the linear predictor belongs to the baseline hazard. A working intercept carries it, so that the
     # random effects do not have to (without it the iteration creeps: about 100 passes instead of about 10). It is not
@@ -160,7 +176,7 @@ eng_sigma_inv <- function(w, tau, Psi, comp) {
     tau <- tau0 %||% 0.2; b <- rep(0, n); conv <- FALSE; it <- 0L
     for (it in seq_len(maxit)) {
         if (type == "binary") { mu <- stats::plogis(eta); w <- mu * (1 - mu); res <- y - mu }
-        else { cp <- eng_cox_parts(time, event, eta); mu <- cp$mu; w <- mu; res <- cp$mart }
+        else { cp <- eng_cox_parts(time, event, eta, entry); mu <- cp$mu; w <- mu; res <- cp$mart }
         wh <- sqrt(w); whY <- wh * eta + ifelse(w > 0, res / wh, 0)          # Wh x working response, finite at w = 0
         D <- Matrix::Diagonal(n, x = wh)
         Mi <- if (tau > 0) eng_blockinv(Matrix::forceSymmetric(Matrix::Diagonal(n) + tau * (D %*% Psi %*% D)), comp) else Matrix::Diagonal(n)
@@ -189,14 +205,16 @@ eng_sigma_inv <- function(w, tau, Psi, comp) {
         if (delta < tol) { conv <- TRUE; break }
     }
     if (type == "binary") { mu <- stats::plogis(eta); w <- mu * (1 - mu); res <- y - mu; cp <- NULL }
-    else { cp <- eng_cox_parts(time, event, eta); mu <- cp$mu; w <- mu; res <- cp$mart }
+    else { cp <- eng_cox_parts(time, event, eta, entry); mu <- cp$mu; w <- mu; res <- cp$mart }
     if (type == "tte") beta <- beta[-1L]
     list(beta = beta, eta = eta, mu = mu, w = w, tau = tau, r = res, blup = b, converged = conv, iter = it, cox = cp, s2 = NA_real_)
 }
 
 eng_null <- function(type = c("quantitative", "binary", "tte"), y = NULL, time = NULL, event = NULL, X = NULL, grm = NULL,
-                     group = NULL, groupvar = FALSE, backend = c("auto", "fallback", "coxme", "genesis"), min_tau = 1e-6) {
+                     group = NULL, groupvar = FALSE, backend = c("auto", "fallback", "coxme", "genesis"), min_tau = 1e-6, entry = NULL) {
     type <- match.arg(type); backend <- match.arg(backend)
+    if (type != "tte" || (!is.null(entry) && !any(entry > 0))) entry <- NULL   # entry (left truncation) is for time to event only
+    if (!is.null(entry) && (length(entry) != length(time) || anyNA(entry) || any(entry >= time))) stop("eng_null: entry must be below the exit time for everyone")
     n <- if (type == "tte") length(time) else length(y)
     X <- if (is.null(X)) matrix(0, n, 0) else as.matrix(X)
     if (nrow(X) != n) stop("eng_null: X has ", nrow(X), " rows, the trait ", n)
@@ -218,7 +236,7 @@ eng_null <- function(type = c("quantitative", "binary", "tte"), y = NULL, time =
         if (any(small)) { big <- which.max(tabulate(gidx, length(glev))); gidx[gidx %in% which(small)] <- big
             keep <- sort(unique(gidx)); glev <- glev[keep]; gidx <- match(gidx, keep) }
     }
-    fx <- .eng_fit_fixed(type, y, time, event, X1)
+    fx <- .eng_fit_fixed(type, y, time, event, X1, entry)
     used <- "fixed effects (nobody related)"; fit <- NULL
     if (type == "quantitative") {
         if (!is.null(Psi) || max(gidx) > 1L) {
@@ -228,7 +246,7 @@ eng_null <- function(type = c("quantitative", "binary", "tte"), y = NULL, time =
                            r = (y - fx$eta) / fx$s2, converged = TRUE, iter = 1L)
     } else if (is.null(Psi)) {
         if (type == "binary") fit <- c(fx, list(tau = 0, blup = rep(0, n), r = y - fx$mu))
-        else { cp <- eng_cox_parts(time, event, fx$eta); fit <- c(fx, list(mu = cp$mu, w = cp$mu, tau = 0, blup = rep(0, n), r = cp$mart, cox = cp)) }
+        else { cp <- eng_cox_parts(time, event, fx$eta, entry); fit <- c(fx, list(mu = cp$mu, w = cp$mu, tau = 0, blup = rep(0, n), r = cp$mart, cox = cp)) }
     } else {
         want_coxme <- type == "tte" && (backend == "coxme" || (backend == "auto" && requireNamespace("coxme", quietly = TRUE)))
         if (backend == "coxme" && !requireNamespace("coxme", quietly = TRUE)) stop("eng_null: backend = 'coxme' but coxme is not installed")
@@ -236,18 +254,18 @@ eng_null <- function(type = c("quantitative", "binary", "tte"), y = NULL, time =
         if (want_coxme) {
             # tau and b from coxme (Breslow ties, the GRM as given), as bin/tractor_genesis_adapter.R; then the same pieces
             ids <- paste0("i", seq_len(n)); Kd <- as.matrix(Psi); dimnames(Kd) <- list(ids, ids)
-            dd <- data.frame(time = time, event = event, id = ids, stringsAsFactors = FALSE)
+            dd <- data.frame(time = time, event = event, entry = if (is.null(entry)) 0 else entry, id = ids, stringsAsFactors = FALSE)
             if (ncol(X1)) { colnames(X1) <- paste0("x", seq_len(ncol(X1))); dd <- cbind(dd, X1) }
-            f <- stats::as.formula(paste("survival::Surv(time, event) ~", paste(c(colnames(X1), "(1 | id)"), collapse = " + ")))
+            f <- stats::as.formula(paste(if (is.null(entry)) "survival::Surv(time, event) ~" else "survival::Surv(entry, time, event) ~", paste(c(colnames(X1), "(1 | id)"), collapse = " + ")))
             cm <- coxme::coxme(f, data = dd, ties = "breslow", varlist = coxme::coxmeMlist(list(Kd), rescale = FALSE))
             tau <- as.numeric(coxme::VarCorr(cm)[[1]])[1]
             b <- as.numeric(coxme::ranef(cm)[[1]][ids]); beta <- as.numeric(coxme::fixef(cm))
             eta <- (if (ncol(X1)) as.numeric(X1 %*% beta) else 0) + b; eta <- eta - mean(eta)
-            cp <- eng_cox_parts(time, event, eta)
+            cp <- eng_cox_parts(time, event, eta, entry)
             fit <- list(beta = beta, eta = eta, mu = cp$mu, w = cp$mu, tau = tau, r = cp$mart, blup = b, converged = TRUE, iter = NA_integer_, cox = cp, s2 = NA_real_)
             used <- "coxme (frailty on the GRM as given, Breslow ties)"
         } else {
-            fit <- .eng_fit_pql(type, y, time, event, X1, Psi, comp, fx)
+            fit <- .eng_fit_pql(type, y, time, event, X1, Psi, comp, fx, entry = entry)
             used <- if (type == "tte") "fallback Cox frailty (Poisson working model, Breslow baseline, AI-REML; plain R + Matrix; not coxme)"
                     else "fallback logistic mixed model (PQL, AI-REML; plain R + Matrix; not GENESIS)"
         }
@@ -257,7 +275,7 @@ eng_null <- function(type = c("quantitative", "binary", "tte"), y = NULL, time =
     out <- list(type = type, n = n, r = as.numeric(fit$r), eta = fit$eta, mu = fit$mu, w = fit$w, tau = tau, s2 = fit$s2, s2_groups = glev,
                 beta = fit$beta, blup = fit$blup %||% rep(0, n), X1 = X1, Psi = Psi, comp = comp, relatedness = relatedness,
                 backend = used, converged = isTRUE(fit$converged), iter = fit$iter, cox = fit$cox, gidx = gidx,
-                y = y, time = time, event = event)
+                y = y, time = time, event = event, entry = entry)
     class(out) <- "eng_null"
     out
 }

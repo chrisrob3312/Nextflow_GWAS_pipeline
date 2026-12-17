@@ -36,6 +36,10 @@ and the null is the ordinary regression. Backends: `coxme` for Cox when the pack
 quantitative and binary traits, a fitter in plain R + Matrix (AI-REML for the linear mixed model; working-response
 iteration with an AI-REML step for the variance for binary and Cox). Each row says which: `null=fallback`,
 `null=coxme` or `null=fixed` in `rule_other`. GENESIS is not wired (`backend = "genesis"` stops with that message).
+Delayed entry: when the dataset has `tte_entry__r<NNN>` (`ss_pheno()$entry`), every time-to-event null, residual,
+information and projector uses counting-process risk sets (at risk at t when entry < t <= time), as
+`coxph(Surv(entry, time, event))`; the exact refit of `bin/tractor_model.R` cannot take entry times, so with entry it is
+skipped (`refit=skipped_entry`, rule_refit 0, the scan p stays).
 
 **(b) Variance of the score** `eng_projector(nul, variance)`. `model`: Sigma^-1 projected on the covariates
 (quantitative, binary); for Cox the GATE-style `(I + tau W Psi)^-1 W` with W the Cox information over people,
@@ -76,7 +80,8 @@ saddlepoint changed the p, `se` is the p-consistent SE (`se=p` in `rule_other`).
 backgrounds, local-ancestry terms in the model), `anc<k>` (a background's own effect, the others in the model),
 `joint` (K df; with a genotype-side saddlepoint it is the sum of the backgrounds' chi-squares, which are independent
 given local ancestry; `joint=sum|model` in `rule_other`), `het` (joint minus shared), and with `acat` / `melded`:
-`acat` = Cauchy(shared, each kept background) and `primary` = Cauchy(shared, joint).
+`acat` = Cauchy(shared, each kept background) and `primary` = Cauchy(shared, joint). Every p entering a Cauchy
+combination is capped at 1 - 1e-15 first, so a p of exactly 1 no longer forces the combined p to 1.
 
 **(f) Refit at hits**: `bin/tractor_model.R exact_refit()` (coxph / glm, Firth below `firth_events`). With relatives:
 coxme for time to event when installed (`refit=coxme`), otherwise the fixed-effects refit, and the row says

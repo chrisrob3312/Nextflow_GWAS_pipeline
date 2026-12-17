@@ -57,6 +57,9 @@ if (section("linalg")) {
     Pm <- cbind(c(0.03, 0.2, NA, 1e-20), c(0.5, 0.01, NA, 0.3), c(NA, 0.7, NA, 1e-18))
     ref <- sapply(1:4, function(i) { x <- Pm[i, !is.na(Pm[i, ])]; if (length(x)) acat(x) else NA })
     check("eng_acat: row-wise Cauchy combination equals bin/tractor_model.R acat(), NA entries left out", isTRUE(all.equal(eng_acat(Pm), ref, tolerance = 1e-10)))
+    pc <- eng_acat(rbind(c(1e-300, 1), c(1e-20, 1), c(1, 1), c(0.3, 1 + 1e-12), c(0, 1)))
+    check("S10: eng_acat caps p at 1 - 1e-15 before combining: a p of 1 no longer forces 1 (1e-300 with 1 stays tiny, 1e-20 with 1 stays below 1e-6), two 1s give ~1, a p of 0 still gives 0",
+          pc[1] < 1e-299 && pc[1] > 0 && pc[2] < 1e-6 && pc[3] > 1 - 1e-12 && pc[3] <= 1 && is.finite(pc[4]) && pc[4] > 0.5 && pc[5] == 0, fmt(pc))
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -87,6 +90,20 @@ if ("exact" %in% only) {
     c0 <- coxph(Surv(ph$time, ph$event) ~ XU, ties = "breslow")
     sc <- sapply(which(ok), function(j) coxph(Surv(ph$time, ph$event) ~ XU + GU[, j], ties = "breslow", init = c(coef(c0), 0), iter.max = 0)$score)
     check("time to event, unrelated: score statistic equals survival::coxph's score test", max(abs(r$stat[ok]^2 - sc) / pmax(1, sc)) < 1e-6, fmt(max(abs(r$stat[ok]^2 - sc))))
+    # S10: delayed entry (tte_entry__r001; 40 % enter late at someone else's time, exact ties included): every null and
+    # score uses counting-process risk sets, as coxph(Surv(entry, time, event)); the exact refit cannot take entry, so it is skipped
+    dsE <- eng_test_dataset(dsdir("entry"), n = 400, K = 3, m = 60, entry_share = 0.4, event_rate = 0.5, seed = 31)
+    phE <- ss_pheno(dsE, "tte", 1); XE <- ss_covariates(dsE); vE <- dsE$variants$variant_id[dsE$idx$null]; GE <- ss_dose(ss_read_hap(dsE, dsE$idx$null))
+    c0 <- coxph(Surv(phE$entry, phE$time, phE$event) ~ XE, ties = "breslow")
+    scE <- sapply(seq_along(vE), function(j) coxph(Surv(phE$entry, phE$time, phE$event) ~ XE + GE[, j], ties = "breslow", init = c(coef(c0), 0), iter.max = 0)$score)
+    scN <- sapply(seq_along(vE), function(j) coxph(Surv(phE$time, phE$event) ~ XE + GE[, j], ties = "breslow", init = c(coef(coxph(Surv(phE$time, phE$event) ~ XE, ties = "breslow")), 0), iter.max = 0)$score)
+    for (md in c("mega", "local")) { rE <- run_gwas(dsE, "tte", 1, md, "base"); rE <- rE[test == "total"][match(vE, variant_id)]; okE <- rE$status == "ok"
+        check(sprintf("S10, time to event with delayed entry, %s base: the total score statistic equals coxph(Surv(entry, time, event))'s score test (and not the one that ignores entry)", md),
+              !is.null(phE$entry) && sum(okE) > 30 && max(abs(rE$stat[okE]^2 - scE[okE]) / pmax(1, scE[okE])) < 1e-6 && max(abs(rE$stat[okE]^2 - scN[okE])) > 1e-3, fmt(max(abs(rE$stat[okE]^2 - scE[okE])))) }
+    rF <- run_gwas(dsE, "tte", 1, "mega", "firth", refit_p = 1)
+    check("S10, delayed entry: the exact refit (which cannot take entry) is skipped and says so (refit=skipped_entry, rule_refit 0, p = scan p)",
+          all(grepl("refit=skipped_entry", rF$rule_other)) && all(rF$rule_refit == 0, na.rm = TRUE) && identical(rF$p, rF$p_base))
+    drop(dsE)
     check("p_base is the normal p of stat; base leaves p = p_base", all(abs(r$p_base[ok] - 2 * pnorm(-abs(r$stat[ok]))) < 1e-12) && identical(r$p[ok], r$p_base[ok]))
 }
 if ("today" %in% only) {
@@ -176,6 +193,13 @@ if (section("gate")) {
     v1 <- colSums(G * eng_projector(nul, "model")(G)); v0 <- colSums(G * eng_projector(nul, "plain")(G))
     check("GATE-style variance is below the plain Cox information when tau > 0", all(v1 < v0))
     nul0 <- eng_null("tte", time = ph$time, event = ph$event, X = X, grm = Matrix::Diagonal(dsG$n))
+    # S10: delayed entry in the Cox information and the frailty null: W by hand from counting-process risk sets
+    set.seed(22); en <- vapply(seq_len(dsG$n), function(i) { c <- ph$time[ph$time < ph$time[i]]; if (runif(1) < 0.4 && length(c)) c[sample.int(length(c), 1)] else 0 }, 0)
+    nulE <- eng_null("tte", time = ph$time, event = ph$event, X = X, grm = grm, backend = "fallback", entry = en); cp <- nulE$cox
+    ut <- sort(unique(ph$time[ph$event == 1])); Wh <- diag(cp$mu)
+    for (t in ut) { R <- en < t & ph$time >= t; pj <- cp$w * R / sum(cp$w * R); Wh <- Wh - sum(ph$event == 1 & ph$time == t) * tcrossprod(pj) }
+    check("S10, delayed entry: the Cox information W equals the counting-process Breslow information by hand; the frailty null with entry converges and its martingale residuals sum to 0",
+          max(abs(as.matrix(eng_cox_W(cp, diag(dsG$n))) - Wh)) < 1e-10 && nulE$converged && abs(sum(nulE$r)) < 1e-8 && max(abs(nulE$r - nul$r)) > 1e-3, sprintf("tau %s", fmt(nulE$tau)))
     check("no related pair: the relatedness term drops out, and the two variances are the same", nul0$tau == 0 && max(abs(eng_projector(nul0, "model")(G) - eng_projector(nul0, "plain")(G))) < 1e-10)
     c0 <- coxph(Surv(ph$time, ph$event) ~ X, ties = "breslow")
     check("no related pair: the Cox null equals survival::coxph (coefficients, martingale residuals)", max(abs(nul0$beta - coef(c0))) < 1e-6 && max(abs(nul0$r - residuals(c0, "martingale"))) < 1e-6)

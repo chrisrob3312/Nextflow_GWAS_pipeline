@@ -41,10 +41,20 @@ if (!exists("cmp_cauchy")) sys.source(file.path(SS_ROOT, "comparators", "tractor
 hj_null <- function(type, X, y = NULL, time = NULL, event = NULL, grp = NULL, entry = NULL) {
     n <- nrow(X)
     if (type == "tte") {
-        fit <- if (ncol(X)) survival::coxph(survival::Surv(time, event) ~ X, ties = "breslow") else survival::coxph(survival::Surv(time, event) ~ 1, ties = "breslow")
+        if (!is.null(entry) && !any(entry > 0)) entry <- NULL
+        if (!is.null(entry) && any(entry >= time)) ss_stop("entry must be before the event / censoring time")
+        sv <- if (is.null(entry)) survival::Surv(time, event) else survival::Surv(entry, time, event)
+        fit <- if (ncol(X)) survival::coxph(sv ~ X, ties = "breslow") else survival::coxph(sv ~ 1, ties = "breslow")
         eta <- if (ncol(X)) as.numeric(X %*% stats::coef(fit)) else rep(0, n); w <- exp(eta - mean(eta))
         o <- order(-time, event); td <- time[o]; last <- stats::ave(seq_along(td), td, FUN = max); L <- last[which(event[o] == 1)]
-        return(list(type = "cox", r = as.numeric(stats::residuals(fit, type = "martingale")), w = w, o = o, L = L, S0 = cumsum(w[o])[L], X = X))
+        nm <- list(type = "cox", r = as.numeric(stats::residuals(fit, type = "martingale")), w = w, o = o, L = L, S0 = cumsum(w[o])[L], X = X)
+        if (!is.null(entry)) {
+            # left truncation (S10): at risk at event time t iff entry < t <= time; the risk-set sums subtract the
+            # people with entry >= t (oe: entry descending; Ke: how many of them at each event time)
+            nm$oe <- order(-entry); nm$Ke <- vapply(td[L], function(t) sum(entry >= t), 0L)
+            nm$S0 <- nm$S0 - c(0, cumsum(w[nm$oe]))[nm$Ke + 1L]
+        }
+        return(nm)
     }
     X1 <- cbind(1, X)
     if (type == "binary") {
@@ -69,7 +79,12 @@ hj_null <- function(type, X, y = NULL, time = NULL, event = NULL, grp = NULL, en
     list(type = "lm", r = e * w, W = w, X1 = X1, s2 = s2g, groupvar = TRUE, converged = conv)
 }
 # hj_MU(nm, D): D = list of p design columns (each n x B). U (B x p) and M (B x p x p), covariates projected out.
-.hj_rs <- function(nm, A) { C <- apply(nm$w[nm$o] * A[nm$o, , drop = FALSE], 2, cumsum); if (!is.matrix(C)) C <- matrix(C, ncol = ncol(A)); C[nm$L, , drop = FALSE] }
+.hj_rs <- function(nm, A) {
+    cs <- function(o) { C <- apply(nm$w[o] * A[o, , drop = FALSE], 2, cumsum); if (!is.matrix(C)) C <- matrix(C, ncol = ncol(A)); C }
+    R <- cs(nm$o)[nm$L, , drop = FALSE]
+    if (!is.null(nm$oe)) { Ce <- rbind(0, cs(nm$oe)); R <- R - Ce[nm$Ke + 1L, , drop = FALSE] }   # left truncation: minus those not yet entered
+    R
+}
 hj_MU <- function(nm, D) {
     p <- length(D); B <- ncol(D[[1]]); M <- array(0, c(B, p, p))
     U <- vapply(D, function(Dm) as.numeric(crossprod(Dm, nm$r)), numeric(B)); U <- matrix(U, nrow = B)
@@ -142,7 +157,7 @@ ss_mega_hetjoint <- function(ds, trait, mode, args) {
     X <- cmp_covars(ds, keep, group_dummies = TRUE)
     grp <- grp_all[keep]; pos <- match(seq_len(ds$n), keep)
     gv <- type == "quantitative" && cmp_flag(args$groupvar, TRUE)
-    nm <- if (type == "tte") hj_null("tte", X, time = ph$time[keep], event = ph$event[keep]) else hj_null(type, X, y = ph$y[keep], grp = if (gv) grp)
+    nm <- if (type == "tte") hj_null("tte", X, time = ph$time[keep], event = ph$event[keep], entry = if (!is.null(ph$entry)) ph$entry[keep]) else hj_null(type, X, y = ph$y[keep], grp = if (gv) grp)
     kin <- ss_fread(file.path(ds$dir, "kinship.tsv")); kin <- data.table::data.table(i = pos[kin$i], j = pos[kin$j], kinship = kin$kinship); kin <- kin[!is.na(kin$i) & !is.na(kin$j)]
     kv <- hj_kin(nm$r, grp, G, kin); use_kin <- cmp_flag(args$kinship_variance, TRUE) && any(kv$K != 0)
     ind <- lapply(seq_len(G), function(g) as.numeric(grp == g)); min_mac <- cmp_num(args$group_min_mac, 10)

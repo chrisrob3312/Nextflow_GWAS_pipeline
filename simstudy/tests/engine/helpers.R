@@ -3,7 +3,7 @@
 # with the knobs the engine tests need: allele-frequency range, frequency differences between backgrounds, sib pairs
 # with a shared family effect, prevalence, censoring, a one-ancestry option, and NO effect at the 'null' variants.
 eng_test_dataset <- function(dir, n = 400L, K = 3L, m = 200L, maf = c(0.05, 0.5), fst = 0.1, npair = 0L, fam_sd = 0, anc_effect = 0.5, prevalence = 0.3,
-                             event_rate = 0.5, one_ancestry = FALSE, seed = 1L, reps = 1L, n_causal = 2L, group_sd = NULL) {
+                             event_rate = 0.5, one_ancestry = FALSE, seed = 1L, reps = 1L, n_causal = 2L, group_sd = NULL, entry_share = 0) {
     set.seed(seed); dir.create(dir, recursive = TRUE, showWarnings = FALSE)
     anc <- paste0("anc", seq_len(K))
     fam <- c(rep(seq_len(npair), each = 2L), npair + seq_len(n - 2L * npair))
@@ -51,6 +51,8 @@ eng_test_dataset <- function(dir, n = 400L, K = 3L, m = 200L, maf = c(0.05, 0.5)
         set(pheno, j = paste0("binary__", tag), value = as.integer(lp + rlogis(n) > quantile(lp + rlogis(n), 1 - prevalence)))
         te <- rexp(n, 0.1 * exp(lp)); ce <- runif(n, 0, quantile(te, min(0.999, event_rate * 1.6)))
         set(pheno, j = paste0("tte_time__", tag), value = round(pmax(pmin(te, ce), 1e-4), 5)); set(pheno, j = paste0("tte_event__", tag), value = as.integer(te <= ce))
+        if (entry_share > 0) { tt <- pheno[[paste0("tte_time__", tag)]]                    # delayed entry at another person's time (exact ties)
+            set(pheno, j = paste0("tte_entry__", tag), value = vapply(seq_len(n), function(i) { c <- tt[tt < tt[i]]; if (runif(1) < entry_share && length(c)) c[sample.int(length(c), 1)] else 0 }, 0)) }
     }
     meta <- list(cell_id = "c00001", block = 1L, seed = seed, n = n, m = m, K = K, anc_labels = paste(anc, collapse = ","), groups = paste(sort(unique(group)), collapse = ","),
                  reps = reps, traits = paste(names(SS_TRAITS), collapse = ","), covariates = "x1", dosage_noise = 0, la_error = 0, generator = "simstudy/tests/engine/helpers.R (test data)")

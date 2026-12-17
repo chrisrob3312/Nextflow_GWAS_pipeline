@@ -106,6 +106,13 @@ nm <- hj_null("tte", X, time = time, event = ev); mu <- hj_MU(nm, D); tt <- hj_t
 cs1 <- vapply(1:6, function(j) survival::coxph(survival::Surv(time, ev) ~ X + G[, j], ties = "breslow", init = c(coef(c0), 0), iter.max = 0)$score, 0)
 cs3 <- vapply(1:6, function(j) survival::coxph(survival::Surv(time, ev) ~ X + D[[1]][, j] + D[[2]][, j] + D[[3]][, j], ties = "breslow", init = c(coef(c0), 0, 0, 0), iter.max = 0)$score, 0)
 ok(near(tt$main, cs1, 1e-5) && near(tt$joint, cs3, 1e-5), "time to event (with tied times): mega_main and mega_joint equal coxph's score tests at the null model")
+# S10: delayed entry (left truncation): the risk sets are counting-process ones, as coxph(Surv(entry, time, event))
+set.seed(17); en <- vapply(seq_len(n), function(i) { c <- time[time < time[i]]; if (runif(1) < 0.4 && length(c)) c[sample.int(length(c), 1)] else 0 }, 0)   # 40 % enter late, at someone else's time (exact ties included)
+nm <- hj_null("tte", X, time = time, event = ev, entry = en); mu <- hj_MU(nm, D); tt <- hj_tests(mu$U, mu$M, matrix(TRUE, 6, 3)); c0 <- survival::coxph(survival::Surv(en, time, ev) ~ X, ties = "breslow")
+cs1 <- vapply(1:6, function(j) survival::coxph(survival::Surv(en, time, ev) ~ X + G[, j], ties = "breslow", init = c(coef(c0), 0), iter.max = 0)$score, 0)
+cs3 <- vapply(1:6, function(j) survival::coxph(survival::Surv(en, time, ev) ~ X + D[[1]][, j] + D[[2]][, j] + D[[3]][, j], ties = "breslow", init = c(coef(c0), 0, 0, 0), iter.max = 0)$score, 0)
+nm0 <- hj_null("tte", X, time = time, event = ev); tt0 <- hj_tests(hj_MU(nm0, D)$U, hj_MU(nm0, D)$M, matrix(TRUE, 6, 3))
+ok(near(tt$main, cs1, 1e-5) && near(tt$joint, cs3, 1e-5) && max(abs(tt0$main - tt$main)) > 1e-3, "S10, time to event with delayed entry: mega_main and mega_joint equal coxph(Surv(entry, time, event))'s score tests; ignoring the entry gives other statistics")
 # the kinship term: K by hand, and type I error with sib pairs
 kv <- hj_kin(c(1, 2, 3, 4), c(1, 1, 2, 2), 2L, data.table(i = c(1, 2, 3, 1, 2), j = c(2, 1, 4, 3, 2), kinship = c(0.25, 0.25, 0.25, 0.125, 0.5)))
 ok(near(kv$R0, c(5, 25)) && near(kv$K, rbind(c(2 * 1 * 2 * 0.5, 1 * 3 * 0.25), c(1 * 3 * 0.25, 2 * 3 * 4 * 0.5))), "hj_kin(): sum over related pairs of r_i r_j 2 Phi_ij by group (a pair listed twice counts once, self pairs ignored)")
