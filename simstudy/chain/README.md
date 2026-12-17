@@ -157,9 +157,12 @@ From the measured task of the same stage and method group nearest in people and 
 ### The reference timing (`timing_reference.tsv`)
 
 The `smoke` design plans with it, so its CPU-hour estimate and its requests are scaled from measurements and
-not from the defaults. It holds the record/timing.tsv rows of a `tiny`-like run (n 300 and 600) and of one
-probe dataset at n 1,200 (150 tested variants, two replicates), measured at commit 5b2a0c8 on a single
-machine, before the engines cached their null-model fits. It is not your site's: replace it with a newer
+not from the defaults. It holds the record/timing.tsv rows of a `tiny5` run (n 300 and 600, commit b62d5e8)
+and of one probe dataset at n 1,200 (150 tested variants, two replicates; simulate and the two engine groups
+measured at a076ece, the comparator and meta rows kept from 5b2a0c8, which the null cache does not touch). All
+rows are from after the engines began caching their null-model fits, on one shared machine: wall seconds there
+ran 1.9 to 2.5 times the CPU seconds because other work shared the cores, and the planner scales wall seconds, so
+its estimates from this file are on the high side. It is not your site's: replace it with a newer
 `record/timing.tsv`, or plan with `--timing`.
 
 ## Checkpoints and resume
