@@ -1,0 +1,126 @@
+#!/usr/bin/env Rscript
+# simstudy/report/tests/test_report.R: tests of the summaries, plots and write-up on SYNTHETIC result tables whose
+# type I error, lambda, power and inflation are known (tests/synth.R). No model is fitted and no real data is read.
+#   Rscript simstudy/report/tests/test_report.R [--keep] [--tmp <dir>] [--help]
+# Prints one line per check and "N passed, M failed"; exits 1 when any check failed.
+argv <- commandArgs(TRUE)
+if (any(argv %in% c("-h", "--help"))) { cat("Rscript simstudy/report/tests/test_report.R [--keep] [--tmp <dir>]\n  tests of simstudy/report/ on synthetic result tables (about 3 minutes)\n  --keep       keep the temporary run directories\n  --tmp <dir>  put them under <dir> [a temporary directory]\n  exit 1 on any failure\n"); quit(status = 0) }
+keep <- "--keep" %in% argv; tmp_arg <- if ("--tmp" %in% argv) argv[which(argv == "--tmp") + 1L] else NA_character_
+bad <- setdiff(argv, c("--keep", "--tmp", tmp_arg)); if (length(bad) || ("--tmp" %in% argv && is.na(tmp_arg))) { message("ERROR: unexpected argument(s): ", paste(bad, collapse = " ")); quit(status = 2) }
+here <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))[1]))
+RP <- normalizePath(file.path(here, "..")); SS_ROOT <- normalizePath(file.path(RP, ".."))
+source(file.path(SS_ROOT, "lib", "ss_lib.R")); source(file.path(RP, "report_lib.R")); source(file.path(here, "synth.R"))
+suppressPackageStartupMessages(library(data.table))
+npass <- 0L; nfail <- 0L
+ok <- function(cond, what) { if (isTRUE(cond)) { npass <<- npass + 1L; cat("ok    ", what, "\n") } else { nfail <<- nfail + 1L; cat("FAIL  ", what, "\n") } }
+tmp <- if (is.na(tmp_arg)) tempfile("rp_test_") else file.path(tmp_arg, sprintf("rp_test_%d", Sys.getpid())); dir.create(tmp, recursive = TRUE)
+if (!keep) on.exit(unlink(tmp, recursive = TRUE))
+rs <- function(script, ...) { out <- suppressWarnings(system2("Rscript", c(shQuote(file.path(RP, script)), ...), stdout = TRUE, stderr = TRUE)); st <- attr(out, "status"); list(status = if (is.null(st)) 0L else st, out = paste(out, collapse = "\n")) }
+contract <- function(sdir) { out <- suppressWarnings(system2("Rscript", c(shQuote(file.path(SS_ROOT, "tests", "contract_test.R")), "--summary_dir", shQuote(sdir)), stdout = TRUE, stderr = TRUE)); is.null(attr(out, "status")) && any(grepl("0 failed", out)) }
+rd <- function(run, name) { f <- file.path(run, "summary", name); if (!file.exists(f)) return(NULL); fread(f, sep = "\t", quote = "", na.strings = "NA") }
+near <- function(x, y, tol) length(x) == length(y) && length(x) > 0 && all(is.finite(x)) && all(abs(x - y) <= tol)
+
+# ---- 1. command lines ----------------------------------------------------------------------------------------------
+for (s in c("summarise.R", "plots.R", "report.R")) {
+    h <- rs(s, "--help"); ok(h$status == 0 && grepl("--run_dir", h$out, fixed = TRUE), paste(s, "--help exits 0 and lists --run_dir"))
+    ok(rs(s)$status != 0, paste(s, "without --run_dir exits non-zero"))
+    ok(rs(s, "--run_dir", shQuote(file.path(tmp, "no_such_run")))$status != 0, paste(s, "on a run directory that does not exist exits non-zero"))
+}
+
+# ---- 2. the standard synthetic run: known values are recovered -----------------------------------------------------
+run <- file.path(tmp, "run"); invisible(rp_make_synth(run, seed = 1))
+r <- rs("summarise.R", "--run_dir", shQuote(run), "--workers", "2"); ok(r$status == 0, "summarise.R runs on the synthetic study"); if (r$status != 0) cat(r$out, "\n")
+ok(contract(file.path(run, "summary")), "contract_test.R --summary_dir passes on the summaries")
+t1 <- rd(run, "type1.tsv"); lam <- rd(run, "lambda.tsv"); pw <- rd(run, "power.tsv"); pm <- rd(run, "power_matched.tsv"); cal <- rd(run, "calibration.tsv")
+b <- t1[method_id == "eng.mega.base" & test == "total"]
+ok(nrow(b[alpha == 0.05]) == 10 && all(b[alpha == 0.05, n_reject / n_tests] == 0.05) && all(b[alpha == 0.01, n_reject / n_tests] == 0.01) && all(b[alpha == 1e-3, n_reject / n_tests] == 1e-3), "exact method: type I error is exactly 0.05, 0.01 and 0.001 in every cell and trait")
+ok(all(b[alpha %in% c(0.05, 0.01, 1e-3), ci_lo <= alpha & alpha <= ci_hi]) && all(b[alpha == 0.05, resolvable] == 1) && all(b[alpha == 5e-8, resolvable] == 0), "its intervals cover the nominal level; 5e-8 is marked not resolvable")
+ok(near(lam[method_id == "eng.mega.base" & quantile == 0.5, lambda], rep(1, 10), 0.01), "exact method: median lambda = 1 (within 0.01)")
+ok(near(pw[method_id == "eng.mega.base" & alpha == 5e-8, power], rep(0.6, 10), 1e-12), "exact method: power at 5e-8 is exactly the planted 0.6")
+ok(all(pw[, ci_lo <= power & power <= ci_hi]) && all(t1[n_tests > 0, ci_lo <= rate & rate <= ci_hi]), "every rate lies inside its own interval")
+infl <- t1[method_id == "cmp.plink2.mega" & cell_id == "c00003" & alpha == 0.05]
+ok(near(infl$rate, rep(2 * pnorm(-qnorm(0.975) / 1.3), 2), 0.012), "inflated comparator: type I at 0.05 recovers the planted 0.132 (within 0.012)")
+ok(near(lam[method_id == "cmp.plink2.mega" & cell_id == "c00003" & quantile == 0.5, lambda], rep(1.69, 2), 0.12), "inflated comparator: median lambda recovers the planted 1.69 (within 0.12)")
+fl <- cal[method_id == "cmp.plink2.mega" & cell_id == "c00003" & alpha == 1e-3]
+ok(nrow(fl) == 2 && all(fl$flag == "above"), "inflated comparator is flagged 'above' where relatives are present")
+ok(all(cal[method_id == "cmp.plink2.mega" & cell_id %in% c("c00002", "c00005") & alpha == 1e-3, flag] != "above") && all(cal[method_id == "eng.mega.base" & alpha == 0.05, flag] == "inside"), "and is not flagged where there are none; the exact method is 'inside' everywhere")
+ok(all(cal[method_id == "eng.mega.double" & cell_id == "c00003" & alpha == 1e-3, flag] == "above"), "stacked negative control is flagged 'above'")
+nomi <- pw[cell_id == "c00003" & alpha == 1e-3 & method_id %in% c("cmp.plink2.mega", "cmp.genesis.mega"), .(method_id, trait, nominal = power)]
+mat <- pm[cell_id == "c00003" & alpha == 1e-3 & method_id %in% c("cmp.plink2.mega", "cmp.genesis.mega"), .(method_id, trait, matched = power)]
+cmpw <- dcast(merge(nomi, mat, by = c("method_id", "trait")), trait ~ method_id, value.var = c("nominal", "matched"))
+ok(nrow(cmpw) == 2 && all(cmpw$nominal_cmp.plink2.mega > cmpw$nominal_cmp.genesis.mega), "inflated comparator WINS on nominal power")
+ok(nrow(cmpw) == 2 && all(cmpw$matched_cmp.plink2.mega < cmpw$matched_cmp.genesis.mega) && mean(cmpw$matched_cmp.genesis.mega - cmpw$matched_cmp.plink2.mega) > 0.1, "and LOSES at matched type I error in both traits (by more than 0.1 on average)")
+ok(near(pm[method_id == "cmp.genesis.mega" & alpha == 1e-3, power], pw[method_id == "cmp.genesis.mega" & alpha == 1e-3][pm[method_id == "cmp.genesis.mega" & alpha == 1e-3], on = c("cell_id", "trait"), power], 0.08), "calibrated comparator: matched power = nominal power (within 0.08)")
+ef <- rd(run, "effect.tsv")
+ok(all(ef[method_id == "eng.mega.base", coverage95 > 0.9 & coverage95 < 0.995]), "effect estimates: coverage of the exact method is about 95 %")
+bi <- ef[method_id == "eng.la.base" & test == "anc3", mean(bias)]; bo <- ef[method_id == "eng.la.base" & test %in% c("anc1", "anc2"), mean(abs(bias))]
+ok(abs(bi - 0.05) < 0.01 && bo < 0.02, "effect estimates: the planted bias of 0.05 in background 3 is recovered, none in 1 and 2")
+pr <- rd(run, "paired.tsv")
+ok(all(pr[method_id == "eng.mega.melded" & cell_id %in% c("c00002", "c00005") & set == "null", max_abs_diff] == 0) && all(pr[method_id == "eng.mega.melded" & cell_id == "c00003" & set == "null", max_abs_diff] > 0), "paired differences: melded = base where nothing is to correct, differs elsewhere")
+red <- rd(run, "reduction.tsv"); flt <- rd(run, "fault.tsv")
+ok(all(red[check_id == "clean.melded" & method_id == "eng.mega.melded", verdict] == "pass") && all(red[check_id == "clean.melded" & method_id == "eng.la.melded", verdict] == "fail_changes_p"), "clean control: passes for the version that changes nothing, fails for one that changes p")
+ok(all(red[check_id == "clean.spa", verdict] == "not_run"), "clean control of a feature that was not run says not_run")
+ok(all(flt[check_id %in% c("fault.no_relatives", "fault.double"), verdict] == "fault_detected") && all(flt[check_id == "fault.base_rare", verdict] == "fault_not_detected"), "planted faults: detected for the two inflated methods, reported as NOT detected where nothing was planted")
+sb <- rd(run, "scoreboard.tsv"); st <- function(m) unique(sb[method_id == m, state])
+ok(identical(st("cmp.regenie.mega"), "not_installed") && identical(st("cmp.gate.mega"), "not_applicable") && identical(st("cmp.saige.mega"), "failed") && "not_run" %in% sb$state, "scoreboard: not installed, not applicable, failed and not run are kept apart")
+ok("fail_inflated" %in% st("cmp.plink2.mega") && "fail_inflated" %in% st("eng.mega.double") && all(st("cmp.genesis.mega") %in% c("pass", "fail_conservative")) && !"fail_inflated" %in% st("eng.mega.base"), "scoreboard: the inflated methods fail, the exact one never fails as inflated")
+vd <- rd(run, "verdict.tsv"); info <- rd(run, "summary_info.tsv"); cc <- rd(run, "cutoff_check.tsv"); rt <- rd(run, "runtime.tsv"); ch <- rd(run, "choice.tsv")
+ok(nrow(vd) > 0 && all(c("rule", "verdict", "provisional") %in% names(vd)) && any(vd$provisional == 1, na.rm = TRUE), "verdict table is written and marks verdicts read at a coarser level as provisional")
+ok(info[key == "pass_rules_before_results", value] == "yes" && nchar(info[key == "pass_rules_md5", value]) == 32, "the rules file is recorded (md5) as fixed before the results")
+ok(nrow(cc) == 8 && all(cc$verdict == "pass") && identical(as.numeric(sort(unique(cc[grepl("#", method_id), cutoff]))), c(1, 2, 3)), "rule-cutoff check: three sweep cutoffs read, no step at any of them")
+ok(nrow(rt) > 0 && all(rt[n_ok > 0, is.finite(sec_median) & sec_median > 0]) && all(rt[n_ok == 0, is.na(sec_median)]), "runtime per method is written; none is given for calls that did not run")
+ok(!is.null(ch) && !any(grepl("#", ch$feature)) && ch[feature == "double", candidate] == 0, "choice table: sweep ids are not versions, the stacked control is never a candidate")
+
+# ---- 3. memory-bounded reading gives the same tables ---------------------------------------------------------------
+run2 <- file.path(tmp, "run_chunks"); invisible(rp_make_synth(run2, seed = 1))
+r <- rs("summarise.R", "--run_dir", shQuote(run2), "--chunk_rows", "1000"); ok(r$status == 0, "summarise.R runs with 1,000-row chunks"); if (r$status != 0) cat(r$out, "\n")
+same <- vapply(c("type1.tsv", "lambda.tsv", "power.tsv", "power_matched.tsv", "effect.tsv", "rules.tsv", "paired.tsv", "cutoff.tsv", "verdict.tsv", "scoreboard.tsv", "reduction.tsv", "fault.tsv"), function(f) isTRUE(all.equal(rd(run, f), rd(run2, f), tolerance = 1e-9)), TRUE)
+ok(all(same), paste0("small chunks give the same tables as one chunk", if (!all(same)) paste0(" (differ: ", paste(names(same)[!same], collapse = ", "), ")") else ""))
+r <- rs("summarise.R", "--run_dir", shQuote(run2), "--cell_id", "c00002", "--force"); ok(r$status == 0 && file.exists(file.path(run2, "summary", "cells", "c00002", "type1.tsv")), "--cell_id summarises one cell")
+r <- rs("summarise.R", "--run_dir", shQuote(run2), "--merge_only"); ok(r$status == 0 && isTRUE(all.equal(rd(run, "type1.tsv"), rd(run2, "type1.tsv"), tolerance = 1e-9)), "--merge_only rebuilds the same study tables")
+
+# ---- 4. plots and write-up -----------------------------------------------------------------------------------------
+r <- rs("plots.R", "--run_dir", shQuote(run), "--alpha_power", "1e-3"); ok(r$status == 0, "plots.R runs"); if (r$status != 0) cat(r$out, "\n")
+pl <- if (file.exists(file.path(run, "plots", "plots.tsv"))) fread(file.path(run, "plots", "plots.tsv"), sep = "\t", quote = "") else data.table(file = character(0), drawn = integer(0), note = character(0))
+dr <- pl[drawn == 1]
+ok(nrow(dr) >= 30 && all(file.exists(file.path(run, "plots", dr$file))) && all(file.exists(file.path(run, "plots", sub("\\.png$", ".pdf", dr$file)))) && all(file.size(file.path(run, "plots", dr$file)) > 5000), sprintf("every figure listed as drawn exists as PNG and PDF (%d figures)", nrow(dr)))
+kinds <- c("scoreboard", "power_vs", "type1_vs", "qq", "feature_ladder", "rule_sweep", "meta_layer", "runtime")
+ok(all(vapply(kinds, function(k) any(grepl(paste0("^", k), dr$file)), TRUE)), "all eight kinds of figure are drawn")
+ok(nrow(pl[drawn == 0]) > 0 && all(nzchar(pl[drawn == 0, note])), "figures that could not be drawn are listed with the reason")
+r <- rs("report.R", "--run_dir", shQuote(run)); ok(r$status == 0 && file.exists(file.path(run, "report", "REPORT.md")), "report.R writes REPORT.md"); if (r$status != 0) cat(r$out, "\n")
+md <- if (file.exists(file.path(run, "report", "REPORT.md"))) readLines(file.path(run, "report", "REPORT.md")) else ""
+ok(sum(grepl("^## ", md)) >= 10 && any(grepl("not shown", md, ignore.case = TRUE)) && any(grepl("fault_detected", md)) && any(grepl("not_installed", md)), "REPORT.md has its sections, the verdicts, the not-installed methods and 'what is not shown'")
+fg <- grep("^\\*\\*Figure", md); ok(length(fg) == nrow(dr) && all(grepl("^- ", md[fg + 4L])) && all(grepl("^- ", md[fg + 5L])), "every drawn figure is in the write-up with a two-line reading")
+ok(nzchar(Sys.which("pandoc")) == file.exists(file.path(run, "report", "REPORT.html")), "REPORT.html is written exactly when pandoc is present")
+
+# ---- 5. inputs with nothing in them: no crash, and the tables say so -----------------------------------------------
+whole <- function(run, label, expect) {
+    r1 <- rs("summarise.R", "--run_dir", shQuote(run)); r2 <- rs("plots.R", "--run_dir", shQuote(run)); r3 <- rs("report.R", "--run_dir", shQuote(run), "--no_html")
+    ok(r1$status == 0 && r2$status == 0 && r3$status == 0, paste0(label, ": summarise, plots and report all exit 0")); if (r1$status || r2$status || r3$status) cat(r1$out, r2$out, r3$out, sep = "\n")
+    ok(contract(file.path(run, "summary")), paste0(label, ": the summaries still pass the contract test"))
+    md <- if (file.exists(file.path(run, "report", "REPORT.md"))) paste(readLines(file.path(run, "report", "REPORT.md")), collapse = "\n") else ""
+    ok(grepl(expect, md), paste0(label, ": REPORT.md says so ('", expect, "')"))
+}
+strip <- function(run, st = NULL) { unlink(list.files(file.path(run, "results"), "results\\.tsv\\.gz$", recursive = TRUE, full.names = TRUE))
+    for (f in list.files(file.path(run, "results"), "calls\\.tsv$", recursive = TRUE, full.names = TRUE)) { if (is.null(st)) unlink(f) else { d <- fread(f, sep = "\t", quote = ""); d[, `:=`(status = st, n_rows = 0L, n_ok = 0L)]; ss_fwrite(d, f) } } }
+e1 <- file.path(tmp, "empty"); invisible(rp_make_synth(e1, m_null = 200, m_causal = 10, blocks = 1, reps = 1)); unlink(file.path(e1, "results"), recursive = TRUE); unlink(file.path(e1, "data"), recursive = TRUE)
+whole(e1, "grid only, nothing simulated", "No (method|result)")
+ok(nrow(rd(e1, "type1.tsv")) == 0 && all(rd(e1, "cells.tsv")$blocks_analysed == 0) && all(rd(e1, "scoreboard.tsv")$state == "not_run"), "grid only: empty type I table, 0 blocks analysed, every method not_run")
+e2 <- file.path(tmp, "failed"); invisible(rp_make_synth(e2, m_null = 200, m_causal = 10, blocks = 1, reps = 1)); strip(e2, "failed:boom")
+whole(e2, "every call failed", "failed")
+ok(nrow(rd(e2, "type1.tsv")) == 0 && all(rd(e2, "status.tsv")$status == "failed:boom") && all(rd(e2, "scoreboard.tsv")$state %in% c("failed", "not_run")) && "failed" %in% rd(e2, "scoreboard.tsv")$state, "every call failed: status and scoreboard say failed, no rate is invented")
+e3 <- file.path(tmp, "notinst"); invisible(rp_make_synth(e3, m_null = 200, m_causal = 10, blocks = 1, reps = 1)); strip(e3, "not_installed")
+whole(e3, "nothing installed", "not_installed")
+pl3 <- fread(file.path(e3, "plots", "plots.tsv"), sep = "\t", quote = ""); ok(pl3[kind == "scoreboard", drawn] == 1 && file.exists(file.path(e3, "plots", "scoreboard.png")), "nothing installed: the scoreboard figure is still drawn (all 'not installed')")
+ok(all(rd(e3, "scoreboard.tsv")$state %in% c("not_installed", "not_run")) && "not_installed" %in% rd(e3, "scoreboard.tsv")$state && !any(grepl("^fail", rd(e3, "scoreboard.tsv")$state)), "nothing installed: scoreboard says not_installed, never fail")
+e4 <- file.path(tmp, "nodata"); invisible(rp_make_synth(e4, m_null = 200, m_causal = 10, blocks = 1, reps = 1)); unlink(file.path(e4, "data", "c00001", "b001", "truth.tsv")); unlink(list.files(file.path(e4, "results", "c00002", "b001"), "results\\.tsv\\.gz$", full.names = TRUE)[1])
+whole(e4, "a block without its truth table, a missing result table", "could not be read|not read")
+nt <- rd(e4, "notes.tsv"); ok(!is.null(nt) && any(nt$cell_id == "c00001") && nrow(rd(e4, "type1.tsv")[cell_id == "c00003"]) > 0 && nrow(rd(e4, "type1.tsv")[cell_id == "c00001"]) == 0, "missing truth table: the block is skipped with a note, the other cells are summarised")
+e5 <- file.path(tmp, "nogrid"); invisible(rp_make_synth(e5, m_null = 200, m_causal = 10, blocks = 1, reps = 1)); unlink(file.path(e5, "grid.tsv"))
+whole(e5, "no grid.tsv", "grid")
+ok(nrow(rd(e5, "type1.tsv")) > 0 && all(rd(e5, "reduction.tsv")$verdict == "no_grid") && all(rd(e5, "fault.tsv")$verdict == "no_grid"), "no grid.tsv: rates are still summarised; the clean-control and planted-fault checks say no_grid instead of guessing the cells")
+e6 <- file.path(tmp, "badrules"); invisible(rp_make_synth(e6, m_null = 200, m_causal = 10, blocks = 1, reps = 1)); pr0 <- fread(file.path(RP, "pass_rules.tsv"), sep = "\t", quote = "", colClasses = "character"); ss_fwrite(pr0[key != "type1.alpha_main"], file.path(e6, "rules.tsv"))
+r <- rs("summarise.R", "--run_dir", shQuote(e6), "--pass_rules", shQuote(file.path(e6, "rules.tsv"))); ok(r$status != 0 && grepl("type1.alpha_main", r$out, fixed = TRUE), "a rules file without a needed key stops the run and names the key")
+r <- rs("plots.R", "--run_dir", shQuote(e6)); ok(r$status != 0 && grepl("summar", r$out), "plots.R before summarise.R stops and says to summarise first")
+
+cat(sprintf("%d passed, %d failed\n", npass, nfail)); quit(status = if (nfail) 1L else 0L)
