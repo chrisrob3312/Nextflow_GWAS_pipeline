@@ -56,12 +56,14 @@ FEAT_NAME <- c(base = "Engine: base (no correction)", spa = "Engine: + saddlepoi
                gatevar = "Engine: + GATE variance", groupvar = "Engine: + group variance", firth = "Engine: + Firth", acat = "Engine: + Cauchy combination",
                melded = "Engine: melded (one integrated correction)", double = "Engine: stacked twice (negative control)")
 # categorical slots of the validated palette (blue, orange, aqua, yellow, magenta, green, violet); the engine is black / grey;
-# the negative control red. Methods that can share a panel never share a colour; shape repeats the identity.
+# the negative control red. Methods that can share a panel never share a colour.
 WHO_COL <- c("eng.base" = "#7a7a7a", "eng.melded" = "#111111", "eng.double" = "#dc3c3d", "eng.acat" = "#008a17", today = "#b0892f",
              regenie = "#257de0", saige = "#f47230", genesis = "#00b894", gmmat = "#f2a600", fastgwa = "#ee7fac", bolt = "#008a17", plink2 = "#6a4ce2",
              gate = "#f47230", spacox = "#00b894", gwasurvivr = "#6a4ce2", tractor = "#6a4ce2", tractormix = "#00b894", felix = "#f47230")
+# Colours repeat across methods that never share a panel, but the overview pages put every trait and mode under ONE
+# legend, so the shape alone must tell them apart: no two methods share a shape.
 WHO_SHAPE <- c("eng.base" = 16, "eng.melded" = 15, "eng.double" = 4, "eng.acat" = 18, today = 8, regenie = 17, saige = 25, genesis = 23, gmmat = 22, fastgwa = 24, bolt = 3, plink2 = 6,
-               gate = 25, spacox = 23, gwasurvivr = 6, tractor = 6, tractormix = 23, felix = 25)
+               gate = 14, spacox = 12, gwasurvivr = 11, tractor = 9, tractormix = 10, felix = 13)
 who_of <- function(id) { core <- sub("#.*$", "", sub("^[^@]*@", "", id))
     ifelse(grepl("^eng\\.", core), paste0("eng.", rp_feature(core)), ifelse(grepl("^cmp\\.", core), sub("^cmp\\.([a-z0-9]+)\\..*$", "\\1", core), ifelse(core == "ref.today.la", "today", core))) }
 label_of <- function(id) { w <- who_of(id); core <- sub("^[^@]*@", "", id)
@@ -90,7 +92,7 @@ manifest <- list()
 wrap <- function(s, w) if (is.null(s)) NULL else paste(strwrap(s, w), collapse = "\n")
 save_plot <- function(p, name, kind, trait = "", mode = "", factor = "", cell = "", n_series = NA_integer_, note = "", w = opt$width, h = opt$height, data = NULL) {
     if (!is.null(data)) ss_fwrite(data, file.path(pdir, "data", paste0(name, ".tsv")))      # the numbers behind the figure: report.R reads them
-    p$labels$subtitle <- wrap(p$labels$subtitle, round(w * 12)); p$labels$caption <- wrap(p$labels$caption, round(w * 14)); p$labels$title <- wrap(p$labels$title, round(w * 9.5))
+    p$labels$subtitle <- wrap(p$labels$subtitle, round(w * 12)); p$labels$caption <- wrap(p$labels$caption, round(w * 12)); p$labels$title <- wrap(p$labels$title, round(w * 9.5))
     for (ext in c("png", "pdf")) { f <- file.path(pdir, paste0(name, ".", ext)); tmp <- file.path(pdir, paste0(".tmp", Sys.getpid(), ".", name, ".", ext))
         suppressMessages(suppressWarnings(ggsave(tmp, p, width = w, height = h, dpi = opt$dpi, device = ext))); if (!file.rename(tmp, f)) ss_stop("could not write ", f) }
     manifest[[length(manifest) + 1L]] <<- data.table::data.table(file = paste0(name, ".png"), kind = kind, trait = trait, mode = mode, factor = factor, cell_id = cell, drawn = 1L, n_series = n_series, note = note)
@@ -136,7 +138,9 @@ type1_data <- function(fac, tr, md) {
     a <- curve_series(cal[trait == tr & mode == md & cell_id %in% fc$cell_id], md)
     if (!nrow(a)) return(NULL)
     a <- .rp_sum_cal(a, c("cell_id", "method_id", "trait", "analysis", "test", "series", "who", "route", "alpha"))
-    a2 <- rp_read_alpha(min(a$n_tests), R$type1.alpha_main, R$min_expected)
+    # the second level: the smallest one resolvable in at least one cell (each point is still kept only where it is
+    # resolvable, below); taken from the smallest cell, one small cell hid the whole curve
+    a2 <- rp_read_alpha(max(a$n_tests), R$type1.alpha_main, R$min_expected)
     lv <- unique(c(R$plot.alpha_type1, a2)); lv <- lv[!is.na(lv)]
     a <- a[vapply(alpha, function(z) any(.rp_aeq(z, lv)), NA) & n_tests * alpha >= R$min_expected]
     if (!nrow(a)) return(NULL)
@@ -311,12 +315,23 @@ if ("scoreboard" %in% kinds) { sb <- data.table::fread(file.path(sdir, "scoreboa
         ST <- c(pass = "pass", fail_inflated = "FAIL: inflated", fail_conservative = "FAIL: conservative", not_resolvable = "too few tests to judge", failed = "run failed", not_applicable = "not applicable", not_installed = "not installed")
         SC <- c("#0aac23", "#dc3c3d", "#f18a59", "#d9d9d9", "#6a4ce2", "#f4f4f4", "#9a9a9a"); SY <- c("ok", "F+", "F-", "?", "X", "n/a", "--")
         d[, `:=`(st = factor(ST[state], levels = ST), sym = SY[match(state, names(ST))], trait = factor(TRAIT_NAME[trait], levels = TRAIT_NAME))]
+        # methods never run in any cell or trait (only "not installed" / "not applicable") get no row: they are named
+        # in the caption instead, so the rows that carry a verdict stay readable
+        idle <- d[, .(idle = all(state %in% c("not_installed", "not_applicable"))), by = method_id][idle == TRUE, method_id]
+        if (length(idle) == data.table::uniqueN(d$method_id)) idle <- character(0)     # nothing ran anywhere: keep every row, the tiles say why
+        d <- d[!method_id %in% idle]
         d[, method_id := factor(method_id, levels = rev(sort(unique(method_id))))]
-        d[, block := gsub("+", "+\n", sub("^special: ", "special:\n", sub("^interaction: ", "interaction:\n", block)), fixed = TRUE)]
+        # special and interaction blocks are named by the factors they move, which can be ten names long: the column
+        # gets a short label and the caption spells it out
+        long <- sort(unique(d$block[grepl("^(special|interaction): ", d$block)]))
+        short <- if (length(long)) paste0(sub(":.*$", "", long), " ", ave(seq_along(long), sub(":.*$", "", long), FUN = seq_along)) else character(0)
+        key <- if (length(long)) paste0(short, " = ", sub("^[a-z]+: ", "", gsub("+", ", ", long, fixed = TRUE)), collapse = "; ") else ""
+        d[block %in% long, block := short[match(block, long)]]
         nb <- data.table::uniqueN(d$block); nt <- data.table::uniqueN(d$trait); nc <- if (nb * nt > 40) 1L else if (nb * nt > 16) 2L else nt
         p <- ggplot(d, aes(block, method_id, fill = st)) + geom_tile(colour = "white", linewidth = 0.8) + geom_text(aes(label = sym), size = 2.6, colour = "#191919") + facet_wrap(~trait, ncol = nc) +
             scale_fill_manual(values = setNames(SC, ST), drop = FALSE) + labs(x = "Block: the factor stepped (or the centre / special cells)", y = NULL, title = "Scoreboard: false-positive control by method and block",
-                subtitle = sprintf("Pass rule 1 on each method's headline test, pooled over the block's cells, read at %s where the tests allow it (else the smallest level they resolve). Planted-fault cells are included: naive methods are meant to fail there.", fmt_a(R$type1.alpha_main))) +
+                subtitle = sprintf("Pass rule 1 on each method's headline test, pooled over the block's cells, read at %s where the tests allow it (else the smallest level they resolve). Planted-fault cells are included: naive methods are meant to fail there.", fmt_a(R$type1.alpha_main)),
+            caption = paste0(if (nzchar(key)) paste0("Blocks: ", key, ". ") else "", if (length(idle)) paste0("Not run in any cell (not installed or not applicable), so no row, with or without a meta layer on top: ", paste(sort(unique(sub("^[^@]*@", "", idle))), collapse = ", "), ".") else "")) +
             th + theme(axis.text.x = element_text(angle = 40, hjust = 1, size = 9, lineheight = 0.85), panel.grid = element_blank()) + guides(fill = guide_legend(nrow = 2))
         save_plot(p, "scoreboard", "scoreboard", n_series = data.table::uniqueN(d$method_id), w = min(40, max(opt$width, 3.5 + 0.55 * nb * nc)), h = min(48, max(5, 3 + (0.5 + 0.24 * data.table::uniqueN(d$method_id)) * ceiling(nt / nc)))) } }
 
