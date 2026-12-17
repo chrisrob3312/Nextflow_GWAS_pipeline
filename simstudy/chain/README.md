@@ -106,13 +106,33 @@ With `--timing <record/timing.tsv>`:
 - The number of datasets follows, so the cell keeps at least the replicates the design asked for.
   `--min_blocks` (default 5) keeps several independent genotype draws per cell.
 - Each array's `--time` is twice the longest estimate plus 10 minutes; `--mem` is 1.5 times the largest
-  measured peak, scaled by people x variants.
+  estimated peak (in 500 MB steps).
 - A cell that also runs the rule-cutoff sweeps (the centre and the special cells in `stage1`) is counted
   longer: (method calls + sweep calls) / method calls of its method group, about 4.4 for the engine groups.
   This assumes a sweep call costs what the method's own call costs; the timing run has no sweeps.
 - The choice per cell is written to `record/block_sizing.tsv`.
 - Without `--timing`, the design's block size and the defaults of `resources.tsv` are used, and the log says
   the times are defaults, not measurements.
+
+### The cost model (`ch_estimate()` in `chain_lib.R`)
+
+From the measured task of the same stage and method group nearest in people and backgrounds (n0, m0, reps0):
+
+    seconds = wall0 x (n / n0)^n_exp x (m / m0)^m_exp x reps / reps0        (at least 20 s)
+    memory  = peak0 + mem_mb_per_1k x (n - n0) / 1000   (only when n > n0)
+
+- `m` is all variants for `simulate`, the tested ones for `analyse` and `meta`.
+- Memory is a fixed part plus a per-person part. It does not grow with variants: the simulator, the engines
+  and the meta layer stream variants in blocks.
+- `n_exp` and `mem_mb_per_1k` are fitted from the timing table when it has two or more sample sizes of at least
+  1,000 people, a factor 2 or more apart (log-log slope, kept within 0.5 to 3; a line through the peaks).
+  Otherwise they, and always `m_exp`, are the stage's columns of `resources.tsv`.
+- A cell of 1,000 people or more is scaled from a measurement of 1,000 or more when the table has one: small
+  runs are dominated by start-up.
+- `resources.tsv` defaults: engines `n_exp` 1.85 (chosen so that a measured n 1,200 task of two replicates
+  scales to the 35 to 43 h measured for one n 10,000 smoke task of two replicates), `m_exp` 0.5;
+  `cmp_r` 1.5, `cmp_ext` 1.2; `simulate` and `meta` 1 and 1. They are rough: a site's own smoke run
+  (`--timing <smoke run>/record/timing.tsv`) replaces them.
 
 ## Checkpoints and resume
 

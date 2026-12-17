@@ -1,11 +1,11 @@
-stage	method_group	cpus	mem_mb	time_min	est_sec	env	path_envs	why
-smoke	NA	4	8000	120	1800	gwas-r	simstudy-comparators	the tests and the tiny design, its tasks run 4 at a time
-simulate	NA	1	6000	120	900	gwas-r		one dataset; the draws are vectorised, one core
-analyse	engine_A	1	6000	240	1800	gwas-r		score tests are one core; parallelism is across tasks
-analyse	engine_B	1	8000	240	1800	gwas-r		as engine_A; the local-ancestry design is K times wider
-analyse	cmp_r	1	8000	240	1800	simstudy-comparators-r|gwas-r	simstudy-comparators	R-package comparators; their null-model fits are short at these sizes
-analyse	cmp_ext	4	12000	360	3600	simstudy-comparators-r|gwas-r	simstudy-comparators	REGENIE, SAIGE, BOLT, fastGWA, plink2 use threads in their step 1 / GRM: the only tasks with more than one core
-meta	NA	1	8000	120	600	gwas-r	simstudy-comparators	arithmetic on the stratum rows; MR-MEGA when installed
-summarise	NA	2	16000	480	3600	gwas-r		reads every result table
-report	NA	1	8000	120	900	gwas-r		plots and the write-up
-collect	NA	1	4000	60	300	gwas-r		failure table, timings, status
+stage	method_group	cpus	mem_mb	time_min	est_sec	n_exp	m_exp	mem_mb_per_1k	env	path_envs	why
+smoke	NA	4	8000	120	1800	NA	NA	NA	gwas-r	simstudy-comparators	the tests and the tiny design, its tasks run 4 at a time
+simulate	NA	1	6000	120	900	1	1	50	gwas-r		one dataset; the draws are vectorised, one core
+analyse	engine_A	1	6000	240	1800	1.85	0.5	150	gwas-r		score tests are one core; parallelism is across tasks
+analyse	engine_B	1	8000	240	1800	1.85	0.5	200	gwas-r		as engine_A; the local-ancestry design is K times wider
+analyse	cmp_r	1	8000	240	1800	1.5	0.5	400	simstudy-comparators-r|gwas-r	simstudy-comparators	R-package comparators; their null-model fits are short at these sizes
+analyse	cmp_ext	4	12000	360	3600	1.2	0.5	300	simstudy-comparators-r|gwas-r	simstudy-comparators	REGENIE, SAIGE, BOLT, fastGWA, plink2 use threads in their step 1 / GRM: the only tasks with more than one core
+meta	NA	1	8000	120	600	1	1	30	gwas-r	simstudy-comparators	arithmetic on the stratum rows; MR-MEGA when installed
+summarise	NA	2	16000	480	3600	NA	NA	NA	gwas-r		reads every result table
+report	NA	1	8000	120	900	NA	NA	NA	gwas-r		plots and the write-up
+collect	NA	1	4000	60	300	NA	NA	NA	gwas-r		failure table, timings, status

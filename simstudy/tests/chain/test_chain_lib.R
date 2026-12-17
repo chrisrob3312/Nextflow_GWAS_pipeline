@@ -91,10 +91,28 @@ tm <- data.table(stage = c("simulate", "analyse", "analyse", "analyse", "meta", 
                  n = c(4000, 4000, 10000, 4000, 4000, 4000), k_anc = 3L, m_all = 3020L, m_tested = 1020L, reps = 2L, cpus = 1L, wall_sec = c(100, 600, 2000, 300, 30, 99999), max_rss_kb = c(1e6, 2e6, 5e6, 3e6, 5e5, 1e6), exit = c(0, 0, 0, 0, 0, 1))
 tf <- file.path(tmp, "timing.tsv"); ss_fwrite(tm, tf); tt <- ch_read_timing(tf)
 ok(nrow(tt) == 5L, "ch_read_timing keeps successful tasks only (a failed task's time is not a measurement)")
+# the cost model (O1, O2): seconds = wall0 (n/n0)^n_exp (m/m0)^m_exp reps/reps0; memory = rss0 + mem_mb_per_1k (n - n0)+ / 1000
+b_A <- log(2000 / 600) / log(10000 / 4000); per1k_A <- (5e6 - 2e6) / 1024 / 6
+sc <- ch_scaling(tt[tt$method_group %in% "engine_A"], "analyse", "engine_A")
+ok(sc$n_exp_from == "timing" && isTRUE(all.equal(sc$n_exp, b_A)) && sc$mem_from == "timing" && isTRUE(all.equal(sc$mem_mb_per_1k, per1k_A)),
+   sprintf("ch_scaling: two sample sizes >= %d a factor 2.5 apart -> n exponent (%.2f) and MB per 1,000 people (%.0f) read from the timing table", CH_FIT_MIN_N, b_A, per1k_A))
+rs_A <- ch_stage_resources("analyse", "engine_A"); rs_X <- ch_stage_resources("analyse", "cmp_ext")
 e <- ch_estimate(tt, "analyse", "engine_A", 4000, 3, 2040, 10)
-ok(isTRUE(all.equal(e$sec, 600 * 2 * 5)) && isTRUE(all.equal(e$mem_mb, 2e6 / 1024 * 2)), "ch_estimate: time scales with variants x replicates, memory with variants")
-ok(isTRUE(all.equal(ch_estimate(tt, "analyse", "engine_A", 9000, 3, 1020, 2)$sec, 2000 * 0.9)), "ch_estimate: scaled from the measured task nearest in sample size")
-ok(is.na(ch_estimate(tt, "analyse", "cmp_r", 4000, 3, 1020, 2)$sec), "ch_estimate: NA for a method group that was not measured (the planner then uses the default)")
+ok(isTRUE(all.equal(e$sec, 600 * 2^rs_A$m_exp * 5)) && isTRUE(all.equal(e$mem_mb, 2e6 / 1024)), "ch_estimate: time grows with variants^m_exp and replicates; memory does NOT grow with variants (block streaming)")
+ok(isTRUE(all.equal(ch_estimate(tt, "analyse", "engine_A", 9000, 3, 1020, 2)$sec, 2000 * 0.9^b_A)), "ch_estimate: scaled from the measured task nearest in sample size, by the fitted exponent")
+e <- ch_estimate(tt, "analyse", "engine_A", 20000, 3, 1020, 2)
+ok(isTRUE(all.equal(e$sec, 2000 * 2^b_A)) && isTRUE(all.equal(e$mem_mb, 5e6 / 1024 + per1k_A * 10)), "ch_estimate: memory = measured peak + MB per 1,000 people x the extra people")
+e <- ch_estimate(tt, "analyse", "cmp_ext", 8000, 3, 1020, 2)
+ok(isTRUE(all.equal(e$sec, 300 * 2^rs_X$n_exp)) && isTRUE(all.equal(e$mem_mb, 3e6 / 1024 + rs_X$mem_mb_per_1k * 4)) && e$n_exp_from == "resources.tsv",
+   "ch_estimate: one sample size measured -> the stage's defaults of resources.tsv (n_exp, mem_mb_per_1k)")
+ok(isTRUE(all.equal(ch_estimate(tt, "analyse", "engine_A", 1e5, 3, 1020, 2)$mem_mb, ch_estimate(tt, "analyse", "engine_A", 1e5, 3, 1e6, 2)$mem_mb)), "ch_estimate: 1,000x the variants, the same memory")
+# O2: a tiny timing run extrapolated to the largest cell gives a sane memory request (the old model multiplied the
+# peak by n x m: 714 MB x 33 x 20 = 470 GB for engine_B at n 10,000)
+tiny <- data.table(stage = c("simulate", "analyse", "analyse", "analyse", "analyse", "meta"), method_group = c(NA, "engine_A", "engine_B", "cmp_r", "cmp_ext", NA), task_key = "x", cell_id = "c00001",
+                   block = 1L, n = 300, k_anc = 3L, m_all = 110L, m_tested = 50L, reps = 2L, cpus = 1L, wall_sec = c(6, 190, 200, 11, 21, 9), max_rss_kb = c(225, 320, 714, 680, 230, 298) * 1024, exit = 0)
+mem10k <- vapply(seq_len(nrow(tiny)), function(i) ch_estimate(tiny, tiny$stage[i], tiny$method_group[i], 10000, 7, if (tiny$stage[i] == "simulate") 3020 else 1020, 2)$mem_mb, 0)
+ok(all(mem10k < 16000) && all(ceiling(1.5 * mem10k / 500) * 500 <= 16000) && mem10k[3] > 714 && mem10k[1] < 2000,
+   sprintf("O2: a tiny timing (n 300) scaled to n 10,000: memory %s MB (engine and simulate requests under 16 GB)", paste(round(mem10k), collapse = ", ")))
 ok(suppressWarnings(fails(ch_read_timing(file.path(tmp, "grid.tsv")))), "a file that is not a timing table is refused")
 reg0 <- ss_registry(); sw0 <- ss_sweeps(); ea <- reg0$method_id[reg0$method_group == "engine_A" & reg0$needs == ""]
 ok(isTRUE(all.equal(ch_sweep_factor(reg0, sw0, "engine_A"), 1 + sum(vapply(sw0$methods, function(p) sum(grepl(p, ea)), 0L)) / length(ea))) && ch_sweep_factor(reg0, sw0, "engine_A") > 1,
@@ -113,14 +131,17 @@ if (file.exists(file.path(run, "record", "block_sizing.tsv"))) {
     # stage1 runs the rule-cutoff sweeps on the centre and the special cells: those tasks are counted longer
     fa <- ch_sweep_factor(ss_registry(), ss_sweeps(), "engine_A")
     plain <- which(g$stepped == "admix_spread")[1]; pb <- bs[plain]
-    ok(pb$reps_per_block == 3L && pb$n_blocks == 67L, sprintf("a cell without sweeps: 594 s per replicate (engine_A, the slowest) -> 3 replicates per dataset, 67 datasets (got %d, %d)", pb$reps_per_block, pb$n_blocks))
+    # engine_A of a cell of n 4000 and 2020 tested variants: 600 s x (2020 / 1020)^m_exp / 2 replicates per replicate
+    prA <- 600 * (2020 / 1020)^rs_A$m_exp / 2; prX <- 300 * (2020 / 1020)^rs_X$m_exp / 2
+    ok(g$n[plain] == 4000 && pb$reps_per_block == floor(1800 / prA) && pb$n_blocks == ceiling(200 / floor(1800 / prA)),
+       sprintf("a cell without sweeps: %.0f s per replicate (engine_A, the slowest) -> %d replicates per dataset (got %d, %d datasets)", prA, as.integer(floor(1800 / prA)), pb$reps_per_block, pb$n_blocks))
     ta <- ch_tasks(run, "analyse")
-    ok(all(ta$est_sec[ta$cell_id == g$cell_id[plain] & ta$method_group == "engine_A"] == round(600 * (2020 / 1020) * 3 / 2)), "tasks/analyse.tsv est_sec comes from the timing table")
+    ok(all(ta$est_sec[ta$cell_id == g$cell_id[plain] & ta$method_group == "engine_A"] == round(prA * pb$reps_per_block)), "tasks/analyse.tsv est_sec comes from the timing table")
     centre <- bs[1]
-    ok(isTRUE(all.equal(centre$sec_per_replicate, round(594.1176 * fa, 1), tolerance = 1e-3)) && centre$reps_per_block == 1L && centre$n_blocks == 200L,
+    ok(isTRUE(all.equal(centre$sec_per_replicate, round(prA * fa, 1), tolerance = 1e-3)) && centre$reps_per_block == 1L && centre$n_blocks == 200L,
        sprintf("the centre cell also runs the sweeps: %.1f x longer per replicate -> 1 replicate per dataset, 200 datasets (got %d, %d)", fa, centre$reps_per_block, centre$n_blocks))
-    ok(all(abs(ta$est_sec[ta$cell_id == "c00001" & ta$method_group == "engine_A"] - 600 * (2020 / 1020) / 2 * fa) <= 1) &&
-       all(ta$est_sec[ta$cell_id == "c00001" & ta$method_group == "cmp_ext"] == round(300 * (2020 / 1020) / 2)), "est_sec of a sweep cell: longer for the swept group, unchanged for a group without swept methods")
+    ok(all(abs(ta$est_sec[ta$cell_id == "c00001" & ta$method_group == "engine_A"] - prA * fa) <= 1) &&
+       all(ta$est_sec[ta$cell_id == "c00001" & ta$method_group == "cmp_ext"] == round(prX)), "est_sec of a sweep cell: longer for the swept group, unchanged for a group without swept methods")
 }
 # ---- the plan of a run -------------------------------------------------------------------------------------------------------
 run <- file.path(tmp, "run_plan"); o <- rs("plan.R", c("--action", "init", "--run_dir", run, "--preset", "tiny", "--backend", "local"))

@@ -4,7 +4,7 @@
 #   design -> grid        ch_read_design(), ch_make_grid()
 #   run directory         ch_config(), ch_tasks(), ch_resources(), ch_stage_resources()
 #   checkpoints           ch_md5(), ch_task_done(), ch_released_path()
-#   timings               ch_read_timing(), ch_estimate()
+#   timings               ch_read_timing(), ch_scaling(), ch_estimate()
 # Nothing here fits a model or draws a random number.
 # ============================================================================
 CH_DIR <- file.path(SS_ROOT, "chain")
@@ -170,7 +170,7 @@ ch_task_row <- function(run_dir, stage, task) {
 }
 ch_resources <- function(path = file.path(CH_DIR, "resources.tsv")) {
     r <- data.table::fread(path, sep = "\t", header = TRUE, quote = "", na.strings = "NA", colClasses = list(character = c("stage", "method_group", "env", "path_envs", "why")))
-    need <- c("stage", "method_group", "cpus", "mem_mb", "time_min", "est_sec", "env", "path_envs", "why")
+    need <- c("stage", "method_group", "cpus", "mem_mb", "time_min", "est_sec", "n_exp", "m_exp", "mem_mb_per_1k", "env", "path_envs", "why")
     if (!identical(names(r), need)) ss_stop(path, ": columns must be ", paste(need, collapse = " "))
     r[is.na(path_envs), path_envs := ""]
     r[]
@@ -275,21 +275,52 @@ ch_read_timing <- function(path) {
     if (!nrow(t)) ss_stop(path, ": no successful simulate / analyse / meta task with a wall time")
     t[]
 }
-# ch_estimate(timing, stage, group, n, k, m, reps): seconds and MB of one task, scaled from the measured task of the same
-# stage and group that is nearest in sample size and number of backgrounds. Time scales with people x variants x
-# replicates (simulate: variants = all, analyse / meta: the tested ones); memory with people x variants. A floor of
-# 20 s covers start-up. Returns list(sec, mem_mb), NA where the timing file has no task of that stage and group.
-ch_estimate <- function(timing, stage, group, n, k, m, reps) {
+# The cost model (O2). From the measured task of the same stage and group nearest in sample size and number of
+# backgrounds (n0, m0, reps0, wall0, rss0):
+#   seconds = max(20, wall0) x (n / n0)^n_exp x (m / m0)^m_exp x reps / reps0       (floor 20 s: start-up)
+#   memory  = rss0 + mem_mb_per_1k x max(0, n - n0) / 1000                          (MB)
+# m is all variants for simulate, the tested ones for analyse and meta. Memory has a fixed part (R, its packages, the
+# measured peak) and a per-person part, and does NOT grow with variants: the simulator, the engine and the meta layer
+# stream variants in blocks. The exponents and the per-person memory are read from the timing table where it can say
+# (ch_scaling: rows of the stage and group at two or more sample sizes of at least CH_FIT_MIN_N, spanning a factor
+# >= 2, as a smoke run's timing has); otherwise they are the stage's defaults in chain/resources.tsv (n_exp, m_exp,
+# mem_mb_per_1k). Small sample sizes are not used for the fit, nor as the base of a cell of 1,000 people or more when a
+# measurement of that size exists: below about 1,000 people start-up and fixed costs hide how a fit grows with n.
+CH_FIT_MIN_N <- 1000
+ch_scaling <- function(t, stage, group = NA_character_, res = ch_resources()) {
+    r <- ch_stage_resources(stage, group, res)
+    def <- function(x, d) if (is.null(x) || is.na(x)) d else as.numeric(x)
+    out <- list(n_exp = def(r$n_exp, 1), m_exp = def(r$m_exp, 1), mem_mb_per_1k = def(r$mem_mb_per_1k, 0), n_exp_from = "resources.tsv", mem_from = "resources.tsv")
+    big <- t[t$n >= CH_FIT_MIN_N]
+    if (nrow(big) && length(unique(big$n)) >= 2L && max(big$n) / min(big$n) >= 2) {
+        ms <- if (stage == "simulate") big$m_all else big$m_tested
+        y <- log(pmax(20, big$wall_sec) / big$reps) - out$m_exp * log(ms); x <- log(big$n)
+        b <- sum((x - mean(x)) * (y - mean(y))) / sum((x - mean(x))^2)
+        if (is.finite(b)) { out$n_exp <- min(3, max(0.5, b)); out$n_exp_from <- "timing" }
+        if (any(!is.na(big$max_rss_kb))) {
+            pk <- big[!is.na(big$max_rss_kb), .(rss = max(max_rss_kb) / 1024), by = .(n)]
+            if (nrow(pk) >= 2L) { bm <- sum((pk$n - mean(pk$n)) * (pk$rss - mean(pk$rss))) / sum((pk$n - mean(pk$n))^2) * 1000
+                if (is.finite(bm)) { out$mem_mb_per_1k <- max(0, bm); out$mem_from <- "timing" } }
+        }
+    }
+    out
+}
+# ch_estimate(timing, stage, group, n, k, m, reps): list(sec, mem_mb, n_exp, n_exp_from) of one task by the model above;
+# sec and mem_mb are NA where the timing table has no task of that stage and group.
+ch_estimate <- function(timing, stage, group, n, k, m, reps, res = ch_resources()) {
     ..s <- stage; t <- timing[timing$stage == ..s]
     if (!is.na(group)) t <- t[!is.na(t$method_group) & t$method_group == group]
-    if (!nrow(t)) return(list(sec = NA_real_, mem_mb = NA_real_))
+    if (!nrow(t)) return(list(sec = NA_real_, mem_mb = NA_real_, n_exp = NA_real_, n_exp_from = NA_character_))
+    sc <- ch_scaling(t, stage, group, res)
+    if (n >= CH_FIT_MIN_N && any(t$n >= CH_FIT_MIN_N)) t <- t[t$n >= CH_FIT_MIN_N]   # a large cell is scaled from a large measurement
     ms <- if (stage == "simulate") t$m_all else t$m_tested
     d <- abs(log(n / t$n)) + abs(k - t$k_anc) / 2
     near <- which(d == min(d))
-    sec <- max(pmax(20, t$wall_sec[near]) * (n / t$n[near]) * (m / ms[near]) * (reps / t$reps[near]))
-    mem <- suppressWarnings(max(t$max_rss_kb[near] / 1024 * pmax(1, (n / t$n[near]) * (m / ms[near])), na.rm = TRUE))
-    list(sec = max(20, sec), mem_mb = if (is.finite(mem)) mem else NA_real_)
+    sec <- max(pmax(20, t$wall_sec[near]) * (n / t$n[near])^sc$n_exp * (m / ms[near])^sc$m_exp * (reps / t$reps[near]))
+    mem <- suppressWarnings(max(t$max_rss_kb[near] / 1024 + sc$mem_mb_per_1k * pmax(0, n - t$n[near]) / 1000, na.rm = TRUE))
+    list(sec = max(20, sec), mem_mb = if (is.finite(mem)) mem else NA_real_, n_exp = sc$n_exp, n_exp_from = sc$n_exp_from)
 }
+
 
 # ch_sweep_factor(reg, sweeps, group, methods): how many times longer an analyse task of this method group runs on a cell
 # that also runs the rule-cutoff sweeps (lib/sweeps.tsv): (method calls + sweep calls) / method calls. It assumes a sweep
