@@ -212,6 +212,17 @@ cal <- tapply(as.vector(ht$al1[, bgv]), cut(as.vector(hd$d1[, bgv]), c(-0.01, 0.
 ok(max(abs(cal - mid)) < 0.03, "the dosage is calibrated: P(ALT | dosage) = dosage")
 qh <- as.matrix(ds$samples[, paste0("qhat_", 1:3), with = FALSE]); ok(max(abs(qh[, 3] - rowMeans((ho$an1 == 3) + (ho$an2 == 3)) / 2)) < 1e-9, "qhat uses the observed (erroneous) calls")
 rm(ht, ho, hd); unlink(O$dir, recursive = TRUE)
+# F13a: the dosage is Berkson-like (calibrated), not classical "truth + noise": E[true dose | observed dose] = observed dose,
+# so regressing the truth on the dosage gives slope 1 (classical error would give slope 1 on the other regression)
+O2 <- sim("o2", dosage_noise = 0.20, maf = 0.2, fam_share = 0.3); ds <- O2$ds; ix <- c(ds$idx$null, ds$idx$causal, ds$idx$bg)
+gt <- as.vector(ss_dose(ss_read_hap(ds, ix, "true"))); hd2 <- ss_read_hapdose(ds, ix); gd <- as.vector(hd2$d1 + hd2$d2); rm(hd2)
+bins <- cut(gd, seq(-0.001, 2.001, length.out = 9)); calg <- tapply(gt, bins, mean); midg <- tapply(gd, bins, mean); nb <- tabulate(bins, 8)
+sl <- coef(lm(gt ~ gd)); sr <- coef(lm(gd ~ gt))
+ok(!length(O2$valid) && max(abs(calg - midg)[nb > 500], na.rm = TRUE) < 0.03 && abs(sl[2] - 1) < 0.02 && abs(sl[1]) < 0.01 && sr[2] < 0.9,
+   sprintf("dosage_noise 0.20 (F13a): calibrated, Berkson-like: mean true dose given the dosage = the dosage (largest bin gap %.3f), slope of truth on dosage %.3f, while the dosage on the truth is attenuated (%.3f)", max(abs(calg - midg)[nb > 500], na.rm = TRUE), sl[2], sr[2]))
+fo <- ds$samples$pid != "0"; kids <- rep(fo, length(ix)); slk <- coef(lm(gt[kids] ~ gd[kids]))[2]
+ok(abs(slk - 1) < 0.04, sprintf("the calibration holds for children of parents in the dataset too (slope %.3f): the dosage is drawn from the haplotype's own background frequency", slk))
+unlink(O2$dir, recursive = TRUE)
 
 # --- time to event: censoring patterns, non-proportional hazards, competing events, delayed entry ---
 for (cz in c("admin", "anc_dependent")) { T1 <- sim(paste0("t_", cz), censoring = cz, m_bg = 30, m_null = 30, event_rate = 0.3); e <- ss_pheno(T1$ds, "tte", 1)

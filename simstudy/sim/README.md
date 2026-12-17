@@ -6,7 +6,7 @@ One call makes one dataset (`INTERFACES.md` section 1) for one grid cell and one
 Rscript simstudy/sim/simulate_block.R --grid <run>/grid.tsv --cell_id c00012 --block 3 --out_dir <run>/data/c00012/b003
 Rscript simstudy/sim/simulate_block.R --grid <run>/grid.tsv --cell_id c00012 --block 3 --run_dir <run>
 Rscript simstudy/sim/simulate_cell.R  --grid <run>/grid.tsv --cell c00012 --rep-block 3 --out <dataset folder>
-Rscript simstudy/tests/sim/test_sim.R                       # 89 checks, about a minute
+Rscript simstudy/tests/sim/test_sim.R                       # 108 checks, about a minute
 ```
 
 - `--out_dir` is the dataset folder. `--run_dir` derives it. `simulate_cell.R` is the same program under other option names.
@@ -53,7 +53,10 @@ Rscript simstudy/tests/sim/test_sim.R                       # 89 checks, about a
   Local ancestry is inherited with the allele.
 - `la_error`: that share of haplotype-sites gets another background, independently per site.
 - `dosage_noise` = 1 - r2: the haplotype dosage is a Beta draw with squared correlation r2 with the true allele and
-  `P(ALT | dosage) = dosage`. The hard call is dosage >= 0.5.
+  `P(ALT | dosage) = dosage`. The hard call is dosage >= 0.5. This is Berkson-like (calibrated) error, as a real
+  imputed dosage (a posterior mean) has, not classical "truth + noise": the mean true dose given the observed dose
+  is the observed dose (Beta mean `p + r2 (a - p)`, concentration `1 / r2`, p = the background's frequency, gives
+  exactly that), so a one-variant effect estimate is not attenuated by r2; it only loses precision.
 - `qhat` = share of the called local ancestry over all variants.
 - Variants are drawn and written `chunk_variants` (256) at a time, so memory does not grow with the number of
   variants.
