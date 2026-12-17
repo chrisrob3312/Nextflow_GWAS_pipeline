@@ -389,6 +389,33 @@ ss_sim_effects <- function(variant_ids, K, effect_pattern, effect_quant, effect_
     }
     pmax(Tt, A)
 }
+# --- frailty distribution (F08c) -------------------------------------------------------------------------------------------
+# The time-to-event polygenic part is the log frailty: Gaussian, following kinship, which is what the engine's GRM
+# (coxme-type) model assumes. frailty_misfit replaces its DISTRIBUTION and keeps its dependence: n values are drawn from
+# the other law, set to the same mean (0) and variance V as the Gaussian part, and handed out in the Gaussian part's
+# rank order (a Gaussian copula), so relatives stay alike but the frailty is not log-normal.
+#   gamma            frailty Gamma(1/theta, 1/theta), theta solved from trigamma(1 / theta) = V (Hsu et al. 2007's
+#                    fitted family; also what a coxph gamma frailty assumes)
+#   positive_stable  frailty positive stable with index alpha = 1 / sqrt(1 + 6 V / pi^2), since Var(log S) =
+#                    (1 / alpha^2 - 1) pi^2 / 6 (Hougaard); the only frailty under which the marginal HR stays proportional
+#   two_point        a discrete mixture: the top 20 % (by the Gaussian part's rank) carry a higher log frailty
+#   heavy            log frailty t with 3 degrees of freedom (heavy tails on the log scale)
+.ss_rposstable <- function(n, alpha) {                         # Laplace transform exp(-s^alpha) (Kanter / Chambers-Mallows-Stuck)
+    U <- runif(n, 0, pi); E <- rexp(n)
+    sin(alpha * U) / sin(U)^(1 / alpha) * (sin((1 - alpha) * U) / E)^((1 - alpha) / alpha)
+}
+.ss_frailty_misfit <- function(u, V, type) {
+    n <- length(u); if (type == "none" || V <= 0 || n < 2) return(u)
+    x <- switch(type,
+        gamma = { th <- stats::uniroot(function(t) trigamma(1 / t) - V, c(1e-6, 1e6), tol = 1e-12)$root; log(rgamma(n, shape = 1 / th, rate = 1 / th)) },
+        positive_stable = log(.ss_rposstable(n, 1 / sqrt(1 + 6 * V / pi^2))),
+        two_point = { hi <- rank(u, ties.method = "first") > n - round(0.2 * n); as.numeric(hi) },
+        heavy = rt(n, 3),
+        ss_stop("unknown frailty_misfit '", type, "'"))
+    x <- (x - mean(x)) / stats::sd(x) * sqrt(V)
+    out <- numeric(n); out[order(u)] <- sort(x); out
+}
+
 # ss_sim_phenotypes(): all four traits for every replicate. Linear predictor shared by the traits (each on its scale):
 #     baseline_anc * q_K + 0.2 x1 + 0.3 x2 + polygenic + sum over causal variants and backgrounds of beta * dose
 #   polygenic = sd * standardised polygenic score (its own effects per trait and replicate), sd chosen so that the
@@ -401,12 +428,13 @@ ss_sim_effects <- function(variant_ids, K, effect_pattern, effect_quant, effect_
 #     score: 0.01 + a normal(1, 0.3) shape truncated at 0, and mrd_tail_share of them carry an extra 4-6 SD.
 #   binary: 1 when linear predictor + logistic noise exceeds the threshold that gives exactly `prevalence` cases
 #     (a liability-threshold model whose conditional log odds ratio per allele is beta).
-#   tte: .ss_sim_tte().
+#   tte: .ss_sim_tte(); its polygenic part is the log frailty, whose distribution frailty_misfit can change (F08c,
+#     .ss_frailty_misfit; "none" keeps it Gaussian and draws no extra random numbers).
 # X: data.table(x1, x2); qK: true global proportion of the focal background; G: named list of n-vectors (causal part
 # per trait); prs: n x (4 * reps) or NULL, columns ordered trait within replicate.
 ss_sim_phenotypes <- function(iid, X, qK, G, prs, reps, baseline_anc = 0.5, h2_bg = 0.3, var_anc_ratio = 1, quant_shape = "normal",
                               mrd_zero_share = 0.75, prevalence = 0.1, event_rate = 0.18, censoring = "uniform", nonph = "none",
-                              competing_rate = 0, tte_shape = 1.2, delayed_entry = 0, mrd_exact_zero = 0.5, mrd_tail_share = 0.02) {
+                              competing_rate = 0, tte_shape = 1.2, delayed_entry = 0, mrd_exact_zero = 0.5, mrd_tail_share = 0.02, frailty_misfit = "none") {
     n <- length(iid); tr <- names(SS_TRAITS)
     if (h2_bg < 0 || h2_bg >= 1) ss_stop("h2_bg must be in [0, 1)")
     if (h2_bg > 0 && is.null(prs)) ss_stop("h2_bg > 0 needs background variants (m_bg > 0) to carry the polygenic part")
@@ -426,7 +454,8 @@ ss_sim_phenotypes <- function(iid, X, qK, G, prs, reps, baseline_anc = 0.5, h2_b
         if (nneg < n) { up <- (rk[!neg] - nneg - 0.5) / (n - nneg); mrd[!neg] <- 0.01 + pmax(0, 1 + 0.3 * qnorm(up)) + ifelse(tail[!neg], 0.3 * ut[!neg], 0) }
         lb <- lp0 + poly("binary") + G$binary + rlogis(n); ncase <- as.integer(round(prevalence * n))
         binary <- as.integer(rank(-lb, ties.method = "first") <= ncase)
-        tt <- .ss_sim_tte(lp0 + poly("tte"), G$tte, qK, X$x1, event_rate, censoring, nonph, competing_rate, tte_shape, delayed_entry)
+        ft <- poly("tte"); if (frailty_misfit != "none" && h2_bg > 0) ft <- .ss_frailty_misfit(ft, psd[["tte"]]^2, frailty_misfit)
+        tt <- .ss_sim_tte(lp0 + ft, G$tte, qK, X$x1, event_rate, censoring, nonph, competing_rate, tte_shape, delayed_entry)
         tag <- sprintf("r%03d", r)
         o <- list(round(quant, 5), round(mrd, 6), binary, tt$time, tt$event); names(o) <- paste0(c("quant__", "mrd__", "binary__", "tte_time__", "tte_event__"), tag)
         if (delayed_entry > 0) o[[paste0("tte_entry__", tag)]] <- tt$entry
@@ -525,7 +554,8 @@ ss_simulate_block <- function(cell, block, out_dir, gen_admix = 10, delayed_entr
     # stream 2, second part: the phenotypes
     assign(".Random.seed", rng2, envir = globalenv())
     ph <- ss_sim_phenotypes(iid, X, Q[, K], G, gg$prs, reps, cell$baseline_anc, cell$h2_bg, cell$var_anc_ratio, cell$quant_shape, cell$mrd_zero_share,
-                            cell$prevalence, cell$event_rate, cell$censoring, cell$nonph, cell$competing_rate, tte_shape, delayed_entry, mrd_exact_zero, mrd_tail_share)
+                            cell$prevalence, cell$event_rate, cell$censoring, cell$nonph, cell$competing_rate, tte_shape, delayed_entry, mrd_exact_zero, mrd_tail_share,
+                            cell$frailty_misfit)
     gcol <- cell[ss_grid_cols()]; names(gcol) <- paste0("grid.", names(gcol))
     rl <- colMeans(ph$realised, na.rm = TRUE)
     meta <- c(list(cell_id = cell$cell_id, block = block, seed = seed1, n = n, m = m, K = K, anc_labels = paste0("anc", seq_len(K), collapse = ","),

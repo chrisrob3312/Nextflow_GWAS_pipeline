@@ -173,7 +173,7 @@ ok(nrow(real$calls) == 4 && all(grepl("^(ok|not_installed|not_applicable|failed:
 
 # --- grid ---
 f <- ss_grid_factors()
-ok(nrow(f) == 36 && all(c("n", "k_anc", "fam_share", "fst", "af_gap_local", "effect_pattern", "maf", "prevalence", "event_rate", "nonph", "competing_rate", "mrd_zero_share", "dosage_noise", "la_error", "minority_share", "seed") %in% f$factor), "grid_factors.tsv: 36 factors")
+ok(nrow(f) == 37 && all(c("n", "k_anc", "fam_share", "fst", "af_gap_local", "effect_pattern", "maf", "prevalence", "event_rate", "nonph", "competing_rate", "mrd_zero_share", "dosage_noise", "la_error", "minority_share", "frailty_misfit", "seed") %in% f$factor), "grid_factors.tsv: 37 factors")
 centre <- as.data.table(c(list(cell_id = "c00001", design = "centre", stepped = "none"), setNames(as.list(f$centre), f$factor)))
 g2 <- rbind(centre, copy(centre)[, `:=`(cell_id = "c00002", design = "oat", stepped = "fam_share", fam_share = "0.5")])
 gf <- file.path(tmp, "grid.tsv"); ss_fwrite(g2, gf); g <- ss_read_grid(gf)
@@ -186,6 +186,8 @@ ok(any(grepl("not in grid_factors", gb(function(x) x[2, stepped := "colour"]))),
 ok(any(grepl("effect_pattern", gb(function(x) x[1, effect_pattern := "sideways"]))), "caught: unknown effect pattern")
 ok(any(grepl("minority_share", gb(function(x) x[1, minority_share := 0.5]))), "caught: minority share above 1 / K")
 ok(any(grepl("admix_mean", gb(function(x) x[1, admix_mean := "0.5,0.6"]))), "caught: admix_mean of the wrong length")
+ok(any(grepl("frailty_misfit must be one of", gb(function(x) x[1, frailty_misfit := "lognormal"]))) && any(grepl("needs h2_bg > 0", gb(function(x) x[1, `:=`(frailty_misfit = "gamma", h2_bg = 0)]))) &&
+   !length(gb(function(x) x[1, frailty_misfit := "positive_stable"])), "frailty_misfit: an unknown law and a misfit without a polygenic part are caught; positive_stable at the centre is valid")
 ok(isTRUE(all.equal(ss_admix_mean("auto", 4, 0.1), c(0.3, 0.3, 0.3, 0.1))) && isTRUE(all.equal(ss_admix_mean("0.2,0.8", 2, 0.1), c(0.2, 0.8))), "ss_admix_mean(): auto and explicit")
 
 

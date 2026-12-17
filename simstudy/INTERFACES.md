@@ -101,7 +101,7 @@ against it until the simulator exists.
 
 `<run>/grid.tsv`: one row per cell. Columns, in this order: `cell_id` (`c00001`, `c00002`, ... in row order),
 `design` (`centre`, `oat`, `interaction`, `special`), `stepped` (`none`, a factor name, or `a+b` for an interaction),
-then the 36 factors of `lib/grid_factors.tsv` in its order (`ss_grid_cols()`; `ss_read_grid(path)` reads and
+then the 37 factors of `lib/grid_factors.tsv` in its order (`ss_grid_cols()`; `ss_read_grid(path)` reads and
 validates):
 
 | factor | centre | steps | meaning |
@@ -128,6 +128,7 @@ validates):
 | `prevalence` | 0.10 | 0.01, 0.05, 0.10, 0.20, 0.50 | binary: share of cases |
 | `event_rate` | 0.18 | 0.05, 0.10, 0.18, 0.30, 0.60 | time to event: share with the event |
 | `censoring`, `nonph`, `competing_rate` | uniform, none, 0 | uniform / admin / anc_dependent; none / early / late / delayed_converging / smooth; 0, 0.1, 0.3 | censoring, non-proportional hazards (F16 shapes: `sim/README.md`), competing events |
+| `frailty_misfit` | none | special cells only: gamma, positive_stable, two_point, heavy | time to event (F08c): distribution of the log frailty (the polygenic part) at the same variance and kinship rank order; `none` = Gaussian, what the GRM frailty model assumes; needs `h2_bg > 0` |
 | `quant_shape`, `mrd_zero_share` | normal, 0.75 | normal / skew / heavy; 0.60, 0.75, 0.90 | shape of `quant`; zero share of `mrd` |
 | `dosage_noise`, `la_error` | 0, 0 | 0, 0.05, 0.10, 0.20; 0, 0.02, 0.05, 0.10 | imputation noise (1 - r2); local-ancestry call error |
 | `m_null`, `m_bg` | 2000, 2000 | | null variants tested; background variants |

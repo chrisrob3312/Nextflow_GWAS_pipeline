@@ -214,6 +214,21 @@ ok(isTRUE(all.equal(pw, (c(0.1, 0.5, 1, 2, 4) / (2 * exp(c(-1, -0.5, 0, 0.5, 1))
 sm <- .ss_tte_piecewise(rep(1, 3), c(1.5, 1.5, 1.5), rep(0, 3), c(0.2, 1, 3), 1.2, c(0.5, 2), c(1, 1 + log(0.5) / log(4), 0), c(0, -1 / log(4), 0))
 Hn <- function(t) integrate(function(s) exp(1.5 * pmin(1, pmax(0, 1 - log(s / 0.5) / log(4)))) * 1.2 * s^0.2, 0, t)$value
 ok(max(abs(sapply(sm, Hn) - c(0.2, 1, 3))) < 1e-5, "the smooth shape's closed-form inversion agrees with numerical integration of its hazard")
+# F08c frailty misfit: the law changes, the variance and the rank order (so the kinship dependence) do not
+set.seed(11); u0 <- rnorm(20000); V <- 0.3 / 0.7 * pi^2 / 6
+fm <- lapply(setNames(nm = c("gamma", "positive_stable", "two_point", "heavy")), function(ty) .ss_frailty_misfit(u0, V, ty))
+sk <- function(x) mean((x - mean(x))^3) / sd(x)^3; ku <- function(x) mean((x - mean(x))^4) / var(x)^2
+ok(all(vapply(fm, function(x) abs(var(x) - V) < 1e-8 && abs(mean(x)) < 1e-10 && all(diff(x[order(u0)]) >= 0), NA)) && identical(.ss_frailty_misfit(u0, V, "none"), u0),
+   "frailty_misfit: every law keeps the Gaussian part's variance, mean 0 and rank order; none returns it unchanged")
+ok(sk(fm$gamma) < -0.3 && length(unique(fm$two_point)) == 2L && abs(mean(fm$two_point > 0) - 0.2) < 1e-9 && ku(fm$heavy) > 5 && sk(fm$positive_stable) > 0.3,
+   sprintf("frailty_misfit: log gamma left-skewed (%.2f), two-point 20 %% high, heavy kurtosis %.1f, log positive stable right-skewed (%.2f)", sk(fm$gamma), ku(fm$heavy), sk(fm$positive_stable)))
+ps <- .ss_rposstable(2e5, 0.7); ok(max(abs(sapply(c(0.5, 1, 2), function(s) mean(exp(-s * ps)) - exp(-s^0.7)))) < 0.005 && abs(var(log(ps)) - (1 / 0.49 - 1) * pi^2 / 6) < 0.08,
+   "positive stable draw: Laplace transform exp(-s^alpha) and Var(log S) = (1 / alpha^2 - 1) pi^2 / 6")
+T6 <- sim("t_frail", n = 3000, fam_share = 0.5, fam_structure = "sibpair", h2_bg = 0.5, frailty_misfit = "two_point", m_bg = 400, m_null = 20, n_causal = 0, reps_per_block = 1)
+e <- ss_pheno(T6$ds, "tte", 1); i1 <- seq(1, 1500, 2)
+ok(!length(T6$valid) && abs(mean(e$event) - 0.18) <= 1.5 / 3000 && T6$ds$samples$fid[1] == T6$ds$samples$fid[2] && cor(e$event[i1], e$event[i1 + 1]) > 0.04,
+   sprintf("frailty_misfit two_point in a cell with sibs: valid, event rate as asked, sibs' events still correlated (%.3f)", cor(e$event[i1], e$event[i1 + 1])))
+unlink(T6$dir, recursive = TRUE)
 T4 <- sim("t_entry", m_bg = 30, m_null = 30, event_rate = 0.3, .args = list(delayed_entry = 0.4)); p4 <- fread(file.path(T4$dir, "pheno.tsv.gz"))
 ok(!length(T4$valid) && all(c("tte_entry__r001", "tte_entry__r002") %in% names(p4)) && all(p4$tte_time__r001 > p4$tte_entry__r001) && abs(mean(p4$tte_entry__r001 > 0) - 0.4) < 0.04 && abs(mean(p4$tte_event__r001) - 0.3) <= 1.5 / nrow(p4),
    "delayed_entry 0.4: tte_entry columns, entry before the exit time for everyone, event rate as asked; still a valid dataset")

@@ -86,6 +86,10 @@ Rscript simstudy/tests/sim/test_sim.R                       # 89 checks, about a
     75 % quantile, nothing after: no jump for a piecewise test to find. Both quantiles come from the proportional-
     hazards draw and are recorded as `t25/t75` in `sim.tte_change_point`. Drawn by exact inversion of the piecewise
     cumulative hazard.
+  - `frailty_misfit` (F08c; special cells): the polygenic part is the log frailty, Gaussian and following kinship,
+    as the engine's GRM frailty model assumes. `gamma`, `positive_stable`, `two_point` (a 20 % high-risk class) and
+    `heavy` (log frailty t with 3 df) replace its distribution at the same variance and hand the values out in the
+    Gaussian part's rank order (a Gaussian copula), so relatives stay alike. `none` draws nothing extra.
   - `competing_rate`: a second Weibull clock; its scale is solved for that share of event code 2.
   - `--delayed_entry` (argument): that share of people enter late; their event time is drawn given event-free at
     entry. Adds the columns `tte_entry__r<NNN>` to `pheno.tsv.gz`.
