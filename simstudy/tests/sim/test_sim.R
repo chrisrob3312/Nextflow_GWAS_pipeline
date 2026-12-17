@@ -26,7 +26,8 @@ cell <- function(i = 1L, ...) {                                    # a grid row:
     f <- file.path(tmp, sprintf("grid_%d.tsv", i)); g <- g[rep(1L, i)]; g[, cell_id := ss_cell_id(seq_len(i))]; ss_fwrite(g, f); ss_read_grid(f)[i]
 }
 sim <- function(.name, ..., .i = 1L, .block = 1L, .args = list()) {     # dotted names: R would match n = to a formal called name
-    d <- file.path(tmp, .name); suppressMessages(do.call(ss_simulate_block, c(list(cell(.i, ...), .block, d), .args)))
+    d <- file.path(tmp, .name); .args <- utils::modifyList(list(marginal_n = 3000), .args)       # a small marginal-truth draw unless a test asks for more
+    suppressMessages(do.call(ss_simulate_block, c(list(cell(.i, ...), .block, d), .args)))
     list(dir = d, ds = ss_open_dataset(d), valid = ss_validate_dataset(d))
 }
 md5 <- function(d) { f <- setdiff(list.files(d), "_DONE"); setNames(unname(tools::md5sum(file.path(d, f))), f) }
@@ -135,6 +136,34 @@ rq <- residuals(lm(ss_pheno(ds, "quant", 1)$y ~ s$x1 + s$x2)); i1 <- seq(1, 2000
 ok(!length(C$valid) && nrow(ds$truth) == 0 && all(s$fid[i1] == s$fid[i1 + 1]) && abs(cs - 0.25) < 0.07 && abs(cu) < 0.07, sprintf("polygenic part (h2 0.5): sib correlation %.3f (expected 0.25), unrelated %.3f; a dataset without causal variants is valid", cs, cu))
 pv <- sapply(1:2, function(r) residuals(lm(ss_pheno(ds, "quant", r)$y ~ s$x1 + s$x2))); ok(abs(cor(pv[, 1], pv[, 2])) < 0.06 && abs(var(pv[, 1]) - 1) < 0.08, "replicates have independent polygenic and residual parts; trait variance near 1")
 unlink(C$dir, recursive = TRUE)
+
+# --- marginal truth (S8 / verifier S9): binary and tte effects are not collapsible ---
+Mg <- sim("mg", n = 20000, m_bg = 300, m_null = 20, n_causal = 20, maf = 0.2, maf_pattern = "similar", fam_share = 0, h2_bg = 0.5, effect_binary = 0.55, effect_tte = 0.5,
+          effect_pattern = "focal", reps_per_block = 1, .args = list(marginal_n = 50000)); ds <- Mg$ds; tr <- ds$truth; s <- ds$samples
+mk <- function(t) tr[trait == t & k == 3]
+ok(!length(Mg$valid) && all(c("beta_marginal", "beta_marginal_se") %in% names(tr)) && all(tr[trait %in% c("quant", "mrd"), beta_marginal == beta & beta_marginal_se == 0]) &&
+   all(tr[beta == 0, beta_marginal == 0]) && all(mk("binary")$beta_marginal < 0.55 - 4 * mk("binary")$beta_marginal_se) && all(mk("tte")$beta_marginal < 0.5 - 4 * mk("tte")$beta_marginal_se) &&
+   uniqueN(mk("tte")$beta_marginal) == 1L,
+   sprintf("truth.tsv: beta_marginal = beta for quant / mrd and 0 where beta is 0; attenuated for binary %.3f (conditional 0.55) and tte %.3f (0.5), one value per background", mk("binary")$beta_marginal[1], mk("tte")$beta_marginal[1]))
+hc <- ss_read_hap(ds, ds$idx$causal, "true"); A3 <- ss_anc_dose(hc, 3); Z <- cbind(s$x1, s$x2, s$sex, s$q_2, s$q_3)
+e <- ss_pheno(ds, "tte", 1); yb <- ss_pheno(ds, "binary", 1)$y; Dk <- ss_anc_dose(hc, 3)
+one <- function(t) { r <- t(sapply(seq_along(ds$idx$causal), function(j) { D <- sapply(1:3, function(k) Dk[[k]][, j])
+    cf <- if (t == "binary") summary(glm(yb ~ D + Z, family = binomial()))$coefficients["D3", 1:2] else summary(coxph(Surv(e$time, e$event) ~ D + Z))$coefficients["D3", c(1, 3)]; cf }))
+    c(b = sum(r[, 1] / r[, 2]^2) / sum(1 / r[, 2]^2), se = 1 / sqrt(sum(1 / r[, 2]^2))) }
+ob <- one("binary"); ot <- one("tte")
+okm <- function(o, m, cond) abs(o[["b"]] - m$beta_marginal[1]) < 3 * sqrt(o[["se"]]^2 + m$beta_marginal_se[1]^2) && cond - o[["b"]] > 3 * o[["se"]]
+ok(okm(ob, mk("binary"), 0.55) && okm(ot, mk("tte"), 0.5),
+   sprintf("one-variant fits on a simulated dataset (n 20,000) estimate the marginal truth, not the conditional: binary %.3f (marginal %.3f, conditional 0.55), tte %.3f (marginal %.3f, conditional 0.5)", ob[["b"]], mk("binary")$beta_marginal[1], ot[["b"]], mk("tte")$beta_marginal[1]))
+cf_ <- list.files(tmp, "^truth_marginal_.*\\.tsv$"); km <- ss_read_kv(file.path(Mg$dir, "dataset.meta.tsv"))
+ok(length(cf_) >= 1L && any(grepl(km$sim.marginal_key, cf_, fixed = TRUE)) && km$sim.marginal_n == "50000", "the marginal truth is cached beside the block folders under the key recorded in dataset.meta.tsv")
+mt0 <- file.mtime(file.path(tmp, paste0("truth_marginal_", km$sim.marginal_key, ".tsv")))
+Mg2 <- sim("mg2", .block = 2L, n = 20000, m_bg = 300, m_null = 20, n_causal = 20, maf = 0.2, maf_pattern = "similar", fam_share = 0, h2_bg = 0.5, effect_binary = 0.55, effect_tte = 0.5,
+           effect_pattern = "focal", reps_per_block = 1, .args = list(marginal_n = 50000))
+ok(isTRUE(all.equal(Mg2$ds$truth, tr, check.attributes = FALSE)) && identical(file.mtime(file.path(tmp, paste0("truth_marginal_", km$sim.marginal_key, ".tsv"))), mt0), "another block of the same cell reads the cached marginal truth: the same truth.tsv, computed once")
+rm(hc, A3, Dk); unlink(c(Mg$dir, Mg2$dir), recursive = TRUE)
+nph <- cell(1, nonph = "late", n_causal = 4, maf = 0.2); tn <- ss_sim_effects(sprintf("v%d", 1:4), 3, "shared", 0.004, 0.3, 0.5, 0.2)
+ml <- ss_sim_marginal_truth(nph, tn, 20000)
+ok(nrow(ml) == 6 && all(ml[trait == "tte", beta_marginal > 0.05 & beta_marginal < 0.45]) && all(ml$n_variants == 4L), sprintf("nonph late: the tte marginal truth is the event-weighted average log HR, between 0 and the late-side 0.5 (%.3f)", mean(ml[trait == "tte", beta_marginal])))
 
 # --- null variants are null given global ancestry, and confounded without it (the planted problem is there) ---
 N <- sim("n", n = 3000, m_bg = 300, m_null = 1500, n_causal = 6, fam_share = 0, baseline_anc = 1.5, af_gap_local = 0.2, fst = 0.1, maf = 0.2, reps_per_block = 1); ds <- N$ds; s <- ds$samples
@@ -266,7 +295,7 @@ ok(m1[["hap_true.bin"]] != md5(R4$dir)[["hap_true.bin"]] && m1[["hap_true.bin"]]
 ok(R1$ds$seed == ss_seed(20261216, 1, 1, 1) && as.integer(ss_read_kv(file.path(R1$dir, "dataset.meta.tsv"))$sim.seed_pheno) == ss_seed(20261216, 1, 1, 2), "seeds are ss_seed(run seed, cell number, block, stream 1 / 2)")
 t_before <- file.mtime(file.path(R1$dir, "hap_true.bin")); Sys.sleep(1.1); suppressMessages(ss_simulate_block(cell(1, la_error = 0.02, dosage_noise = 0.05, m_bg = 200, m_null = 150), 1L, R1$dir))
 ok(identical(file.mtime(file.path(R1$dir, "hap_true.bin")), t_before), "a finished dataset is not simulated again")
-suppressMessages(ss_simulate_block(cell(1, la_error = 0.02, dosage_noise = 0.05, m_bg = 200, m_null = 150), 1L, R1$dir, force = TRUE)); ok(file.mtime(file.path(R1$dir, "hap_true.bin")) > t_before && identical(unname(md5(R1$dir)), unname(m1)), "force = TRUE simulates it again, to the same bytes")
+suppressMessages(ss_simulate_block(cell(1, la_error = 0.02, dosage_noise = 0.05, m_bg = 200, m_null = 150), 1L, R1$dir, marginal_n = 3000, force = TRUE)); ok(file.mtime(file.path(R1$dir, "hap_true.bin")) > t_before && identical(unname(md5(R1$dir)), unname(m1)), "force = TRUE simulates it again, to the same bytes")
 ok(throws(ss_simulate_block(cell(1), 4L, file.path(tmp, "x1"))) && throws(ss_simulate_block(cell(1, h2_bg = 0.3, m_bg = 0), 1L, file.path(tmp, "x2"))) && throws(ss_simulate_block(list(cell_id = "c00001"), 1L, file.path(tmp, "x3"))),
    "stops on a block beyond n_blocks, on h2_bg > 0 without background variants, on a cell without the grid columns")
 unlink(c(R2$dir, R3$dir, R4$dir, R5$dir), recursive = TRUE)
@@ -279,8 +308,8 @@ ok(run(cli, "--help") == 0 && run(cli2, "--help") == 0, "--help exits 0 (simulat
 ok(run(cli, c("--grid", gf, "--cell_id", "c00001")) != 0 && run(cli, c("--grid", gf, "--cell_id", "c00009", "--block", "1", "--out_dir", file.path(tmp, "z"))) != 0 &&
    run(cli, c("--grid", gf, "--cell_id", "c00001", "--block", "1", "--out_dir", file.path(tmp, "z"), "--nonsense", "1")) != 0 && run(cli, c("--grid", gf, "--cell_id", "c00001", "--block", "1")) != 0 && !dir.exists(file.path(tmp, "z")),
    "the command line fails on a missing option, an unknown cell, an unknown option, no output folder")
-ok(run(cli2, c("--grid", gf, "--cell", "c00001", "--rep-block", "1", "--out", file.path(tmp, "cli"))) == 0 && identical(unname(md5(file.path(tmp, "cli"))), unname(m1)), "simulate_cell.R --cell --rep-block --out writes the same bytes as the function")
-ok(run(cli, c("--grid", gf, "--cell_id", "c00001", "--block", "2", "--run_dir", file.path(tmp, "run"))) == 0 && file.exists(file.path(ss_data_dir(file.path(tmp, "run"), "c00001", 2), "_DONE")), "--run_dir writes to <run>/data/<cell_id>/b<BBB>")
+ok(run(cli2, c("--grid", gf, "--cell", "c00001", "--rep-block", "1", "--out", file.path(tmp, "cli"), "--marginal_n", "3000")) == 0 && identical(unname(md5(file.path(tmp, "cli"))), unname(m1)), "simulate_cell.R --cell --rep-block --out writes the same bytes as the function")
+ok(run(cli, c("--grid", gf, "--cell_id", "c00001", "--block", "2", "--run_dir", file.path(tmp, "run"), "--marginal_n", "3000")) == 0 && file.exists(file.path(ss_data_dir(file.path(tmp, "run"), "c00001", 2), "_DONE")), "--run_dir writes to <run>/data/<cell_id>/b<BBB>")
 ct <- system2(rs, c(file.path(SS_ROOT, "tests", "contract_test.R"), "--dataset", paste(file.path(tmp, "cli"), ss_data_dir(file.path(tmp, "run"), "c00001", 2), sep = ",")), stdout = TRUE, stderr = FALSE)
 ok(any(grepl("^2 passed, 0 failed", ct)), "tests/contract_test.R --dataset passes on the simulator's datasets")
 

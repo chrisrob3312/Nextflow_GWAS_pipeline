@@ -69,6 +69,13 @@ Rscript simstudy/tests/sim/test_sim.R                       # 89 checks, about a
   `opposite` (+ on K, - on background 1). ALT is the effect allele.
   - `effect_quant` is the variance explained at the base frequency under a shared effect; `effect_binary` a log odds
     ratio; `effect_tte` a log hazard ratio.
+  - `beta` is the conditional effect (given the other causal variants and the polygenic part). `beta_marginal` is
+    what a one-variant fit targets: equal for `quant` and `mrd`, smaller for `binary` and `tte` (non-collapsible).
+    It comes from one draw of `--marginal_n` (200,000) unrelated people from the same generator, a fit per causal
+    variant with the K background doses and the analysis covariates (logistic; Cox, competing events censored),
+    pooled over the variants; `beta_marginal_se` is its Monte Carlo error. Under non-PH the Cox fit gives the
+    event-weighted average log HR on the cell's own follow-up. Computed once per cell (about 40 s at K = 3) and cached
+    as `truth_marginal_<key>.tsv` in the folder above the block folders; `sim.marginal_key` names it.
 - `quant`: residual normal, skewed (gamma) or heavy-tailed (t, 4 df); variance x `var_anc_ratio` for the focal
   background's people (linear in the focal proportion).
 - `mrd` (a quantitative trait): a latent score like `quant`. The lowest `mrd_zero_share` of the sample is negative:

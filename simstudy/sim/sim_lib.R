@@ -489,6 +489,92 @@ ss_sim_phenotypes <- function(iid, X, qK, G, prs, reps, baseline_anc = 0.5, h2_b
     list(pheno = as.data.table(c(list(iid = iid), unlist(out, recursive = FALSE))), realised = do.call(rbind, stat))
 }
 
+# --- marginal truth (binary and time to event) ----------------------------------------------------------------------------
+# truth.tsv's beta is CONDITIONAL: the effect given every other causal variant and the polygenic part. Logistic and Cox
+# effects are not collapsible, so a one-variant fit (what every method does) estimates a smaller MARGINAL effect even
+# with no bias at all. ss_sim_marginal_truth() computes that marginal target by a large draw from the same generator:
+#   n_draw unrelated people (global ancestry as the cell's singletons: frac_admixed admixed Dirichlet, the rest one
+#   background), the cell's causal-variant frequencies (ss_sim_variants with this cell's fst / af_gap_local / maf),
+#   local ancestry at each causal variant drawn from the person's global proportions (the variants are unlinked), a
+#   standard-normal polygenic score, the cell's covariates and traits (ss_sim_phenotypes with every trait setting of the
+#   cell: baseline, prevalence, event rate, censoring, nonph, competing events, frailty_misfit; exact event times).
+#   Then for each causal variant one fit with the K per-background doses and the analysis covariates (x1, x2, sex,
+#   q_2..q_K): logistic for binary, Cox (cause-specific, competing events censored) for tte. The K coefficients are
+#   pooled over the causal variants (they share one conditional effect), inverse-variance weighted; their Monte Carlo
+#   standard error is beta_marginal_se. A background with conditional effect 0 has marginal effect 0 (set exactly).
+#   Non-proportional hazards: a Cox fit under non-PH estimates an average of the time-varying log hazard ratio weighted
+#   by the event-time distribution (the event-weighted average HR of Austin et al. 2022 / Xu and O'Quigley), on the
+#   cell's own censoring and follow-up, so that is the tte target of a non-PH cell.
+# Value: data.table(trait, k, beta_marginal, beta_marginal_se, n_variants) for binary and tte, k = 1..K.
+ss_sim_marginal_truth <- function(cell, truth, n_draw = 2e5, tte_shape = 1.2, delayed_entry = 0, chr_morgans = 1.5, af_min = 1e-4) {
+    cell <- as.list(cell); K <- as.integer(cell$k_anc); nd <- as.integer(n_draw); nc <- as.integer(cell$n_causal)
+    if (nd < 100L) ss_stop("marginal_n must be >= 100")
+    out <- data.table(trait = character(0), k = integer(0), beta_marginal = numeric(0), beta_marginal_se = numeric(0), n_variants = integer(0))
+    if (!nc || !nrow(truth)) return(out)
+    old <- if (exists(".Random.seed", envir = globalenv())) get(".Random.seed", envir = globalenv()) else NULL
+    on.exit(if (!is.null(old)) assign(".Random.seed", old, envir = globalenv()), add = TRUE)
+    set.seed(ss_seed(cell$seed, as.integer(sub("^c", "", cell$cell_id)), 0L, 4L))   # block 0, stream 4: no dataset uses it
+    q_mean <- ss_admix_mean(cell$admix_mean, K, cell$minority_share)
+    adm <- runif(nd) < cell$frac_admixed; Q <- matrix(0, nd, K)
+    if (any(adm)) Q[adm, ] <- .ss_rdirichlet(sum(adm), matrix(cell$admix_spread * q_mean, sum(adm), K, byrow = TRUE))
+    if (any(!adm)) Q[cbind(which(!adm), sample.int(K, sum(!adm), replace = TRUE, prob = q_mean))] <- 1
+    vv <- ss_sim_variants(0L, 1L, nc, K, cell$fst, cell$af_gap_local, cell$maf, cell$maf_pattern, chr_morgans, af_min)
+    AF <- vv$AF[vv$variants$set == "causal", , drop = FALSE]; cid <- vv$variants$variant_id[vv$variants$set == "causal"]
+    cumQ <- t(apply(Q, 1, cumsum)); cd <- array(0L, c(nd, nc, K))
+    for (h in 1:2) {
+        U <- matrix(runif(nd * nc), nd); bg <- matrix(1L, nd, nc); for (k in seq_len(K - 1L)) bg <- bg + (U > cumQ[, k])
+        al <- matrix(runif(nd * nc) < AF[cbind(rep(seq_len(nc), each = nd), as.vector(bg))], nd)
+        for (k in seq_len(K)) cd[, , k] <- cd[, , k] + (al & bg == k)
+    }
+    rm(U, bg, al)
+    tr <- copy(truth); tr[, cpos := match(variant_id, unique(variant_id))]
+    G <- lapply(setNames(names(SS_TRAITS), names(SS_TRAITS)), function(t) { b <- matrix(tr[trait == t][order(cpos, k)]$beta, K)   # K x n_causal
+        g <- numeric(nd); for (k in seq_len(K)) g <- g + as.numeric(cd[, , k] %*% b[k, ]); g })
+    X <- data.table(x1 = round(rnorm(nd), 4), x2 = rbinom(nd, 1L, 0.4)); sex <- sample(1:2, nd, replace = TRUE)
+    prs <- if (cell$h2_bg > 0) matrix(rnorm(nd * 4L), nd) else NULL
+    ph <- ss_sim_phenotypes(sprintf("m%07d", seq_len(nd)), X, Q[, K], G, prs, 1L, cell$baseline_anc, cell$h2_bg, cell$var_anc_ratio, cell$quant_shape,
+                            cell$mrd_zero_share, cell$prevalence, cell$event_rate, cell$censoring, cell$nonph, cell$competing_rate, tte_shape, delayed_entry,
+                            frailty_misfit = cell$frailty_misfit)$pheno
+    Z <- cbind(x1 = X$x1, x2 = X$x2, sex = sex, Q[, -1, drop = FALSE])
+    yb <- ph$binary__r001; tt <- ph$tte_time__r001; ee <- as.integer(ph$tte_event__r001 == 1L); en <- if (delayed_entry > 0) ph$tte_entry__r001 else NULL
+    fits <- list()
+    for (t in c("binary", "tte")) {
+        bt <- matrix(tr[trait == t][order(cpos, k)]$beta, K)
+        for (j in which(colSums(bt != 0) > 0)) {
+            D <- cd[, j, ]; colnames(D) <- paste0("d", seq_len(K)); keep <- colSums(D) > 0
+            M <- cbind(D[, keep, drop = FALSE], Z)
+            cf <- if (t == "binary") summary(stats::glm(yb ~ M, family = stats::binomial()))$coefficients
+                  else summary(if (is.null(en)) survival::coxph(survival::Surv(tt, ee) ~ M) else survival::coxph(survival::Surv(en, tt, ee) ~ M))$coefficients
+            for (k in which(keep & bt[, j] != 0)) { r <- paste0("Md", k); if (r %in% rownames(cf) && is.finite(cf[r, 1]))
+                fits[[length(fits) + 1L]] <- data.table(trait = t, k = k, b = cf[r, 1], se = cf[r, if (t == "binary") 2 else 3]) }
+        }
+    }
+    if (!length(fits)) return(out)
+    f <- rbindlist(fits)[is.finite(se) & se > 0]
+    f[, .(beta_marginal = signif(sum(b / se^2) / sum(1 / se^2), 6), beta_marginal_se = signif(1 / sqrt(sum(1 / se^2)), 4), n_variants = .N), by = .(trait, k)][]
+}
+# ss_sim_add_marginal(): truth.tsv with beta_marginal and beta_marginal_se. quant and mrd: = beta (linear, collapsible),
+# SE 0; binary and tte: ss_sim_marginal_truth(), computed once per cell and cached beside the cell's block folders
+# (<cache_dir>/truth_marginal_<key>.tsv; the key covers every grid setting but the sizes, the cell number and the
+# arguments). The draw is a pure function of the cell, so two blocks writing the cache at once write the same bytes.
+ss_sim_add_marginal <- function(truth, cell, cache_dir, n_draw = 2e5, tte_shape = 1.2, delayed_entry = 0, chr_morgans = 1.5, af_min = 1e-4) {
+    tr <- copy(truth); tr[, `:=`(beta_marginal = beta, beta_marginal_se = 0)]
+    if (!nrow(tr) || !any(tr$trait %in% c("binary", "tte") & tr$beta != 0)) return(list(truth = tr, key = "none"))
+    f <- ss_grid_factors()$factor; fk <- setdiff(f, c("n", "m_null", "m_bg", "reps_per_block", "n_blocks"))
+    sig <- paste(c(SS_SIM_GENERATOR, "marginal v1", cell$cell_id, paste(fk, unlist(cell[fk]), sep = "=", collapse = ";"), n_draw, tte_shape, delayed_entry, chr_morgans, af_min), collapse = "|")
+    tf <- tempfile(); writeLines(sig, tf); key <- substr(unname(tools::md5sum(tf)), 1, 12); unlink(tf)
+    path <- file.path(cache_dir, paste0("truth_marginal_", key, ".tsv"))
+    m <- if (file.exists(path)) ss_fread(path, colClasses = list(character = "trait")) else {
+        t0 <- proc.time()[["elapsed"]]
+        m <- ss_sim_marginal_truth(cell, truth, n_draw, tte_shape, delayed_entry, chr_morgans, af_min)
+        ss_fwrite(m, path); ss_log(sprintf("%s: marginal truth from %d people in %.1f s, cached as %s", cell$cell_id, as.integer(n_draw), proc.time()[["elapsed"]] - t0, basename(path))); m }
+    for (i in seq_len(nrow(m))) tr[trait == m$trait[i] & k == m$k[i] & beta != 0, `:=`(beta_marginal = m$beta_marginal[i], beta_marginal_se = m$beta_marginal_se[i])]
+    tr[trait %in% c("binary", "tte") & beta == 0, `:=`(beta_marginal = 0, beta_marginal_se = 0)]
+    miss <- tr[trait %in% c("binary", "tte") & beta != 0 & beta_marginal == beta & beta_marginal_se == 0]
+    if (nrow(miss)) ss_stop(cell$cell_id, ": no marginal truth for ", nrow(miss), " binary / tte rows (", path, ")")
+    list(truth = tr, key = key)
+}
+
 # --- optional: kinship estimated from the genotypes ------------------------------------------------------------------------
 # ss_sim_estimate_kinship(): kinship from the observed background-variant doses with person-specific allele frequencies
 # (the PC-Relate form): mu_is = sum_k qhat_ik * (observed ALT frequency of variant s on called background k);
@@ -523,13 +609,15 @@ ss_sim_estimate_kinship <- function(bg_dose, qhat, bg_alt, bg_cnt, min_kinship =
 #   chr_morgans (1.5), tte_shape (1.2), mrd_exact_zero (0.5), mrd_tail_share (0.02), af_min (1e-4)
 #   chunk_variants   variants drawn and written at a time (256); part of the dataset's definition, see ss_sim_genotypes()
 #   visit_unit_months  the time unit (the median follow-up) in months, which places the visits of visit_detection (48)
+#   marginal_n       people in the large draw behind truth.tsv's beta_marginal (200,000; ss_sim_add_marginal), cached
+#                    per cell in the folder above out_dir
 #   force            simulate again even when the folder is already finished
 # Seeds: ss_seed(cell$seed, cell number, block, 1) for people, variants and genotypes, stream 2 for the phenotypes: the
 # dataset is a pure function of (grid row, block, the arguments above), on any machine.
 # Value (invisible): the dataset folder.
 ss_simulate_block <- function(cell, block, out_dir, gen_admix = 10, delayed_entry = 0, estimate_kinship = FALSE, kinship_est_min = 0.04,
                               chr_morgans = 1.5, tte_shape = 1.2, mrd_exact_zero = 0.5, mrd_tail_share = 0.02, af_min = 1e-4,
-                              chunk_variants = 256L, visit_unit_months = 48, force = FALSE) {
+                              chunk_variants = 256L, visit_unit_months = 48, marginal_n = 2e5, force = FALSE) {
     cell <- as.list(cell); block <- as.integer(block); t0 <- proc.time()[["elapsed"]]
     miss <- setdiff(ss_grid_cols(), names(cell)); if (length(miss)) ss_stop("the cell lacks grid column(s): ", paste(miss, collapse = ", "))
     if (any(lengths(cell[ss_grid_cols()]) != 1L)) ss_stop("ss_simulate_block takes exactly one grid row")
@@ -581,12 +669,13 @@ ss_simulate_block <- function(cell, block, out_dir, gen_admix = 10, delayed_entr
     ph <- ss_sim_phenotypes(iid, X, Q[, K], G, gg$prs, reps, cell$baseline_anc, cell$h2_bg, cell$var_anc_ratio, cell$quant_shape, cell$mrd_zero_share,
                             cell$prevalence, cell$event_rate, cell$censoring, cell$nonph, cell$competing_rate, tte_shape, delayed_entry, mrd_exact_zero, mrd_tail_share,
                             cell$frailty_misfit, cell$visit_detection, visit_unit_months)
+    mt <- ss_sim_add_marginal(truth, cell, dirname(normalizePath(out_dir)), marginal_n, tte_shape, delayed_entry, chr_morgans, af_min); truth <- mt$truth
     gcol <- cell[ss_grid_cols()]; names(gcol) <- paste0("grid.", names(gcol))
     rl <- colMeans(ph$realised, na.rm = TRUE)
     meta <- c(list(cell_id = cell$cell_id, block = block, seed = seed1, n = n, m = m, K = K, anc_labels = paste0("anc", seq_len(K), collapse = ","),
                    groups = paste(sort(unique(group)), collapse = ","), reps = reps, traits = paste(tr, collapse = ","), covariates = "x1,x2,sex",
                    dosage_noise = cell$dosage_noise, la_error = cell$la_error, generator = SS_SIM_GENERATOR), gcol,
-              list(sim.seed_pheno = seed2, sim.gen_admix = gen_admix, sim.delayed_entry = delayed_entry, sim.chr_morgans = chr_morgans, sim.tte_shape = tte_shape, sim.visit_unit_months = visit_unit_months,
+              list(sim.seed_pheno = seed2, sim.gen_admix = gen_admix, sim.delayed_entry = delayed_entry, sim.chr_morgans = chr_morgans, sim.tte_shape = tte_shape, sim.visit_unit_months = visit_unit_months, sim.marginal_n = marginal_n, sim.marginal_key = mt$key,
                    sim.mrd_exact_zero = mrd_exact_zero, sim.mrd_tail_share = mrd_tail_share, sim.af_min = af_min, sim.chunk_variants = chunk_variants, sim.estimate_kinship = as.integer(estimate_kinship),
                    sim.q_mean = paste(signif(q_mean, 8), collapse = ","), sim.q_mean_family = paste(signif(pp$q_mean_family, 8), collapse = ","),
                    sim.q_mean_single = paste(signif(pp$q_mean_single, 8), collapse = ","), sim.fam_templates = paste(names(pp$mix), collapse = ","),

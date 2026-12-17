@@ -34,6 +34,7 @@ opt <- ss_parse_args(list(
     make_option("--af_min", type = "double", default = 1e-4, help = "allele frequencies are kept inside [af_min, 1 - af_min] [%default]"),
     make_option("--chunk_variants", type = "integer", default = 256L, help = "variants drawn and written at a time; memory is about 150 bytes x people x this. The draws are laid out per chunk, so another value gives another (equally valid) dataset [%default]"),
     make_option("--visit_unit_months", type = "double", default = 48, help = "the time unit (the median follow-up) in months: places the scheduled visits of the grid factor visit_detection [%default]"),
+    make_option("--marginal_n", type = "double", default = 2e5, help = "people in the large draw behind truth.tsv's beta_marginal (binary and tte), computed once per cell and cached in the folder above the dataset [%default]"),
     make_option("--force", action = "store_true", default = FALSE, help = "simulate again even when the dataset is already finished")),
     "Simulate one dataset (admixed genotypes with local ancestry, families, four traits) for one grid cell and replicate block.\nThe model: simstudy/sim/README.md. The format: simstudy/INTERFACES.md section 1.",
     required = c("grid", "cell_id", "block"), args = argv)
@@ -47,4 +48,4 @@ if (is.na(opt$run_dir) && (file.exists(file.path(out_dir, "grid.tsv")) || dir.ex
 }
 ss_simulate_block(grid[row], opt$block, out_dir, gen_admix = opt$gen_admix, delayed_entry = opt$delayed_entry, estimate_kinship = opt$estimate_kinship,
                   kinship_est_min = opt$kinship_est_min, chr_morgans = opt$chr_morgans, tte_shape = opt$tte_shape, mrd_exact_zero = opt$mrd_exact_zero,
-                  mrd_tail_share = opt$mrd_tail_share, af_min = opt$af_min, chunk_variants = opt$chunk_variants, visit_unit_months = opt$visit_unit_months, force = opt$force)
+                  mrd_tail_share = opt$mrd_tail_share, af_min = opt$af_min, chunk_variants = opt$chunk_variants, visit_unit_months = opt$visit_unit_months, marginal_n = opt$marginal_n, force = opt$force)
