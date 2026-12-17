@@ -9,9 +9,9 @@
 #   genotypes in memory: GWASTools::MatrixGenotypeReader(genotype = <variants x samples>, snpID, chromosome, position,
 #                        scanID) -> GenotypeData -> GenotypeBlockIterator(snpBlock)
 # The genotype matrix counts ALT ("A"), so Est is the ALT effect (one-step estimate from the score).
-# Status: NOT executed here (GENESIS / GWASTools are not installed). The result reader is unit-tested on a canned
-# assocTestSingle table (variant.id chr pos n.obs freq MAC Score Score.SE Score.Stat Score.pval Est Est.SE [SPA.pval
-# SPA.converged]). UNVERIFIED: that MatrixGenotypeReader accepts the integer scanID used here in the installed version.
+# Status: EXECUTED in the integration run (GENESIS 2.40.0, GWASTools 1.56.0): quant, mrd and binary, strata and mega.
+# The null model is fitted on a GWASTools ScanAnnotationDataFrame (scanID = the dataset's sample index), which is what
+# lets assocTestSingle() match the null model to the in-memory genotype reader.
 # ============================================================================
 if (!exists("SS_CMP_COMMON")) sys.source(file.path(SS_ROOT, "comparators", "common.R"), envir = globalenv())
 
@@ -36,10 +36,17 @@ ss_cmp_genesis <- function(ds, trait, mode, args) {
     no <- cmp_require("genesis"); if (!is.null(no)) return(no)
     type <- SS_TRAITS[[trait]]; if (type == "tte") return(ss_status("not_applicable", "GENESIS has no time-to-event model"))
     idx <- cmp_test_idx(ds, args); grm <- ss_read_grm(ds); spa <- type == "binary" && cmp_flag(args$spa, TRUE)
+    # Score.SPA needs the R package SPAtest; without it the plain score test is run and every row says so (spa=off:...)
+    spa_note <- if (type != "binary") NULL else if (!spa) "off:by_argument" else if (!ss_has_pkg("SPAtest")) "off:SPAtest_not_installed" else "on"
+    spa <- identical(spa_note, "on")
     cmp_by_stratum(ds, trait, args, function(keep, s, ph) {
         d <- cmp_pheno_table(ds, ph, keep, group_dummies = identical(args$pooling, "mega")); cov <- attr(d, "covars")
-        df <- data.frame(sample.id = keep, y = d$y, as.data.frame(d[, cov, with = FALSE]), check.names = FALSE)
-        cm <- as.matrix(grm[keep, keep]); dimnames(cm) <- list(keep, keep)
+        # a GWASTools annotation with scanID, not a plain data.frame: assocTestSingle() on a GenotypeIterator matches the
+        # null model's sample.id to the reader's scanID, and a data.frame null model has none
+        # (covariates renamed cv_<name>: the annotation class reserves "sex" for M / F)
+        cd <- as.data.frame(d[, cov, with = FALSE]); cov <- paste0("cv_", cov); names(cd) <- cov
+        df <- GWASTools::ScanAnnotationDataFrame(data.frame(scanID = as.integer(keep), y = d$y, cd, check.names = FALSE))
+        cm <- as.matrix(grm[keep, keep]); dimnames(cm) <- list(as.character(keep), as.character(keep))
         nm <- GENESIS::fitNullModel(df, outcome = "y", covars = if (length(cov)) cov else NULL, cov.mat = cm, family = if (type == "binary") "binomial" else "gaussian", verbose = FALSE)
         res <- list()
         for (lo in seq(1L, length(idx), by = 2000L)) {
@@ -50,7 +57,7 @@ ss_cmp_genesis <- function(ds, trait, mode, args) {
             res[[length(res) + 1L]] <- GENESIS::assocTestSingle(it, null.model = nm, test = if (spa) "Score.SPA" else "Score", BPPARAM = BiocParallel::SerialParam(), verbose = FALSE)
         }
         r <- cmp_parse_genesis(data.table::rbindlist(res, fill = TRUE), ds$variants$variant_id[idx])
-        r[, rule_other := cmp_kv(grm = "pedigree", input = "hardcall", version = ss_cmp_probe("genesis")$version)]
+        r[, rule_other := cmp_kv(grm = "pedigree", input = "hardcall", spa = spa_note, version = ss_cmp_probe("genesis")$version)]
         r
     })
 }
