@@ -45,7 +45,8 @@ two more environments under `$GWAS_ENVS_DIR`, built from the files in `envs/`:
 
 ```bash
 source ~/gwas_site.sh
-module load "$GWAS_CONDA_MODULE"
+if [ -n "${GWAS_CONDA_MODULE:-}" ]; then module load "$GWAS_CONDA_MODULE"; fi   # empty: conda is already on PATH
+command -v conda || echo "STOP: conda is not on PATH; set GWAS_CONDA_MODULE in ~/gwas_site.sh"
 conda env create -p "$GWAS_ENVS_DIR/simstudy-comparators"   -f envs/simstudy-comparators.yml
 conda env create -p "$GWAS_ENVS_DIR/simstudy-comparators-r" -f envs/simstudy-comparators-r.yml
 "$GWAS_ENVS_DIR/simstudy-comparators-r/bin/Rscript" -e 'install.packages("GMMAT", repos = "https://cloud.r-project.org")'

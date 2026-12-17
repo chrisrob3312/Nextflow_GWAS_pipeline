@@ -71,6 +71,15 @@ ok(throws(cmp_parse_gwasurvivr(w("gs_bad.coxph", c(tab("RSID", "PVALUE"), tab("v
 a <- data.frame(variant.id = c(2L, 1L), chr = 1L, pos = c(2000L, 1000L), allele.index = 1L, n.obs = 100L, freq = c(0.3, 0.02), MAC = c(60, 4), Score = c(6, 2), Score.SE = c(3, 1), Score.Stat = c(2, 2), Score.pval = c(0.0455, 0.0455), Est = c(2 / 3, 2), Est.SE = c(1 / 3, 1), PVE = 0.01, SPA.pval = c(0.0455, 0.09), SPA.converged = c(NA, TRUE))
 r <- cmp_parse_genesis(a, c("v1", "v2")); ok(identical(r$variant_id, c("v2", "v1")) && identical(r$rule_spa, c(0L, 1L)) && near(r$p, c(0.0455, 0.09)) && near(r$p_base, c(0.0455, 0.0455)) && near(r$mac, c(60, 4)), "GENESIS Score.SPA: ids by variant.id, SPA p with the score p as p_base")
 r <- cmp_parse_genesis(a[, setdiff(names(a), c("SPA.pval", "SPA.converged"))], c("v1", "v2")); ok(all(is.na(r$rule_spa)) && near(r$p, r$p_base), "GENESIS Score: no saddlepoint rule")
+# O6: the stratum GRM is passed to GENESIS as a sparse Matrix, never densified
+g <- Matrix::sparseMatrix(i = c(1, 2, 3, 4, 5, 2), j = c(1, 2, 3, 4, 5, 4), x = c(2, 2, 2, 2, 2, 0.5), dims = c(5, 5), symmetric = TRUE, dimnames = list(paste0("s", 1:5), paste0("s", 1:5)))
+cm <- genesis_sparse_grm(g, c(2L, 4L, 5L))
+ok(methods::is(cm, "sparseMatrix") && methods::is(cm, "symmetricMatrix") && identical(dimnames(cm), list(c("2", "4", "5"), c("2", "4", "5"))) && near(as.numeric(cm[1, 2]), 0.5) && near(as.numeric(cm[2, 1]), 0.5),
+   "GENESIS: the stratum GRM stays a sparse symmetric Matrix, named by sample index, with the related pair's entry")
+ok(genesis_has_related_pair(cm) && !genesis_has_related_pair(genesis_sparse_grm(g, c(1L, 3L, 5L))) && !genesis_has_related_pair(Matrix::forceSymmetric(Matrix::sparseMatrix(i = 1:2, j = c(2L, 2L), x = c(0, 1), dims = c(2, 2)))),
+   "GENESIS: a related pair is found from the stored off-diagonal entries; none (or an explicit zero) means no related pair")
+src <- readLines(file.path(SS_ROOT, "comparators", "genesis.R")); code <- sub("#.*$", "", src)
+ok(!any(grepl("as.matrix(", code, fixed = TRUE)) && !any(grepl("upper.tri(", code, fixed = TRUE)), "GENESIS wrapper: no as.matrix() of the GRM and no dense upper.tri() test in the code")
 
 # --- GMMAT ---
 f <- w("gm.txt", c(tab("SNP", "CHR", "cM", "POS", "A1", "A2", "N", "AF", "SCORE", "VAR", "PVAL"), tab("v1", 1, 0, 1000, "A", "G", 100, 0.2, 6, 9, 0.0455), tab("v2", 1, 0, 2000, "A", "G", 100, 0.9, -6, 9, 0.0455), tab("v3", 1, 0, 3000, "A", "G", 100, 0, 0, 0, "NA")))

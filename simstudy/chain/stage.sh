@@ -12,7 +12,8 @@
 #   1. finds the task (cell, block, method group) in tasks/<stage>.tsv;
 #   2. puts R on PATH: with SS_ACTIVATE=1 (the Slurm jobs) the env of chain/resources.tsv through
 #      <run_dir>/code/bin/activate_env.sh, and the comparator programs' env on PATH for the comparator groups;
-#   3. pins BLAS / OpenMP threads to the cores of the task (SLURM_CPUS_PER_TASK, else SS_THREADS, else 1);
+#   3. pins BLAS / OpenMP threads to the cores of the task: SS_THREADS when set (submit.sh's local workers, also the
+#      ones the smoke job starts inside its Slurm allocation), else SLURM_CPUS_PER_TASK, else 1;
 #   4. asks chain/run_record.R whether the task is already done (then exits 0 at once) and records the start;
 #   5. runs the stage's program (the entry points of simstudy/INTERFACES.md section 6) under /usr/bin/time -v
 #      where that exists (else chain/rusage.py, else untimed), stdout and stderr to the job's log;
@@ -24,7 +25,7 @@
 # SS_ENV_<GROUP> (another env name for a method group), SS_TOOL_<NAME> (a comparator program's path; lib/util.R).
 # ============================================================================
 set -euo pipefail
-if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then sed -n '2,24p' "${BASH_SOURCE[0]}"; exit 0; fi
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then sed -n '2,25p' "${BASH_SOURCE[0]}"; exit 0; fi
 STAGE="${1:?stage required (see --help)}"
 RUN="${2:?run directory required (see --help)}"
 TASK_ARG="${3:?task number or @rows-file required (see --help)}"
@@ -106,7 +107,10 @@ export SS_ENV_USED="${ENV_USED}"
 
 # 3. threads: the cores this task was given, and BLAS / OpenMP pinned to them (set after the activation, so nothing an
 #    env sets can override it). One core unless the stage's row of chain/resources.tsv says otherwise.
-THREADS="${SLURM_CPUS_PER_TASK:-${SS_THREADS:-1}}"
+# SS_THREADS first: a local worker started inside a Slurm job (the smoke job's tiny run) inherits that job's
+# SLURM_CPUS_PER_TASK, and must not take every core of the allocation for itself. submit.sh unsets SS_THREADS before
+# it calls sbatch, so a Slurm task reads its own SLURM_CPUS_PER_TASK.
+THREADS="${SS_THREADS:-${SLURM_CPUS_PER_TASK:-1}}"
 [[ "${THREADS}" =~ ^[1-9][0-9]*$ ]] || { echo "ERROR: threads '${THREADS}' is not a whole number >= 1" >&2; exit 2; }
 BLAS_THREADS="${THREADS}"; [[ "${STAGE}" == smoke ]] && BLAS_THREADS=1      # the smoke job spends its cores on local workers
 for v in OMP_NUM_THREADS OPENMP_NUM_THREADS MKL_NUM_THREADS OPENBLAS_NUM_THREADS GOTO_NUM_THREADS BLIS_NUM_THREADS VECLIB_MAXIMUM_THREADS NUMEXPR_NUM_THREADS; do

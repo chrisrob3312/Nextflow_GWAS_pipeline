@@ -72,7 +72,7 @@ fi
 # ----------------------------------------------------------------------------------------------------------------------
 if want cli; then
     echo "== cli"
-    for f in chain/submit.sh chain/submit_chain.sh chain/stage.sh chain/status.sh chain/smoke_tests.sh tests/chain/run_tests.sh tests/chain/stubs/bin/sbatch tests/chain/stubs/bin/squeue tests/chain/stubs/bin/sacctmgr tests/chain/stubs/bin/scontrol tests/chain/stubs/bin/sacct; do
+    for f in chain/submit.sh chain/submit_chain.sh chain/stage.sh chain/status.sh chain/smoke_tests.sh tests/chain/run_tests.sh tests/chain/stubs/bin/sbatch tests/chain/stubs/bin/squeue tests/chain/stubs/bin/sacctmgr tests/chain/stubs/bin/scontrol tests/chain/stubs/bin/sacct tests/chain/stubs/bin/sinfo; do
         check "bash -n ${f}" bash -n "${SSDIR}/${f}"
     done
     if command -v shellcheck > /dev/null 2>&1; then
@@ -116,6 +116,13 @@ if want cli; then
     bash "${CHAIN}/stage.sh" cook "${W}" 1 > "${W}/o" 2>&1; [[ $? == 2 ]]; ok $? "stage.sh: an unknown stage is exit 2"
     bash "${CHAIN}/stage.sh" simulate "${W}/nohome" 1 > "${W}/o" 2>&1; [[ $? == 1 ]] && has 'not a run directory' "${W}/o"; ok $? "stage.sh on a folder that is not a run: exit 1"
     bash "${CHAIN}/status.sh" "${W}/nohome" > "${W}/o" 2>&1; [[ $? == 1 ]]; ok $? "status.sh on a folder that is not a run: exit 1"
+    # O7: README "Run it" step 1 loads the conda module only when GWAS_CONDA_MODULE is not empty (submit.sh allows empty)
+    ML="$(grep -E 'module load "\$GWAS_CONDA_MODULE"' "${SSDIR}/README.md")"
+    [[ -n "${ML}" ]] && ! grep -E 'module load "\$GWAS_CONDA_MODULE"' "${SSDIR}/README.md" | grep -vq 'GWAS_CONDA_MODULE:-'; ok $? "README step 1: every 'module load \$GWAS_CONDA_MODULE' is guarded by a test for an empty value"
+    env GWAS_CONDA_MODULE= bash -euc "module() { echo CALLED; exit 9; }; ${ML}" > "${W}/o" 2>&1; rc=$?
+    [[ "${rc}" == 0 ]] && ! has CALLED "${W}/o"; ok $? "README step 1 with GWAS_CONDA_MODULE empty: module load is skipped, no error (set -eu)"
+    env GWAS_CONDA_MODULE=conda/x bash -euc "module() { echo \"CALLED \$*\"; }; ${ML}" > "${W}/o" 2>&1; rc=$?
+    [[ "${rc}" == 0 ]] && has 'CALLED load conda/x' "${W}/o"; ok $? "README step 1 with GWAS_CONDA_MODULE set: module load runs"
 fi
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -174,6 +181,41 @@ if want dry; then
     [[ "${rc}" == 0 ]] && has 'block size from' "${D}"; ok $? "--timing: the block size is set from the measured times"
     # 1500 s per replicate -> 1 replicate per dataset, 4 datasets per cell = 16 tasks; time = 2 x 1500 s + 10 min = 60 min; memory 1.5 x 3906 MB -> 6000
     line 3 | grep -q -- 'ss_engine_A' && line 3 | grep -q -- '--array=1-16%50' && line 3 | grep -q -- '--time=3:49:00' && line 3 | grep -q -- '--mem=6000M'; ok $? "--timing: 1500 s per replicate -> 1 replicate per dataset (16 tasks); --time 3:49:00 = twice the slowest task (the centre cell with its sweeps, 1500 s x 83/19) + 10 min; --mem 6000M"
+    # O1: partition limits. The planner never asks for more than the partition gives; it splits replicates where that
+    # makes a task fit, and stops, naming the cell, where one replicate does not fit.
+    tdry() { slurm_env "${S}" "$@" bash "${SUBMIT}" --preset tiny --dry_run --method_groups engine_A --timing "${W}/timing.tsv" --target_min 30 --min_blocks 1 --out "${W}/run_dry" > "${D}" 2>&1; }
+    maxtime() { grep -E '^\[DRY-RUN\] sbatch' "${D}" | grep -oE -- '--time=[0-9]+:[0-9]+:[0-9]+' | sed 's/--time=//' | awk -F: '{ m = $1 * 60 + $2; if (m > x) x = m } END { print x + 0 }'; }
+    tdry SS_STUB_MAXTIME=3:00:00; rc=$?; grep -E '^\[DRY-RUN\] sbatch' "${D}" > "${W}/dry.lines"
+    [[ "${rc}" == 0 ]] && has 'Partition limits: time 3:00:00 per job \(sinfo\)' "${D}" && [[ "$(maxtime)" == 180 ]] && line 3 | grep -q -- '--time=3:00:00'; ok $? "O1: sinfo time limit 3:00:00: no job asks for more; engine_A (estimate 3:49:00, fits with the margin) asks for 3:00:00"
+    has 'NOTE: summarise: default --time 8:00:00 lowered' "${D}"; ok $? "O1: a stage without a measurement keeps its default time only up to the limit, and says so"
+    tdry SS_STUB_MAXTIME=1:30:00; rc=$?
+    [[ "${rc}" != 0 ]] && has 'do not fit the partition' "${D}" && has 'c00001 \(n 300, K 3\) engine_A: about 1.8 h' "${D}" && ! has '^\[DRY-RUN\] sbatch' "${D}"; ok $? "O1: time limit 1:30:00: STOP before any sbatch, naming the cell, the method group and the estimate of one replicate"
+    tdry SS_STUB_MAXTIME=4-00:00:00 SS_STUB_MAXMEMPERNODE=4000; rc=$?
+    [[ "${rc}" != 0 ]] && has 'memory 4000 MB' "${D}" && has 'engine_A: about .* and 3.8 GB for ONE replicate' "${D}" && ! has '^\[DRY-RUN\] sbatch' "${D}"; ok $? "O1: scontrol MaxMemPerNode 4000 MB < 1.1 x the 3906 MB estimate: STOP before any sbatch"
+    tdry SS_STUB_MAXTIME=4-00:00:00 SS_STUB_MAXMEMPERNODE=4500; rc=$?; grep -E '^\[DRY-RUN\] sbatch' "${D}" > "${W}/dry.lines"
+    [[ "${rc}" == 0 ]] && has 'memory 4500 MB per job \(scontrol MaxMemPerNode\)' "${D}" && line 3 | grep -q -- '--mem=4500M' && ! grep -qE -- '--mem=([5-9][0-9]{3}|[0-9]{5,})M' "${W}/dry.lines"; ok $? "O1: MaxMemPerNode 4500 MB: engine_A asks for 4500M, not 6000M; no job asks for more"
+    tdry SS_STUB_MAXTIME=infinite SS_STUB_NODEMEM="64000 128000+"; grep -E '^\[DRY-RUN\] sbatch' "${D}" > "${W}/dry.lines"
+    has 'memory 128000 MB per job \(sinfo' "${D}" && line 3 | grep -q -- '--time=3:49:00'; ok $? "O1: no MaxMemPerNode: the largest node of sinfo %m (128000+ read as 128000); an infinite time limit changes nothing"
+    slurm_env "${S}" SS_STUB_SINFO_FAIL=1 bash "${SUBMIT}" --preset tiny --dry_run --out "${W}/run_dry" > "${D}" 2>&1; rc=$?
+    [[ "${rc}" == 1 ]] && has 'STOP: sinfo could not report partition stubpart' "${D}" && ! has '^\[DRY-RUN\] sbatch' "${D}"; ok $? "O1: sinfo failing is a STOP (its limit is unknown), not a silent pass"
+    cp "${W}/home/gwas_site.sh" "${W}/site_saved.sh"; printf 'export SLURM_MAX_TIME=0-03:00\nexport SLURM_MAX_MEM_MB=5000\n' >> "${W}/home/gwas_site.sh"
+    tdry SS_STUB_MAXTIME=4-00:00:00; rc=$?; grep -E '^\[DRY-RUN\] sbatch' "${D}" > "${W}/dry.lines"
+    cp "${W}/site_saved.sh" "${W}/home/gwas_site.sh"
+    [[ "${rc}" == 0 ]] && has 'time 3:00:00 per job \(SLURM_MAX_TIME of' "${D}" && has 'memory 5000 MB per job \(SLURM_MAX_MEM_MB of' "${D}" && [[ "$(maxtime)" == 180 ]] && line 3 | grep -q -- '--mem=5000M'; ok $? "O1: SLURM_MAX_TIME / SLURM_MAX_MEM_MB of the site file (0-03:00 = 3 h) replace what sinfo reports"
+    SS_TIME_ANALYSE=5:00:00 slurm_env "${S}" SS_STUB_MAXTIME=4:00:00 bash "${SUBMIT}" --preset tiny --dry_run --out "${W}/run_dry" > "${D}" 2>&1; rc=$?
+    [[ "${rc}" != 0 ]] && has 'SS_TIME_ANALYSE asks for 5:00:00, the partition gives 4:00:00' "${D}" && ! has '^\[DRY-RUN\] sbatch' "${D}"; ok $? "O1: SS_TIME_ANALYSE above the partition limit: STOP naming the variable"
+    slurm_env "${S}" SS_STUB_MAXTIME=3:00:00 bash "${SUBMIT}" --preset tiny --dry_run --out "${W}/run_dry" > "${D}" 2>&1; rc=$?
+    [[ "${rc}" == 0 ]] && [[ "$(maxtime)" == 180 ]] && has 'NOTE: analyse / cmp_ext: default --time 6:00:00 lowered' "${D}"; ok $? "O1: without timings: the default times are lowered to the limit with a NOTE"
+    # a task of 4 replicates (--target_min 600) does not fit 3 hours (2 x 4 x 1500 s + 10 min); 3 replicates do -> 2 datasets
+    slurm_env "${S}" SS_STUB_MAXTIME=3:00:00 bash "${SUBMIT}" --preset tiny --dry_run --method_groups engine_A --timing "${W}/timing.tsv" --target_min 600 --min_blocks 1 --out "${W}/run_dry" > "${D}" 2>&1; rc=$?
+    [[ "${rc}" == 0 ]] && has 'split into more datasets with fewer replicates each .*c00002 4 -> 3 per dataset' "${D}" && [[ "$(maxtime)" -le 180 ]]; ok $? "O1: a cell whose task would exceed the limit is split: 4 replicates per dataset -> 3 (2 datasets), same replicates in all"
+    # the smoke design: estimates from the reference timing; its n 10,000 cells against a 2-day and a 4-hour limit
+    slurm_env "${S}" bash "${SUBMIT}" --preset smoke --dry_run --out "${W}/run_dry" > "${D}" 2>&1; rc=$?
+    [[ "${rc}" == 0 ]] && has 'about [0-9]+ CPU-hours, slowest task c0000[36].b001.engine_[AB] about [0-9.]+ h \(scaled from the reference timing chain/timing_reference.tsv' "${D}" && ! has 'DEFAULT times' "${D}"; ok $? "smoke --dry_run: the CPU-hour estimate is scaled from the reference timing, not the default times"
+    slurm_env "${S}" SS_STUB_MAXTIME=2-00:00:00 bash "${SUBMIT}" --preset smoke --dry_run --out "${W}/run_dry" > "${D}" 2>&1; rc=$?
+    [[ "${rc}" == 0 ]] && has 'c00003 2 -> 1 per dataset, c00006 2 -> 1 per dataset' "${D}" && has 'grid: 6 cells, 8 datasets' "${D}" && [[ "$(maxtime)" -le 2880 ]]; ok $? "O1: smoke under a 2-day limit: the two n 10,000 cells become 2 datasets of 1 replicate; no job asks for more than 2 days"
+    slurm_env "${S}" SS_STUB_MAXTIME=4:00:00 bash "${SUBMIT}" --preset smoke --dry_run --out "${W}/run_dry" > "${D}" 2>&1; rc=$?
+    [[ "${rc}" != 0 ]] && has 'c00003 \(n 10000, K 3\) engine_A: about [0-9.]+ h' "${D}" && has 'c00006 \(n 10000' "${D}" && ! has '^\[DRY-RUN\] sbatch' "${D}"; ok $? "O1: smoke under a 4-hour limit: STOP before any sbatch, naming the n 10,000 cells and their estimate"
     [[ ! -e "${S}/sbatch.log" && ! -e "${W}/run_dry" ]]; ok $? "after every dry run: still nothing submitted, nothing created"
 fi
 
@@ -311,8 +353,31 @@ if want local; then
     rm -f "${R}/results/c00003/b001/engine_B.results.tsv.gz"
     sed -i 's/^input_hash\t.*/input_hash\tsomething_else/' "${R}/done/meta/c00004.b002.done"
     local_env bash "${SUBMIT}" --resume --backend local --stages analyse,meta,collect --out "${R}" > "${O}" 2>&1; rc=$?
-    [[ "${rc}" == 0 ]] && has 'to do: simulate 0, analyse 1, meta 1 task' "${O}" && [[ -s "${R}/results/c00003/b001/engine_B.results.tsv.gz" ]]; ok $? "--resume reruns a task whose output is gone and a task whose marker has another input hash (and only those)"
+    [[ "${rc}" == 0 ]] && has 'to do: simulate 0, analyse 1, meta 2 task' "${O}" && [[ -s "${R}/results/c00003/b001/engine_B.results.tsv.gz" ]]; ok $? "--resume reruns a task whose output is gone, the meta task that read it, and a task whose marker has another input hash (and only those)"
     has 'already done' "${R}/logs/analyse/c00003.b001.engine_A.err"; ok $? "a finished task of a resubmitted dataset exits at once (\"already done\")"
+    # O5: a meta result is stale once an analyse result file it read is gone or written again
+    rm -f "${R}/results/c00002/b001/engine_A.results.tsv.gz"
+    local_env bash "${SUBMIT}" --resume --backend local --dry_run --out "${R}" > "${O}" 2>&1; rc=$?
+    [[ "${rc}" == 0 ]] && has 'to do: simulate 0, analyse 1, meta 1 task' "${O}"; ok $? "O5: an analyse result file deleted after meta ran: --resume plans that analysis AND the block's meta task"
+    local_env bash "${SUBMIT}" --resume --backend local --stages analyse,meta --out "${R}" > "${O}" 2>&1; rc=$?
+    local_env bash "${SUBMIT}" --resume --backend local --dry_run --out "${R}" > "${O}" 2>&1
+    [[ "${rc}" == 0 ]] && has 'to do: simulate 0, analyse 0, meta 0 task' "${O}"; ok $? "O5: after the rerun of both, nothing is left to do"
+    touch -d '2001-01-01 00:00:00' "${R}/results/c00001/b002/engine_B.results.tsv.gz"
+    local_env bash "${SUBMIT}" --resume --backend local --dry_run --out "${R}" > "${O}" 2>&1
+    has 'to do: simulate 0, analyse 0, meta 1 task' "${O}"; ok $? "O5: an analyse result written again (other modification time, analysis still done): its block's meta task is pending"
+    awk -F'\t' '$1 == "upstream_fp" && length($2) == 32 { f = 1 } END { exit !f }' "${R}/done/meta/c00001.b001.done"; ok $? "O5: the meta done marker carries the fingerprint of the result files it read (upstream_fp)"
+    local_env bash "${SUBMIT}" --resume --backend local --stages meta --out "${R}" > /dev/null 2>&1
+    # O4: a grid edited after planning is refused on --resume, nothing run
+    cp "${R}/grid.tsv" "${W}/grid.planned"
+    awk -F'\t' 'BEGIN { OFS = "\t" } NR == 1 { for (i = 1; i <= NF; i++) if ($i == "n") c = i } NR > 1 && $1 == "c00001" { $c = $c + 1 } { print }' "${W}/grid.planned" > "${R}/grid.tsv"
+    ! cmp -s "${W}/grid.planned" "${R}/grid.tsv"; ok $? "O4 setup: n of c00001 changed by hand in grid.tsv"
+    local_env bash "${SUBMIT}" --resume --backend local --dry_run --out "${R}" > "${O}" 2>&1; rc=$?
+    [[ "${rc}" != 0 ]] && has 'is not the grid this run was planned with' "${O}" && ! has 'to do:' "${O}"; ok $? "O4: --resume --dry_run with an edited grid.tsv STOPS and says why (no plan, no silent reuse)"
+    local_env bash "${SUBMIT}" --resume --backend local --stages collect --out "${R}" > "${O}" 2>&1; rc=$?
+    [[ "${rc}" != 0 ]] && has 'is not the grid this run was planned with' "${O}"; ok $? "O4: --resume (not dry) with an edited grid.tsv STOPS too"
+    cp "${W}/grid.planned" "${R}/grid.tsv"
+    local_env bash "${SUBMIT}" --resume --backend local --dry_run --out "${R}" > "${O}" 2>&1; rc=$?
+    [[ "${rc}" == 0 ]] && has 'to do: simulate 0, analyse 0, meta 0 task' "${O}"; ok $? "O4: the planned grid put back: --resume goes on, nothing to do"
     # a planted failure: exit 1, failure table, then resume
     R2="${W}/run_fail"
     SS_STUB_FAIL_SIM=c00001.b002 local_env bash "${SUBMIT}" --preset tiny --backend local --workers 4 --stages simulate,analyse,meta,summarise,report,collect --method_groups cmp_r --traits quant --out "${R2}" > "${O}" 2>&1; rc=$?
@@ -336,6 +401,18 @@ if want local; then
     local_env bash "${SUBMIT}" --design "${W}/d_smoke.tsv" --backend local --workers 4 --only smoke --out "${R4}" > "${O}" 2>&1; rc=$?
     [[ "${rc}" == 0 && -s "${R4}/smoke_tiny/report/REPORT.md" && -s "${R4}/record/smoke.tsv" ]] && has 'smoke tests passed' "${R4}/logs/smoke/smoke.out"; ok $? "the smoke stage: both test scripts, then the tiny design end to end inside the run (smoke_tiny/)"
     has 'TEST STUBS' "${R4}/smoke_tiny/code/VERSION"; ok $? "the nested tiny run uses the run's own code snapshot"
+    # O3: a local worker never takes the cores of a Slurm allocation it was started in
+    env SLURM_CPUS_PER_TASK=4 SS_THREADS=1 SS_ACTIVATE=0 bash "${R}/code/simstudy/chain/stage.sh" simulate "${R}" 1 > "${O}" 2>&1
+    has '^threads: 1 \(BLAS / OpenMP 1\)' "${O}"; ok $? "stage.sh with SLURM_CPUS_PER_TASK=4 SS_THREADS=1 (the reproduction of O3): threads 1, not 4"
+    env -u SS_THREADS SLURM_CPUS_PER_TASK=3 SS_ACTIVATE=0 bash "${R}/code/simstudy/chain/stage.sh" simulate "${R}" 1 > "${O}" 2>&1
+    has '^threads: 3 \(BLAS / OpenMP 3\)' "${O}"; ok $? "stage.sh in a Slurm task (no SS_THREADS): its SLURM_CPUS_PER_TASK"
+    # the smoke job as Slurm starts it (4 cpus, no SS_THREADS): its own BLAS at 1, its tiny run's workers at 1 thread each
+    rm -f "${R4}/done/smoke/smoke.done"
+    env -u SS_THREADS SLURM_CPUS_PER_TASK=4 SLURM_JOB_ID=4242 SS_ACTIVATE=0 SS_LOG_TO_FILES=1 HOME="${W}/nohome" SS_CHAIN_STUB_OVERLAY="${STUBS}" bash "${R4}/code/simstudy/chain/stage.sh" smoke "${R4}" 1 > "${O}" 2>&1; rc=$?
+    nw="$(cat "${R4}"/smoke_tiny/logs/simulate/*.out "${R4}"/smoke_tiny/logs/analyse/*.out 2> /dev/null | grep -c '^threads: ' || true)"
+    n1="$(cat "${R4}"/smoke_tiny/logs/simulate/*.out "${R4}"/smoke_tiny/logs/analyse/*.out 2> /dev/null | grep -c '^threads: 1 (BLAS / OpenMP 1)' || true)"
+    [[ "${rc}" == 0 && "${nw}" -gt 0 && "${nw}" == "${n1}" ]] && grep -q '^threads: 4 (BLAS / OpenMP 1)' "${R4}/logs/smoke/smoke.out"; ok $? "the smoke job inside a 4-cpu Slurm allocation: smoke itself 4 cores (BLAS 1); every worker of its tiny run 1 thread (${n1} of ${nw})"
+    ! has '^SS_THREADS=|unset SS_THREADS' "${CHAIN}/stage.sh" && grep -q '^unset SS_THREADS' "${CHAIN}/submit.sh"; ok $? "submit.sh clears SS_THREADS before sbatch, so a Slurm task reads its own SLURM_CPUS_PER_TASK"
 fi
 
 echo ""

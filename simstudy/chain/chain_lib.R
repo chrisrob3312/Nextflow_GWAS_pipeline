@@ -4,7 +4,7 @@
 #   design -> grid        ch_read_design(), ch_make_grid()
 #   run directory         ch_config(), ch_tasks(), ch_resources(), ch_stage_resources()
 #   checkpoints           ch_md5(), ch_task_done(), ch_released_path()
-#   timings               ch_read_timing(), ch_estimate()
+#   timings               ch_read_timing(), ch_scaling(), ch_estimate(), ch_fit_limits()
 # Nothing here fits a model or draws a random number.
 # ============================================================================
 CH_DIR <- file.path(SS_ROOT, "chain")
@@ -37,6 +37,10 @@ ch_md5_file <- function(path) if (file.exists(path)) unname(tools::md5sum(path))
 #   sweeps          none | centre,special,...   the designs (grid column "design") whose cells also run lib/sweeps.tsv
 #   keep_data       yes | no     no: a block's haplotype files are deleted once it is analysed
 #   smoke_tiny      yes | no     yes: the smoke job also runs the tiny design end to end
+#   size_blocks     yes | no     yes (default): --timing resets replicates per dataset to --target_min; no: the design's
+#                                block size is kept (a partition limit can still split it)
+#   timing          none | <file of chain/>   a timing table (record/timing.tsv format) for the time / memory / CPU-hour
+#                                estimates when no --timing is given (the smoke design: chain/timing_reference.tsv)
 # "stage1" picks the rows tagged stage1; "all" picks stage1 and stage2; "only:stage2" the rows tagged stage2 alone.
 # A row tagged "test" belongs to no stage: it is picked by its id only.
 ch_design_path <- function(preset) file.path(CH_DIR, "designs", paste0(preset, ".tsv"))
@@ -47,16 +51,17 @@ ch_read_design <- function(path) {
     if (!identical(names(d)[1:2], c("key", "value"))) ss_stop(path, ": the first two columns must be key and value")
     if (anyDuplicated(d$key)) ss_stop(path, ": duplicated key ", paste(unique(d$key[duplicated(d$key)]), collapse = ", "))
     kv <- as.list(setNames(trimws(d$value), d$key))
-    known <- c("what", "oat", "interactions", "specials", "sweeps", "keep_data", "smoke_tiny")
+    known <- c("what", "oat", "interactions", "specials", "sweeps", "keep_data", "smoke_tiny", "size_blocks", "timing")
     bad <- setdiff(names(kv)[!grepl("^set\\.", names(kv))], known)
     if (length(bad)) ss_stop(path, ": unknown key(s) ", paste(bad, collapse = ", "), " (known: ", paste(known, collapse = ", "), ", set.<factor>)")
     set <- kv[grepl("^set\\.", names(kv))]; names(set) <- sub("^set\\.", "", names(set))
     bad <- setdiff(names(set), CH_SCALE_FACTORS)
     if (length(bad)) ss_stop(path, ": set.", bad[1], " is not allowed: a design may only rescale ", paste(CH_SCALE_FACTORS, collapse = ", "),
                              " (INTERFACES.md section 2); put other settings in chain/specials.tsv")
-    def <- list(what = "", oat = "none", interactions = "none", specials = "none", sweeps = "none", keep_data = "yes", smoke_tiny = "yes")
+    def <- list(what = "", oat = "none", interactions = "none", specials = "none", sweeps = "none", keep_data = "yes", smoke_tiny = "yes", size_blocks = "yes", timing = "none")
     kv <- utils::modifyList(def, kv[names(kv) %in% known])
-    for (k in c("keep_data", "smoke_tiny")) if (!kv[[k]] %in% c("yes", "no")) ss_stop(path, ": ", k, " must be yes or no")
+    for (k in c("keep_data", "smoke_tiny", "size_blocks")) if (!kv[[k]] %in% c("yes", "no")) ss_stop(path, ": ", k, " must be yes or no")
+    if (kv$timing != "none" && !file.exists(file.path(CH_DIR, kv$timing))) ss_stop(path, ": timing names ", kv$timing, ", which is not a file of chain/")
     sw <- setdiff(strsplit(kv$sweeps, ",", fixed = TRUE)[[1]], "none")
     if (!all(sw %in% SS_GRID_DESIGNS)) ss_stop(path, ": sweeps must be none or a list of ", paste(SS_GRID_DESIGNS, collapse = ", "))
     c(kv, list(set = set, path = path))
@@ -170,7 +175,7 @@ ch_task_row <- function(run_dir, stage, task) {
 }
 ch_resources <- function(path = file.path(CH_DIR, "resources.tsv")) {
     r <- data.table::fread(path, sep = "\t", header = TRUE, quote = "", na.strings = "NA", colClasses = list(character = c("stage", "method_group", "env", "path_envs", "why")))
-    need <- c("stage", "method_group", "cpus", "mem_mb", "time_min", "est_sec", "env", "path_envs", "why")
+    need <- c("stage", "method_group", "cpus", "mem_mb", "time_min", "est_sec", "n_exp", "m_exp", "mem_mb_per_1k", "env", "path_envs", "why")
     if (!identical(names(r), need)) ss_stop(path, ": columns must be ", paste(need, collapse = " "))
     r[is.na(path_envs), path_envs := ""]
     r[]
@@ -215,16 +220,40 @@ ch_marker_hash <- function(run_dir, stage, task_key) {
     if (is.null(d) || is.null(d$input_hash)) NA_character_ else d$input_hash
 }
 ch_released_path <- function(run_dir, task_key) file.path(run_dir, "done", "simulate", paste0(task_key, ".released"))
-ch_task_done <- function(run_dir, stage, task_key, input_hash) {
-    if (ss_is_done(run_dir, stage, task_key)) { h <- ch_marker_hash(run_dir, stage, task_key); return(!is.na(h) && identical(h, input_hash)) }
-    FALSE
+# A meta task reads the analyse tasks' result files, which can be written again after the meta task ran (a rerun
+# analysis, a comparator installed since). Its marker therefore also carries upstream_fp, the fingerprint of those files
+# (ch_meta_upstream_fp: name, size and modification time of every method group's <group>.results.tsv.gz, "absent" for a
+# missing one); a meta marker whose fingerprint differs from the files there now, or has none, is not done.
+ch_task_done <- function(run_dir, stage, task_key, input_hash, groups = NULL) {
+    if (!ss_is_done(run_dir, stage, task_key)) return(FALSE)
+    h <- ch_marker_hash(run_dir, stage, task_key)
+    if (is.na(h) || !identical(h, input_hash)) return(FALSE)
+    if (stage == "meta") {
+        if (is.null(groups)) groups <- ch_csv(ch_config(run_dir)$method_groups)
+        fp <- ch_marker_field(run_dir, stage, task_key, "upstream_fp")
+        return(!is.na(fp) && identical(fp, ch_meta_upstream_fp(run_dir, task_key, groups)))
+    }
+    TRUE
+}
+ch_marker_field <- function(run_dir, stage, task_key, field) {
+    f <- ss_done_path(run_dir, stage, task_key); if (!file.exists(f)) return(NA_character_)
+    d <- tryCatch(ss_read_kv(f), error = function(e) NULL)
+    if (is.null(d) || is.null(d[[field]])) NA_character_ else as.character(d[[field]])
+}
+# ch_meta_upstream_fp(run_dir, task_key, groups): the fingerprint of the analyse result files a meta task reads
+ch_meta_upstream_fp <- function(run_dir, task_key, groups) {
+    cell <- sub("\\.b[0-9]+$", "", task_key); block <- as.integer(sub("^.*\\.b", "", task_key))
+    f <- file.path(ss_results_dir(run_dir, cell, block), paste0(sort(groups), ".results.tsv.gz"))
+    i <- file.info(f, extra_cols = FALSE)
+    ch_md5(paste(ifelse(is.na(i$size), paste0(basename(f), ":absent"), sprintf("%s:%.0f:%.0f", basename(f), i$size, as.numeric(i$mtime))), collapse = "|"))
 }
 # vectorised over a task table: TRUE where done
 ch_tasks_done <- function(run_dir, stage, tasks) {
     if (!nrow(tasks)) return(logical(0))
     has <- file.exists(ss_done_path(run_dir, stage, tasks$task_key))
     out <- has
-    for (i in which(has)) out[i] <- ch_task_done(run_dir, stage, tasks$task_key[i], tasks$input_hash[i])
+    groups <- if (stage == "meta" && any(has)) ch_csv(ch_config(run_dir)$method_groups) else NULL
+    for (i in which(has)) out[i] <- ch_task_done(run_dir, stage, tasks$task_key[i], tasks$input_hash[i], groups)
     out
 }
 # a simulate task whose haplotype files were deleted on purpose (keep_data = no) counts as done while every analyse and
@@ -251,20 +280,72 @@ ch_read_timing <- function(path) {
     if (!nrow(t)) ss_stop(path, ": no successful simulate / analyse / meta task with a wall time")
     t[]
 }
-# ch_estimate(timing, stage, group, n, k, m, reps): seconds and MB of one task, scaled from the measured task of the same
-# stage and group that is nearest in sample size and number of backgrounds. Time scales with people x variants x
-# replicates (simulate: variants = all, analyse / meta: the tested ones); memory with people x variants. A floor of
-# 20 s covers start-up. Returns list(sec, mem_mb), NA where the timing file has no task of that stage and group.
-ch_estimate <- function(timing, stage, group, n, k, m, reps) {
+# The cost model (O2). From the measured task of the same stage and group nearest in sample size and number of
+# backgrounds (n0, m0, reps0, wall0, rss0):
+#   seconds = max(20, wall0) x (n / n0)^n_exp x (m / m0)^m_exp x reps / reps0       (floor 20 s: start-up)
+#   memory  = rss0 + mem_mb_per_1k x max(0, n - n0) / 1000                          (MB)
+# m is all variants for simulate, the tested ones for analyse and meta. Memory has a fixed part (R, its packages, the
+# measured peak) and a per-person part, and does NOT grow with variants: the simulator, the engine and the meta layer
+# stream variants in blocks. The exponents and the per-person memory are read from the timing table where it can say
+# (ch_scaling: rows of the stage and group at two or more sample sizes of at least CH_FIT_MIN_N, spanning a factor
+# >= 2, as a smoke run's timing has); otherwise they are the stage's defaults in chain/resources.tsv (n_exp, m_exp,
+# mem_mb_per_1k). Small sample sizes are not used for the fit, nor as the base of a cell of 1,000 people or more when a
+# measurement of that size exists: below about 1,000 people start-up and fixed costs hide how a fit grows with n.
+CH_FIT_MIN_N <- 1000
+ch_scaling <- function(t, stage, group = NA_character_, res = ch_resources()) {
+    r <- ch_stage_resources(stage, group, res)
+    def <- function(x, d) if (is.null(x) || is.na(x)) d else as.numeric(x)
+    out <- list(n_exp = def(r$n_exp, 1), m_exp = def(r$m_exp, 1), mem_mb_per_1k = def(r$mem_mb_per_1k, 0), n_exp_from = "resources.tsv", mem_from = "resources.tsv")
+    big <- t[t$n >= CH_FIT_MIN_N]
+    if (nrow(big) && length(unique(big$n)) >= 2L && max(big$n) / min(big$n) >= 2) {
+        ms <- if (stage == "simulate") big$m_all else big$m_tested
+        y <- log(pmax(20, big$wall_sec) / big$reps) - out$m_exp * log(ms); x <- log(big$n)
+        b <- sum((x - mean(x)) * (y - mean(y))) / sum((x - mean(x))^2)
+        if (is.finite(b)) { out$n_exp <- min(3, max(0.5, b)); out$n_exp_from <- "timing" }
+        if (any(!is.na(big$max_rss_kb))) {
+            pk <- big[!is.na(big$max_rss_kb), .(rss = max(max_rss_kb) / 1024), by = .(n)]
+            if (nrow(pk) >= 2L) { bm <- sum((pk$n - mean(pk$n)) * (pk$rss - mean(pk$rss))) / sum((pk$n - mean(pk$n))^2) * 1000
+                if (is.finite(bm)) { out$mem_mb_per_1k <- max(0, bm); out$mem_from <- "timing" } }
+        }
+    }
+    out
+}
+# ch_estimate(timing, stage, group, n, k, m, reps): list(sec, mem_mb, n_exp, n_exp_from) of one task by the model above;
+# sec and mem_mb are NA where the timing table has no task of that stage and group.
+ch_estimate <- function(timing, stage, group, n, k, m, reps, res = ch_resources()) {
     ..s <- stage; t <- timing[timing$stage == ..s]
     if (!is.na(group)) t <- t[!is.na(t$method_group) & t$method_group == group]
-    if (!nrow(t)) return(list(sec = NA_real_, mem_mb = NA_real_))
+    if (!nrow(t)) return(list(sec = NA_real_, mem_mb = NA_real_, n_exp = NA_real_, n_exp_from = NA_character_))
+    sc <- ch_scaling(t, stage, group, res)
+    if (n >= CH_FIT_MIN_N && any(t$n >= CH_FIT_MIN_N)) t <- t[t$n >= CH_FIT_MIN_N]   # a large cell is scaled from a large measurement
     ms <- if (stage == "simulate") t$m_all else t$m_tested
     d <- abs(log(n / t$n)) + abs(k - t$k_anc) / 2
     near <- which(d == min(d))
-    sec <- max(pmax(20, t$wall_sec[near]) * (n / t$n[near]) * (m / ms[near]) * (reps / t$reps[near]))
-    mem <- suppressWarnings(max(t$max_rss_kb[near] / 1024 * pmax(1, (n / t$n[near]) * (m / ms[near])), na.rm = TRUE))
-    list(sec = max(20, sec), mem_mb = if (is.finite(mem)) mem else NA_real_)
+    sec <- max(pmax(20, t$wall_sec[near]) * (n / t$n[near])^sc$n_exp * (m / ms[near])^sc$m_exp * (reps / t$reps[near]))
+    mem <- suppressWarnings(max(t$max_rss_kb[near] / 1024 + sc$mem_mb_per_1k * pmax(0, n - t$n[near]) / 1000, na.rm = TRUE))
+    list(sec = max(20, sec), mem_mb = if (is.finite(mem)) mem else NA_real_, n_exp = sc$n_exp, n_exp_from = sc$n_exp_from)
+}
+
+# --- partition limits (O1) --------------------------------------------------------------------------------------------
+# What a task asks Slurm for, from its estimate: --time = 2 x estimate + 10 min, --mem = 1.5 x estimate (rounded up to
+# 500 MB). Under a partition limit (submit.sh reads sinfo / scontrol, or SLURM_MAX_TIME / SLURM_MAX_MEM_MB of the site
+# file) the request is lowered to the limit as long as the estimate still has a margin: time x 1.25 + 10 min, memory
+# x 1.1. Beyond that the task does not fit and the planner stops before anything is submitted.
+CH_TIME_MARGIN_MIN <- 1.25; CH_MEM_MARGIN_MIN <- 1.1
+ch_request_time <- function(est_sec) max(20L, as.integer(ceiling((2 * est_sec + 600) / 60)))
+ch_request_mem <- function(est_mb) max(2000L, as.integer(ceiling(1.5 * est_mb / 500) * 500))
+ch_time_fits <- function(est_sec, max_min) max_min <= 0 | est_sec * CH_TIME_MARGIN_MIN + 600 <= max_min * 60
+ch_mem_fits <- function(est_mb, max_mb) max_mb <= 0 | is.na(est_mb) | est_mb * CH_MEM_MARGIN_MIN <= max_mb
+# ch_fit_limits(sec_per_rep, mem_mb, reps, max_time_min, max_mem_mb): the replicates per dataset of each cell under the
+# limits (fewer where a task of `reps` replicates would ask for more time than the partition gives; memory does not
+# depend on replicates) and which cells cannot fit even with one replicate. Vectorised over cells.
+ch_fit_limits <- function(sec_per_rep, mem_mb, reps, max_time_min = 0, max_mem_mb = 0) {
+    reps <- as.integer(reps)
+    if (max_time_min > 0) {
+        cap <- floor((max_time_min * 60 - 600) / (2 * sec_per_rep))       # replicates whose request fits in full
+        reps <- as.integer(pmax(1L, pmin(reps, cap)))
+    }
+    list(reps = reps, time_bad = !ch_time_fits(sec_per_rep, max_time_min), mem_bad = !ch_mem_fits(mem_mb, max_mem_mb))
 }
 
 # ch_sweep_factor(reg, sweeps, group, methods): how many times longer an analyse task of this method group runs on a cell

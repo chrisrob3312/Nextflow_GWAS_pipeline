@@ -373,6 +373,10 @@ Stages, each one script, the same for both backends: `chain/stage.sh <stage> <ru
   `SS_TIME_<STAGE>`, `SS_MEM_<STAGE>` override the defaults.
 - Arrays are throttled (`%SS_THROTTLE`), split identically across stages when a site's `MaxArraySize` is smaller than
   the task list (so `aftercorr` still pairs task i with task i), and submitted with `--kill-on-invalid-dep=yes`.
+- Partition limits: no job asks for more time or memory than the partition gives (`sinfo %l`; `scontrol`
+  `MaxMemPerNode`, else the largest node of `sinfo %m`; `SLURM_MAX_TIME` and `SLURM_MAX_MEM_MB` in `~/gwas_site.sh`
+  replace them). A cell whose tasks would run longer gets fewer replicates per dataset; a cell where one replicate
+  does not fit stops the run before anything is submitted, naming the cell and the estimate.
 - One core per task except `cmp_ext`. Parallelism is across tasks, not inside R.
 - `--backend local --workers N`: the same `stage.sh` for every task of a stage through `xargs -P N`, stage after
   stage, no Slurm. This is what the tests run.
