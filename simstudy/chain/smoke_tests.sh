@@ -7,7 +7,7 @@
 # and smoke_contract_self.txt, and exits non-zero if either fails.
 # ============================================================================
 set -euo pipefail
-if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then sed -n '2,11p' "${BASH_SOURCE[0]}"; exit 0; fi
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then sed -n '2,8p' "${BASH_SOURCE[0]}"; exit 0; fi
 SS="${1:?simstudy folder required (see --help)}"; OUT="${2:?output folder required (see --help)}"
 [[ $# -eq 2 ]] || { echo "ERROR: smoke_tests.sh takes two arguments (see --help)" >&2; exit 2; }
 [[ -s "${SS}/tests/test_lib.R" && -s "${SS}/tests/contract_test.R" ]] || { echo "ERROR: ${SS}/tests has no test_lib.R / contract_test.R" >&2; exit 1; }
