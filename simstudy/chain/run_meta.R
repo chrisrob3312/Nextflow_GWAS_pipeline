@@ -10,7 +10,8 @@
 #   needs = strat+mega   upstream = list(strat = , mega = the rows of the same method's pooled analysis)   (meta.megare2)
 # The pooled partner of "<x>.strat<...>" is "<x>.mega<...>" (eng.strat.melded -> eng.mega.melded, cmp.regenie.strat ->
 # cmp.regenie.mega). Rows are recorded as <meta id>@<upstream id>. Writes meta.results.tsv.gz and meta.calls.tsv in the
-# block's results folder, then the done marker.
+# block's results folder, then the done marker (with the fingerprint of the result files it read: chain_lib.R
+# ch_meta_upstream_fp, so a result file written again later makes this task pending).
 # Nothing is dropped silently: an upstream call that produced no rows (not applicable, not installed, failed) gives ONE
 # row per meta method with status not_applicable / not_installed (passed on) or failed:upstream_<...>; a missing pooled
 # partner gives failed:no_mega_partner. A method group whose result file is missing is an error unless --allow_missing.
@@ -39,6 +40,9 @@ an_done <- ch_tasks_done(run, "analyse", an)
 if (!all(an_done) && !opt$allow_missing) ss_stop("meta ", key, ": the analyse task(s) ", paste(an$task_key[!an_done], collapse = ", "), " are not done (use --allow_missing to go on without them)")
 if (!all(an_done)) ss_warn("meta ", key, ": going on WITHOUT ", paste(an$task_key[!an_done], collapse = ", "))
 
+# the fingerprint of the result files read below, taken BEFORE reading them: a file written again while this task runs
+# then leaves a marker that no longer matches, and --resume runs the meta task again
+upstream_fp <- ch_meta_upstream_fp(run, key, groups)
 # the upstream rows: stratum and mega analyses of mode A, from every group that is there
 up <- rbindlist(lapply(an$method_group[an_done], function(g) { d <- ss_read_results(file.path(rdir, paste0(g, ".results.tsv.gz"))); d[d$analysis %in% c("stratum", "mega")] }))
 if (!opt$sweeps) up <- up[!grepl("#", up$method_id, fixed = TRUE)]
@@ -84,7 +88,7 @@ out_res <- file.path(rdir, "meta.results.tsv.gz"); out_calls <- file.path(rdir, 
 ss_write_results(res, out_res, ds); ss_fwrite(calls, out_calls)
 tab <- table(sub(":.*$", "", calls$status))
 ss_log(sprintf("meta %s: %d calls (%s), %d rows -> %s", key, nrow(calls), paste(names(tab), tab, sep = " ", collapse = ", "), nrow(res), out_res))
-ss_mark_done(run, "meta", key, c(out_res, out_calls), list(input_hash = row$input_hash, n_calls = nrow(calls), n_ok = sum(calls$status == "ok"), groups_missing = paste(an$method_group[!an_done], collapse = ",")))
+ss_mark_done(run, "meta", key, c(out_res, out_calls), list(input_hash = row$input_hash, upstream_fp = upstream_fp, n_calls = nrow(calls), n_ok = sum(calls$status == "ok"), groups_missing = paste(an$method_group[!an_done], collapse = ",")))
 
 # keep_data = no: release the haplotype files of a block whose every analysis is done (the dataset can be simulated again)
 if (cfg$keep_data == "no" && all(an_done)) {

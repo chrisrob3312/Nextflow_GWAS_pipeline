@@ -215,16 +215,40 @@ ch_marker_hash <- function(run_dir, stage, task_key) {
     if (is.null(d) || is.null(d$input_hash)) NA_character_ else d$input_hash
 }
 ch_released_path <- function(run_dir, task_key) file.path(run_dir, "done", "simulate", paste0(task_key, ".released"))
-ch_task_done <- function(run_dir, stage, task_key, input_hash) {
-    if (ss_is_done(run_dir, stage, task_key)) { h <- ch_marker_hash(run_dir, stage, task_key); return(!is.na(h) && identical(h, input_hash)) }
-    FALSE
+# A meta task reads the analyse tasks' result files, which can be written again after the meta task ran (a rerun
+# analysis, a comparator installed since). Its marker therefore also carries upstream_fp, the fingerprint of those files
+# (ch_meta_upstream_fp: name, size and modification time of every method group's <group>.results.tsv.gz, "absent" for a
+# missing one); a meta marker whose fingerprint differs from the files there now, or has none, is not done.
+ch_task_done <- function(run_dir, stage, task_key, input_hash, groups = NULL) {
+    if (!ss_is_done(run_dir, stage, task_key)) return(FALSE)
+    h <- ch_marker_hash(run_dir, stage, task_key)
+    if (is.na(h) || !identical(h, input_hash)) return(FALSE)
+    if (stage == "meta") {
+        if (is.null(groups)) groups <- ch_csv(ch_config(run_dir)$method_groups)
+        fp <- ch_marker_field(run_dir, stage, task_key, "upstream_fp")
+        return(!is.na(fp) && identical(fp, ch_meta_upstream_fp(run_dir, task_key, groups)))
+    }
+    TRUE
+}
+ch_marker_field <- function(run_dir, stage, task_key, field) {
+    f <- ss_done_path(run_dir, stage, task_key); if (!file.exists(f)) return(NA_character_)
+    d <- tryCatch(ss_read_kv(f), error = function(e) NULL)
+    if (is.null(d) || is.null(d[[field]])) NA_character_ else as.character(d[[field]])
+}
+# ch_meta_upstream_fp(run_dir, task_key, groups): the fingerprint of the analyse result files a meta task reads
+ch_meta_upstream_fp <- function(run_dir, task_key, groups) {
+    cell <- sub("\\.b[0-9]+$", "", task_key); block <- as.integer(sub("^.*\\.b", "", task_key))
+    f <- file.path(ss_results_dir(run_dir, cell, block), paste0(sort(groups), ".results.tsv.gz"))
+    i <- file.info(f, extra_cols = FALSE)
+    ch_md5(paste(ifelse(is.na(i$size), paste0(basename(f), ":absent"), sprintf("%s:%.0f:%.0f", basename(f), i$size, as.numeric(i$mtime))), collapse = "|"))
 }
 # vectorised over a task table: TRUE where done
 ch_tasks_done <- function(run_dir, stage, tasks) {
     if (!nrow(tasks)) return(logical(0))
     has <- file.exists(ss_done_path(run_dir, stage, tasks$task_key))
     out <- has
-    for (i in which(has)) out[i] <- ch_task_done(run_dir, stage, tasks$task_key[i], tasks$input_hash[i])
+    groups <- if (stage == "meta" && any(has)) ch_csv(ch_config(run_dir)$method_groups) else NULL
+    for (i in which(has)) out[i] <- ch_task_done(run_dir, stage, tasks$task_key[i], tasks$input_hash[i], groups)
     out
 }
 # a simulate task whose haplotype files were deleted on purpose (keep_data = no) counts as done while every analyse and

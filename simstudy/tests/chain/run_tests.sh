@@ -318,8 +318,20 @@ if want local; then
     rm -f "${R}/results/c00003/b001/engine_B.results.tsv.gz"
     sed -i 's/^input_hash\t.*/input_hash\tsomething_else/' "${R}/done/meta/c00004.b002.done"
     local_env bash "${SUBMIT}" --resume --backend local --stages analyse,meta,collect --out "${R}" > "${O}" 2>&1; rc=$?
-    [[ "${rc}" == 0 ]] && has 'to do: simulate 0, analyse 1, meta 1 task' "${O}" && [[ -s "${R}/results/c00003/b001/engine_B.results.tsv.gz" ]]; ok $? "--resume reruns a task whose output is gone and a task whose marker has another input hash (and only those)"
+    [[ "${rc}" == 0 ]] && has 'to do: simulate 0, analyse 1, meta 2 task' "${O}" && [[ -s "${R}/results/c00003/b001/engine_B.results.tsv.gz" ]]; ok $? "--resume reruns a task whose output is gone, the meta task that read it, and a task whose marker has another input hash (and only those)"
     has 'already done' "${R}/logs/analyse/c00003.b001.engine_A.err"; ok $? "a finished task of a resubmitted dataset exits at once (\"already done\")"
+    # O5: a meta result is stale once an analyse result file it read is gone or written again
+    rm -f "${R}/results/c00002/b001/engine_A.results.tsv.gz"
+    local_env bash "${SUBMIT}" --resume --backend local --dry_run --out "${R}" > "${O}" 2>&1; rc=$?
+    [[ "${rc}" == 0 ]] && has 'to do: simulate 0, analyse 1, meta 1 task' "${O}"; ok $? "O5: an analyse result file deleted after meta ran: --resume plans that analysis AND the block's meta task"
+    local_env bash "${SUBMIT}" --resume --backend local --stages analyse,meta --out "${R}" > "${O}" 2>&1; rc=$?
+    local_env bash "${SUBMIT}" --resume --backend local --dry_run --out "${R}" > "${O}" 2>&1
+    [[ "${rc}" == 0 ]] && has 'to do: simulate 0, analyse 0, meta 0 task' "${O}"; ok $? "O5: after the rerun of both, nothing is left to do"
+    touch -d '2001-01-01 00:00:00' "${R}/results/c00001/b002/engine_B.results.tsv.gz"
+    local_env bash "${SUBMIT}" --resume --backend local --dry_run --out "${R}" > "${O}" 2>&1
+    has 'to do: simulate 0, analyse 0, meta 1 task' "${O}"; ok $? "O5: an analyse result written again (other modification time, analysis still done): its block's meta task is pending"
+    awk -F'\t' '$1 == "upstream_fp" && length($2) == 32 { f = 1 } END { exit !f }' "${R}/done/meta/c00001.b001.done"; ok $? "O5: the meta done marker carries the fingerprint of the result files it read (upstream_fp)"
+    local_env bash "${SUBMIT}" --resume --backend local --stages meta --out "${R}" > /dev/null 2>&1
     # a planted failure: exit 1, failure table, then resume
     R2="${W}/run_fail"
     SS_STUB_FAIL_SIM=c00001.b002 local_env bash "${SUBMIT}" --preset tiny --backend local --workers 4 --stages simulate,analyse,meta,summarise,report,collect --method_groups cmp_r --traits quant --out "${R2}" > "${O}" 2>&1; rc=$?
