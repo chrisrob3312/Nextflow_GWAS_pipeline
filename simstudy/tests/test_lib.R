@@ -167,8 +167,9 @@ all_ <- ss_run_methods(c("toy.ok", "toy.qonly", "toy.missing"), ds, traits = c("
 ok(nrow(all_$calls) == 12 && identical(ss_validate_results(all_$results, ds), character(0)) && sum(all_$calls$status == "ok") == 6 && sum(all_$calls$status == "not_installed") == 2 && sum(all_$calls$status == "not_applicable") == 4,
    "ss_run_methods(): 3 methods x 2 traits x 2 replicates = 12 calls, none lost")
 real <- suppressMessages(ss_run_methods(c("eng.la.melded", "cmp.felix.la"), ds, traits = c("quant", "tte"), reps = 1))
-ok(nrow(real$calls) == 4 && all(real$calls$status != "ok") && identical(ss_validate_results(real$results, ds, reg), character(0)),
-   paste0("real registry before the builders: recorded as ", paste(unique(real$calls$status), collapse = " / ")))
+ok(nrow(real$calls) == 4 && all(grepl("^(ok|not_installed|not_applicable|failed:)", real$calls$status)) && real$calls[method_id == "cmp.felix.la" & trait == "tte", status] == "not_applicable" &&
+   identical(ss_validate_results(real$results, ds, reg), character(0)),
+   paste0("real registry through the runner: every call recorded (", paste(unique(real$calls$status), collapse = " / "), "), FELIX not applicable to time to event, results valid"))
 
 # --- grid ---
 f <- ss_grid_factors()
