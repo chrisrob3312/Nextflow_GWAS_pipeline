@@ -1,0 +1,9 @@
+Package: FELIX
+Type: Package
+Title: Marker Package for the Simulation Study Runner
+Version: 0.0.1
+Description: An empty package. FELIX itself installs as an R package named SAIGE; the method registry of the
+    simulation study asks for an R package named FELIX. Install this marker ONLY where FELIX is really installed, so
+    that the runner calls the wrapper comparators/felix.R, which then probes the real programs (felixla, step 1, step 2).
+License: MIT + file LICENSE
+Encoding: UTF-8
