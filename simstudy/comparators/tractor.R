@@ -20,13 +20,25 @@
 # ============================================================================
 if (!exists("SS_CMP_COMMON")) sys.source(file.path(SS_ROOT, "comparators", "common.R"), envir = globalenv())
 
+# the Rscript that runs run_tractor.R: this session's, or SS_TOOL_TRACTOR_RSCRIPT (an R that has Tractor's packages,
+# e.g. doParallel and dplyr, when the analysis env does not)
+cmp_tractor_rscript <- function() { r <- Sys.getenv("SS_TOOL_TRACTOR_RSCRIPT", ""); if (nzchar(r)) r else file.path(R.home("bin"), "Rscript") }
+# another R must not inherit this session's R_HOME and library paths: it is started through env -u
+cmp_tractor_cmd <- function() { rs <- cmp_tractor_rscript()
+    if (rs == file.path(R.home("bin"), "Rscript")) list(prog = rs, pre = character(0))
+    else list(prog = Sys.which("env")[[1]], pre = c("-u", "R_HOME", "-u", "R_LIBS", "-u", "R_LIBS_SITE", "-u", "R_LIBS_USER", "-u", "R_SHARE_DIR", "-u", "R_INCLUDE_DIR", "-u", "R_DOC_DIR", rs)) }
 cmp_register_probe("tractor", function() {
     p <- ss_find_tool("run_tractor.py"); if (is.na(p)) p <- ss_find_tool("run_tractor.R")
     if (is.na(p)) return(cmp_probe_result("tractor", detail = "run_tractor.R / run_tractor.py not found (set SS_TOOL_RUN_TRACTOR_PY to the script's path)"))
     isR <- grepl("\\.R$", p, ignore.case = TRUE)
-    if (isR) { need <- c("optparse", "data.table", "R.utils", "dplyr", "doParallel"); miss <- need[!vapply(need, ss_has_pkg, NA)]
-        if (length(miss)) return(cmp_probe_result("tractor", p, detail = paste0("run_tractor.R needs R package(s) ", paste(miss, collapse = ", ")), installed = FALSE)) }
-    cmp_probe_result("tractor", p, NA_character_, detail = paste0("script=", if (isR) "R" else "python"))
+    if (isR) { need <- c("optparse", "data.table", "R.utils", "dplyr", "doParallel"); rs <- cmp_tractor_rscript()
+        miss <- if (rs == file.path(R.home("bin"), "Rscript")) need[!vapply(need, ss_has_pkg, NA)] else {
+            cm <- cmp_tractor_cmd(); o <- suppressWarnings(system2(cm$prog, c(cm$pre, "-e", shQuote(sprintf("cat(setdiff(c(%s), rownames(installed.packages())))", paste0("'", need, "'", collapse = ",")))), stdout = TRUE, stderr = FALSE))
+            if (!is.null(attr(o, "status"))) return(cmp_probe_result("tractor", p, detail = paste0("SS_TOOL_TRACTOR_RSCRIPT does not run: ", rs), installed = FALSE))
+            strsplit(paste(o, collapse = " "), " +")[[1]] }
+        miss <- miss[nzchar(miss)]
+        if (length(miss)) return(cmp_probe_result("tractor", p, detail = paste0("run_tractor.R needs R package(s) ", paste(miss, collapse = ", "), " (in ", rs, ")"), installed = FALSE)) }
+    cmp_probe_result("tractor", p, NA_character_, detail = paste0("script=", if (isR) paste0("R; Rscript=", cmp_tractor_rscript()) else "python"))
 })
 
 # cmp_cauchy(P): Cauchy combination (ACAT, Liu & Xie 2020) across the columns of a matrix of p-values, equal weights;
@@ -59,7 +71,8 @@ ss_cmp_tractor <- function(ds, trait, mode, args) {
     d <- cmp_pheno_table(ds, ph, keep); cov <- attr(d, "covars"); d[, FID := NULL]
     pre <- file.path(args$tmpdir, "tractor"); f <- cmp_write_table(d, paste0(pre, ".pheno.tsv")); out <- paste0(pre, ".sumstats.txt")
     method <- if (type == "binary") "logistic" else "linear"
-    if (isR) cmp_exec(file.path(R.home("bin"), "Rscript"), c(script, "--hapdose", prefix, "--phenofile", f, "--covarcollist", if (length(cov)) paste(cov, collapse = ",") else "none", "--method", method,
+    cm <- cmp_tractor_cmd()
+    if (isR) cmp_exec(cm$prog, c(cm$pre, script, "--hapdose", prefix, "--phenofile", f, "--covarcollist", if (length(cov)) paste(cov, collapse = ",") else "none", "--method", method,
                       "--output", out, "--sampleidcol", "IID", "--phenocol", "y", "--chunksize", "2000", "--nthreads", as.character(as.integer(args$threads %||% 1L))), paste0(pre, ".stdout"), "run_tractor.R")
     else cmp_exec(Sys.which("python3")[[1]], c(script, "--hapdose", prefix, "--phe", f, "--method", method, "--out", out), paste0(pre, ".stdout"), "run_tractor.py")
     r <- cmp_parse_tractor(cmp_need_file(out, "Tractor"), ds$K)
