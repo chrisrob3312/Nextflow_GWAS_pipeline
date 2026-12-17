@@ -30,7 +30,7 @@ opt <- ss_parse_args(list(
     make_option("--qq_cells", type = "character", default = "", help = "cells for QQ plots [the centre and every special cell]"),
     make_option("--alpha_power", type = "double", default = NA_real_, help = "level of the power curves [plot.alpha_power of the pass rules]"),
     make_option("--kinds", type = "character", default = "", help = "only these figure kinds, comma-separated (power_vs, type1_vs, qq, feature_ladder, ladder, rule_sweep, meta_layer, runtime, scoreboard)"),
-    make_option("--rungs", type = "character", default = "", help = "labels and order of the engine's correction rungs: a rungs.tsv (feature_set, label, order, kind); 'none' = the method-id words [simstudy/lib/rungs.tsv when present, else the method-id words]"),
+    make_option("--rungs", type = "character", default = "", help = "labels and order of the engine's correction rungs: a rungs.tsv (engine layout feature, rung, label, kind, or feature_set, label, order, kind); 'none' = the method-id words [simstudy/lib/rungs.tsv when present, else the method-id words]"),
     make_option("--width", type = "double", default = 10, help = "figure width in inches [10]"),
     make_option("--height", type = "double", default = 6.2, help = "figure height in inches [6.2]"),
     make_option("--dpi", type = "integer", default = 150L, help = "PNG resolution [150]")),

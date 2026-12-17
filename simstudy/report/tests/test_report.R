@@ -118,6 +118,13 @@ ok(r$status == 0 && setequal(l2$label, c("base", "melded", "double")) && l2[labe
 rt0 <- rp_rung_table(c("base", "melded", "r5_small+fix"), rp_read_rungs(rf))
 ok(nrow(rt0) == 3 && rt0[feature_set == "r5_small+fix", kind] == "addon" && rt0[feature_set == "r5_small+fix", label] == "r5_small+fix" && grepl("not in rungs.tsv", rt0[feature_set == "r5_small+fix", source]) &&
    rp_feature("eng.la.r5_small+fix") == "r5_small+fix" && rp_reference_id("meta.fe@eng.strat.r5_small+fix#c1") == "meta.fe@eng.strat.base", "rung table: a feature not in rungs.tsv is a labelled add-on; engine ids with digits, _ or + are read")
+# the engine's own lib/rungs.tsv (feature, rung, label, kind rung|addon|test|control, present, what) is read as it is
+re <- rp_read_rungs(RP_RUNGS_DEFAULT); rte <- rp_rung_table(c("base", "spa", "gatevar", "firth", "melded", "robust", "double", "lagakos"), re)
+ok(nrow(rte) == 8 && !anyDuplicated(rte$label) && rte[feature_set == "base", colour] == "#000000" && rte[feature_set == "melded", colour] == RP_RUNG_PAL[7] &&
+   rte[feature_set == "gatevar", colour] == rte[feature_set == "firth", colour] && rte[feature_set == "gatevar", shape] != rte[feature_set == "firth", shape] &&
+   grepl("gatevar", rte[feature_set == "gatevar", label]) && all(rte[feature_set %in% c("robust", "double", "lagakos"), kind] == "addon") &&
+   all(rte[feature_set %in% c("robust", "double", "lagakos"), linetype] == "22") && identical(rte[kind == "rung", feature_set], c("base", "spa", "gatevar", "firth", "melded")),
+   "lib/rungs.tsv (engine layout): rung colour by rung number (R5 features share one, told apart by symbol and label), R6 melded the 7th colour, test / control rows dashed add-ons")
 bad <- file.path(tmp, "bad_rungs.tsv"); writeLines(c("feature_set\tlabel\torder\tkind", "base\tR0\t0\tstep"), bad)
 r <- rs("plots.R", "--run_dir", shQuote(run), "--kinds", "ladder", "--rungs", shQuote(bad)); ok(r$status != 0 && grepl("kind rung or addon", r$out), "a rungs.tsv with an unknown kind stops plots.R and says why")
 

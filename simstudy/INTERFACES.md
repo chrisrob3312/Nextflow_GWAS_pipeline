@@ -325,8 +325,10 @@ Plots, `<run>/plots/`, each as `.pdf` and `.png`; `<factor>` is a grid factor, t
 - `feature_ladder__<trait>__<mode>`: base -> each single feature -> melded -> double, with and without the situation
 - `ladder__<trait>__<mode>__<factor>`: the correction ladder, one figure per factor a situation selector names, plus `n`;
   false positives (observed / expected) and power against the factor's steps, one coloured line per rung, add-ons dashed;
-  legend labels from `lib/rungs.tsv` (`feature_set`, `label`, `order`, `kind` = `rung` | `addon`) when present, else the
-  method-id words (`plots.R --rungs`)
+  legend labels from `lib/rungs.tsv` when present (the engine layout of 3.3, or the short `feature_set`, `label`,
+  `order`, `kind` = `rung` | `addon`), else the method-id words (`plots.R --rungs`). One colour per rung NUMBER (the
+  R5 features share it and are told apart by symbol and a label naming the feature); `test` / `control` rows are
+  drawn as dashed add-ons
 - `rule_sweep__<rule>__<trait>`: type I error ratio and power against the cutoff
 - `meta_layer__<trait>`: fixed effect, RE2, MR-MEGA, mega, mega + heterogeneity joint, RE2 on mega
 - `runtime__<trait>`

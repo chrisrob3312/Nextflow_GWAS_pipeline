@@ -141,20 +141,34 @@ rp_tag <- function(id) ifelse(rp_is_sweep(id), sub("^[^#]*#([^@]*).*$", "\\1", i
 rp_feature <- function(id) ifelse(grepl("eng\\.(strat|mega|la)\\.", id), sub("^.*eng\\.(strat|mega|la)\\.([A-Za-z0-9_+-]+).*$", "\\2", id), NA_character_)
 
 # --- correction rungs (ladder figure) --------------------------------------------------------------------------------------
-# Labels and order of the engine's feature sets: simstudy/lib/rungs.tsv when present (feature_set, label, order, kind with
-# kind rung | addon), else the method-id words (order of SS_FEATURE_SETS; base, spa, spamix, spamixlocal, spagrm and melded
-# are rungs, the rest add-ons). Colours: a fixed colour-blind-safe palette (Okabe-Ito) in rung order, so a rung keeps its
-# colour in every figure; add-ons are dashed and take the palette again (without black) in their own order.
+# Labels and order of the engine's feature sets: simstudy/lib/rungs.tsv when present, else the method-id words (order of
+# SS_FEATURE_SETS; base, spa, spamix, spamixlocal, spagrm and melded are rungs, the rest add-ons). Two layouts are read:
+#   - the engine's (INTERFACES.md 3.3): feature, rung, label, kind = rung | addon | test | control, present, what;
+#     a rung number may hold several features (R5: gatevar, groupvar, firth), test and control rows are drawn as add-ons;
+#   - the short one: feature_set, label, order, kind = rung | addon.
+# Colours: a fixed colour-blind-safe palette (Okabe-Ito) indexed by rung NUMBER, so a rung keeps its colour in every
+# figure and the features of one rung share it (told apart by symbol and a label that names the feature); add-ons are
+# dashed and take the palette again (without black) in their own order.
 RP_RUNG_PAL <- c("#000000", "#E69F00", "#56B4E9", "#009E73", "#0072B2", "#D55E00", "#CC79A7")
 RP_ADDON_PAL <- c("#D55E00", "#0072B2", "#009E73", "#E69F00", "#CC79A7", "#56B4E9")
 RP_RUNG_SHAPE <- c(16, 17, 15, 18, 4, 8, 7, 3, 9, 10, 12, 13)
 RP_ADDON_SHAPE <- c(1, 2, 0, 5, 6, 14)
 RP_RUNGS_DEFAULT <- file.path(SS_ROOT, "lib", "rungs.tsv")
 rp_read_rungs <- function(path) {
-    d <- data.table::fread(path, sep = "\t", header = TRUE, quote = "", colClasses = c(feature_set = "character", label = "character", order = "numeric", kind = "character"), na.strings = NULL)
-    if (!all(c("feature_set", "label", "order", "kind") %in% names(d))) ss_stop(path, ": columns must include feature_set label order kind")
-    if (anyDuplicated(d$feature_set) || !all(d$kind %in% c("rung", "addon")) || anyNA(d$order)) ss_stop(path, ": feature_set must be unique, order a number, kind rung or addon")
-    d[, .(feature_set, label, order, kind)]
+    d <- data.table::fread(path, sep = "\t", header = TRUE, quote = "", colClasses = "character", na.strings = c("NA", ""))
+    if (!"feature_set" %in% names(d) && "feature" %in% names(d)) data.table::setnames(d, "feature", "feature_set")
+    if (!"order" %in% names(d) && "rung" %in% names(d)) d[, order := rung]
+    if (!all(c("feature_set", "label", "order", "kind") %in% names(d))) ss_stop(path, ": columns must include feature_set (or feature) label order (or rung) kind")
+    if (anyDuplicated(d$feature_set) || !all(d$kind %in% c("rung", "addon", "test", "control"))) ss_stop(path, ": feature_set must be unique, kind rung or addon (or test / control, drawn as add-ons)")
+    d[, rung := suppressWarnings(as.numeric(order))]
+    if (anyNA(d[kind == "rung"]$rung)) ss_stop(path, ": every kind rung row needs a number in order (or rung)")
+    d[kind != "rung", rung := NA_real_]
+    d[kind %in% c("test", "control"), kind := "addon"]
+    # order: rungs by number then file row; add-ons after every rung, in file row order
+    d[, order := ifelse(kind == "rung", rung + seq_len(.N) / 1e4, 1e3 + seq_len(.N))]
+    # several features on one rung: the label names the feature, so the legend tells them apart
+    d[kind == "rung", label := if (.N > 1L) paste0(label, " (", feature_set, ")") else label, by = rung]
+    d[, .(feature_set, label, order, kind, rung)]
 }
 # rp_rung_table(features, rungs): one row per feature that ran, with label, kind, colour, linetype, shape, source.
 # rungs = a rp_read_rungs() table or NULL (labels from the method ids). A feature that ran but is not in rungs.tsv is
@@ -163,14 +177,17 @@ rp_rung_table <- function(features, rungs = NULL) {
     features <- unique(features[!is.na(features)])
     fb <- data.table::data.table(feature_set = SS_FEATURE_SETS, label = SS_FEATURE_SETS, order = seq_along(SS_FEATURE_SETS),
                                  kind = ifelse(SS_FEATURE_SETS %in% c("base", "spa", "spamix", "spamixlocal", "spagrm", "melded"), "rung", "addon"), source = "method id")
+    fb[, rung := ifelse(kind == "rung", order, NA_real_)]
     full <- if (is.null(rungs)) fb else data.table::copy(rungs)[, source := "rungs.tsv"]
+    if (!"rung" %in% names(full)) full[, rung := ifelse(kind == "rung", order, NA_real_)]
     extra <- setdiff(features, full$feature_set)
     if (length(extra)) full <- rbind(full, data.table::data.table(feature_set = extra, label = extra, order = max(full$order) + seq_along(extra), kind = "addon",
-                                                                 source = if (is.null(rungs)) "method id" else "method id (not in rungs.tsv)"))
+                                                                 source = if (is.null(rungs)) "method id" else "method id (not in rungs.tsv)", rung = NA_real_), use.names = TRUE)
     full <- full[order(kind != "rung", order)]
-    full[kind == "rung", `:=`(colour = RP_RUNG_PAL[(seq_len(.N) - 1L) %% length(RP_RUNG_PAL) + 1L], shape = RP_RUNG_SHAPE[(seq_len(.N) - 1L) %% length(RP_RUNG_SHAPE) + 1L], linetype = "solid")]
+    rl <- sort(unique(full[kind == "rung"]$rung))
+    full[kind == "rung", `:=`(colour = RP_RUNG_PAL[(match(rung, rl) - 1L) %% length(RP_RUNG_PAL) + 1L], shape = RP_RUNG_SHAPE[(seq_len(.N) - 1L) %% length(RP_RUNG_SHAPE) + 1L], linetype = "solid")]
     full[kind == "addon", `:=`(colour = RP_ADDON_PAL[(seq_len(.N) - 1L) %% length(RP_ADDON_PAL) + 1L], shape = RP_ADDON_SHAPE[(seq_len(.N) - 1L) %% length(RP_ADDON_SHAPE) + 1L], linetype = "22")]
-    full[feature_set %in% features]
+    full[feature_set %in% features, .(feature_set, label, order, kind, source, colour, shape, linetype)]
 }
 # the grid factors named in the 'situation' selectors of controls.tsv (fam_share>=0.3|fst>=0.1;... -> fam_share, fst)
 rp_situation_factors <- function(controls) {
