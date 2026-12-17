@@ -346,7 +346,9 @@ ss_engine <- function(ds, trait, mode, args) {
     if (spa$method == "bernoulli") { gt <- as.numeric(qr.resid(spa$qr, spa$sw * as.numeric(g))) / spa$sw; cgf <- cgf_binom(gt, rep(1, length(gt)), spa$mu) }
     else { gt <- as.numeric(qr.resid(spa$qr, as.numeric(g))); cgf <- cgf_emp(gt, spa) }
     if (!(cgf$var > 0)) return(NA_real_)
-    spa_two_sided(z * sqrt(cgf$var), cgf)
+    # the sum of the two tail areas can pass 1 by rounding when the score is at its mean (|z| ~ 1e-4, met only when
+    # spa_cutoff is 0 and the saddlepoint runs on every variant): capped at 1, as the genotype-side saddlepoint does
+    min(spa_two_sided(z * sqrt(cgf$var), cgf), 1)
 }
 
 # the genotype-side score of each 1-df test at theta = 0: mean, variance given the allele counts (independent haplotypes,
