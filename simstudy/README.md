@@ -13,8 +13,9 @@ ancestry, any K from 2 to 7 backgrounds):
 - do Han-Eskin RE2, MR-MEGA, or a main-effect + heterogeneity joint test on top of mega find more than fixed effect
   or mega alone without more false positives.
 
-Simulated data only. Status: **skeleton**. `lib/`, the contract (`INTERFACES.md`) and its tests exist; `sim/`,
-`engine/`, `comparators/`, `meta/`, `chain/` and `report/` are being built against the contract.
+Simulated data only. Status: every stage runs end to end on the local backend (the `tiny5` design), and the Slurm
+chain passes its dry runs and stub tests. It has not yet run on a cluster. What each method id does today, and which
+parts are still stubs, is listed in `docs/methods/SIMSTUDY_STATUS.md`.
 
 ```
 grid_factors.tsv --make_grid--> grid.tsv  (centre + one factor at a time + chosen interactions)
@@ -34,35 +35,91 @@ grid_factors.tsv --make_grid--> grid.tsv  (centre + one factor at a time + chose
 
 ## Run it
 
-Checks of the shared code and the contract (seconds, any machine with R, data.table, Matrix, optparse):
+Every box runs from a login node, in the repository's top folder, with bash. The chain reads `~/gwas_site.sh`, as
+the other jobs of this repository do. That file is yours and stays out of git. It must set `SLURM_PARTITION`,
+`SLURM_ACCOUNT`, `GWAS_SCRATCH`, `GWAS_ENVS_DIR` and `GWAS_CONDA_MODULE`, and it may set `MAIL_USER`. The chain
+stops and names any of these that is missing.
 
+**1. Environments (once).** R runs in `gwas-r`, the environment the rest of the pipeline uses. The comparators run in
+two more environments under `$GWAS_ENVS_DIR`, built from the files in `envs/`:
+
+```bash
+source ~/gwas_site.sh
+module load "$GWAS_CONDA_MODULE"
+conda env create -p "$GWAS_ENVS_DIR/simstudy-comparators"   -f envs/simstudy-comparators.yml
+conda env create -p "$GWAS_ENVS_DIR/simstudy-comparators-r" -f envs/simstudy-comparators-r.yml
+"$GWAS_ENVS_DIR/simstudy-comparators-r/bin/Rscript" -e 'install.packages("GMMAT", repos = "https://cloud.r-project.org")'
+"$GWAS_ENVS_DIR/simstudy-comparators-r/bin/Rscript" -e 'remotes::install_github("WenjianBI/SPACox")'
 ```
+
+- Any tool you skip is recorded as `not_installed` for each of its methods. Nothing is dropped silently.
+- Tools that are not on conda (Tractor, Tractor-Mix, GATE, FELIX, the SAIGE step scripts) are listed in
+  `comparators/README.md`. Point the wrappers at them in `~/gwas_site.sh`. Use `SS_TOOL_<NAME>=<path>` for a
+  program and `SS_ENV_<GROUP>=<env name>` to give a method group another environment.
+
+**2. Quick checks (minutes, no jobs).**
+
+```bash
 Rscript simstudy/tests/test_lib.R
 Rscript simstudy/tests/contract_test.R --self
+bash simstudy/chain/submit_chain.sh --preset smoke --dry-run
 ```
 
-Tiny end-to-end run on one machine, no Slurm (available once `chain/` is built):
+You should see `0 failed` from both tests. The dry run should print a job graph that ends in `collect`, plus the
+number of array tasks it would queue. It submits nothing.
 
-```
-bash simstudy/chain/submit.sh --preset tiny --backend local --workers 4 --out <a scratch folder>
-```
+**3. Smoke run.** This runs a few full-size cells. It checks every installed tool and measures how long each task
+takes. Slurm mails you when the last job ends.
 
-On the cluster, from a login node (reads `~/gwas_site.sh` for partition, account, scratch and envs, as the other
-jobs of this repository do):
-
-```
-bash simstudy/chain/submit.sh --preset smoke              # a few cells: checks software, measures timings
-bash simstudy/chain/submit.sh --preset stage1
-bash simstudy/chain/submit.sh --preset stage1 --resume    # after a failure: only what is missing
+```bash
+bash simstudy/chain/submit_chain.sh --preset smoke
 ```
 
-What comes back: `<run>/summary/*.tsv`, `<run>/plots/`, `<run>/report/REPORT.md`, `<run>/record/`.
+The run's folder is printed as `Run directory: ...`. Keep that path.
 
-Check any output against the contract:
+**4. Check the smoke run.** Run these when its mail arrives:
 
+```bash
+RUN=<the smoke run directory>
+bash simstudy/chain/status.sh "$RUN"
+cat "$RUN/record/failures.tsv"
+Rscript simstudy/tests/contract_test.R --run_dir "$RUN"
 ```
-Rscript simstudy/tests/contract_test.R --run_dir <run>
+
+You should see every stage `done`, no rows in `failures.tsv` other than ones marked as expected in
+`docs/methods/SIMSTUDY_STATUS.md`, and `0 failed` from the contract test.
+
+**5. Stage 1.** Only run this if step 4 was clean. The smoke timings set each array's time, memory and block size:
+
+```bash
+SMOKE=<the smoke run directory>
+bash simstudy/chain/submit_chain.sh --preset stage1 --timing "$SMOKE/record/timing.tsv" --dry-run
 ```
+
+Read the planned task count and CPU-hours. If they fit your allocation, submit:
+
+```bash
+bash simstudy/chain/submit_chain.sh --preset stage1 --timing "$SMOKE/record/timing.tsv"
+```
+
+**6. After a failure, or a stop at the submit limit.** Resubmit the same run. Only tasks without a valid done marker
+run again:
+
+```bash
+bash simstudy/chain/submit_chain.sh --resume --out <run directory>
+```
+
+What comes back: `<run>/summary/*.tsv`, `<run>/plots/*.png`, `<run>/report/REPORT.md` and `<run>/record/`, which holds
+the jobs, timings, failures and software versions.
+
+**Without Slurm (one machine, about 10 minutes on 4 cores).** The `tiny5` design runs five small cells through every
+stage:
+
+```bash
+bash simstudy/chain/submit_chain.sh --preset tiny5 --backend local --workers 4 --out <a scratch folder>
+```
+
+What works today, and what is still a stub, is listed in `docs/methods/SIMSTUDY_STATUS.md`.
 
 ## Layout
 
