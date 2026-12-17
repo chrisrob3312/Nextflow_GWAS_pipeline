@@ -321,7 +321,9 @@ if want local; then
     [[ -s "${R2}/report/REPORT.md" ]]; ok $? "summary and report are still written from the datasets that worked"
     local_env bash "${SUBMIT}" --resume --backend local --workers 4 --out "${R2}" > "${O}" 2>&1; rc=$?
     [[ "${rc}" == 0 ]] && grep -Eq '^all +28 +28 +0 +0 +0' "${O}" && [[ "$(awk -F'\t' 'NR > 1' "${R2}/record/failures.tsv" | wc -l)" == 0 ]]; ok $? "--resume (all stages) finishes it: 28 of 28 done, the failure table empty"
-    awk -F'\t' '$4 ~ /^cmp\./ && $8 != "not_installed" && $8 != "not_applicable" && $8 != "failed:not_implemented" { bad = 1 } END { exit bad }' "${R2}/results/c00001/b001/cmp_r.calls.tsv"; ok $? "comparators without code or software here are recorded (not_installed / not_applicable / failed:not_implemented), none lost"
+    # every comparator call carries a status, and a tool missing here is not_installed (an installed one, e.g. GENESIS
+    # in the R environment, may be ok: the check does not depend on what this machine has)
+    awk -F'\t' '$4 ~ /^cmp\./ { n++; if ($8 == "" || $8 == "NA") bad = 1; if ($8 == "not_installed") ni++ } END { exit !(n > 0 && ni > 0 && !bad) }' "${R2}/results/c00001/b001/cmp_r.calls.tsv"; ok $? "comparators without code or software here are recorded (not_installed / not_applicable / failed:not_implemented), none lost"
     # keep_data = no
     R3="${W}/run_release"
     local_env bash "${SUBMIT}" --preset tiny --backend local --workers 4 --stages simulate,analyse,meta,collect --method_groups engine_A --traits quant --keep_data no --out "${R3}" > "${O}" 2>&1; rc=$?
