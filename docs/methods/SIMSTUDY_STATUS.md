@@ -1,7 +1,9 @@
 # Simulation study (`simstudy/`): status
 
 What runs today, what each method id really does, what is still a stub, and which published tools were really
-executed. Written after the first full local run of the integrated code. Update it when one of these facts changes.
+executed. First written after the first full local run of the integrated code; brought up to date after the
+17 Dec round (the verifier's findings on that code, and the 17 Dec literature review). Update it when one of these
+facts changes.
 
 How to run the study: `simstudy/README.md`, "Run it". The contract between the parts: `simstudy/INTERFACES.md`.
 
@@ -17,34 +19,48 @@ How to run the study: `simstudy/README.md`, "Run it". The contract between the p
   Each cell has 2 datasets with 2 replicates. All four traits run: quantitative, the zero-heavy MRD-like trait,
   binary, and time to event. Both modes run: A (stratified, or mega) and B (local ancestry).
 - **Every stage finished**: smoke, simulate (10), analyse (40 in four method groups), meta (10), summarise, report,
-  collect. That is 64 of 64 tasks, with exit 0 and an empty `record/failures.tsv`.
+  collect. That is 64 of 64 tasks, with exit 0 and an empty `record/failures.tsv` (rerun on 17 Dec after the
+  round's merges).
   - The contract check on the run (`tests/contract_test.R --run_dir`) passes 62 of 62.
-  - Wall time was 12 min 6 s on 4 cores (29 min 26 s user CPU).
+  - Wall time was 18 min 4 s on 4 workers on a shared machine (33 min 50 s user CPU). Simulate takes longer than
+    before (295 s for the stage) because each cell now draws its marginal truth once (below).
+  - The engine groups share one null-model cache per dataset (`<run>/cache/<cell>/<block>/`), and meta removes it
+    once every analyse task of the block is done.
 - **Resume skips finished work.**
   - A second `submit_chain.sh --resume --out <run>` found 0 simulate, 0 analyse and 0 meta tasks to do.
   - It reran only the three single jobs that always run again: summarise, report and collect.
   - That took 1 min 44 s.
-- **The Slurm chain passes dry runs against stub `sbatch`.**
-  - Smoke: 6 cells. It plans 10 jobs, including the four analyse arrays, with 36 array tasks.
-  - Stage 1: 168 cells and 3,360 datasets. It plans 20,160 array tasks in 24 arrays, each split at 1,000 tasks.
+- **The Slurm chain passes dry runs against stub `sbatch`** with a stub partition of 2 days and 190,000 MB.
+  - Smoke: 6 cells, 8 datasets: the partition's time limit splits c00003 and c00006 (n = 10,000) to one replicate
+    per dataset. 10 jobs, 48 array tasks; the largest request is `--time=34:54:00`, `--mem=16000M`.
+  - Stage 1: 177 cells and 3,540 datasets (default block size). It plans 21,240 array tasks, each array split at
+    1,000 tasks; the largest request is `--time=8:00:00`, `--mem=16000M`. With `--timing` (block sizes from the
+    reference timing) the planner stops before submitting anything: see Cost.
+  - The planner now reads the partition's time and memory limits (sinfo / scontrol, or `SLURM_MAX_TIME` /
+    `SLURM_MAX_MEM_MB`), never asks for more, splits a cell into more datasets when one is too slow, and stops
+    with the cells it cannot fit.
   - Dependencies: `afterok` smoke, then `aftercorr` from simulate to every analyse array and on to meta, then
     `afterany` summarise, `afterok` report, `afterany` collect (mail on END / FAIL).
   - It has **not yet run on a real Slurm cluster**.
 - **Report output**:
-  - 93 figures drawn, 0 not drawn;
+  - 101 figures drawn, 0 not drawn, among them the correction ladder (one coloured line per rung of
+    `lib/rungs.tsv` against each factor that creates a situation) and the feature ladder;
   - `REPORT.md`, scoreboard, type 1 error / power / calibration tables, the runtime and memory tables, and the
     rule-cutoff sweeps.
   - At n = 300 the numbers mean nothing (power at 5e-8 is 0 everywhere). The run checks the plumbing.
 
-Calls in that run (one call = method x trait x replicate x dataset; 234 method ids including the cutoff sweeps,
-130 without them):
+Calls in that run (one call = method x trait x replicate x dataset; 240 method ids including the cutoff sweeps,
+136 without them):
 
 | status | calls |
 |---|---|
-| ok | 6,638 |
-| not_applicable (trait or mode the method has no model for, stratum too small, rule gate) | 3,919 |
+| ok | 6,846 |
+| not_applicable (trait or mode the method has no model for, stratum too small, rule gate) | 4,191 |
 | not_installed (tool not on this machine; recorded, never skipped) | 1,440 |
-| failed | 67: all REGENIE time to event, see below |
+| failed | 67: all REGENIE time to event (step 1 does not converge at n = 300) and the meta rows built on it |
+
+Scoreboard tiles: 1,123 pass, 0 FAIL, 3 `too_few_nulls` (outside nominal, but fewer than 20 expected null
+rejections at the level read, so not called a FAIL), 215 not resolvable, 12 failed (REGENIE time to event).
 
 ## What each method id does today
 
@@ -57,27 +73,39 @@ Calls in that run (one call = method x trait x replicate x dataset; 234 method i
 - time to event: Cox with a frailty, fitted by `coxme` when installed, otherwise the plain-R fallback.
 
 The relatedness term is dropped when nobody in the analysed set is related. Each row says which fit it got
-(`null=coxme|fallback|fixed` in `rule_other`).
+(`null=coxme|fallback|fixed` in `rule_other`) and where it came from (`null_cache=fit|memory|disk`): the null is
+fitted once per dataset, trait, replicate, analysed people and null options, and reused by every feature set,
+sweep and variant block of the process, and through the disk layer by the other engine group of the same dataset.
+Time to event honours delayed entry (`tte_entry__r<r>`) in every null and score (counting-process risk sets).
 
 | features | what it does now | traits | modes |
 |---|---|---|---|
 | `base` | score test with the model variance (Cox: the plain Cox information); no correction | all | strat, mega, la |
 | `spa` | base + trait-side saddlepoint by rule R1 (fastSPA form for binary, SPACox form for time to event and quantitative) | all | all |
-| `spamix` | genotype-side saddlepoint, allele frequency per person from global ancestry (SPAmix type), people independent | all | all |
+| `spamix` | genotype-side saddlepoint, allele frequency per person from global ancestry (SPAmix type); reduces to base's p where no rule fires | all | all |
 | `spamixlocal` | as spamix with the background's own frequency (SPAmix-local type) | all | la |
-| `spagrm` | genotype-side saddlepoint with related pairs sharing haplotypes by their IBD (SPAGRM type), pooled frequency | all | all |
+| `spagrm` | genotype-side saddlepoint with related pairs sharing haplotypes by their IBD (SPAGRM type), pooled frequency; the genotype-side variance enters only with pairs | all | all |
 | `gatevar` | GATE-style Cox score variance `(I + tau W Psi)^-1 W` | tte (others: not_applicable) | all |
 | `groupvar` | a residual variance per ancestry group in the null | quant, mrd | all |
-| `firth` | Firth refit when carrier events are below `firth_events` (R2); exact refit below `refit_p` (R3) | binary, tte | all |
-| `acat` | adds the Cauchy combinations `acat` (shared + each kept background) and `primary` (shared + joint) | all | la |
-| `melded` | the single integrated correction: model variance with groupvar and the GATE form, ONE genotype-side saddlepoint with individual (la: individual and local) frequencies and related pairs, R2 / R3, and in la the `acat` / `primary` rows | all | all |
+| `robust` | sandwich (HC1) score variance summed within relatedness components | quant, mrd | strat, mega |
+| `firth` | Firth refit when carrier events are below `firth_events` (R2); exact refit below `refit_p` (R3). On its own it replaces the p (`refit_replaces = all`), so its type I error can be read one feature at a time | binary, tte | all |
+| `acat` | adds the Cauchy combinations `acat` (shared + each kept background) and `primary` (shared + joint); every p is capped at 1 - 1e-15 first | all | la |
+| `melded` | the single integrated correction: model variance (per-group residual variance only when rule R6 fires, Brown-Forsythe p < `groupvar_p` = 0.01), ONE genotype-side saddlepoint with individual (la: individual and local) frequencies and related pairs, R2 / R3 refits reported beside the scan p, and in la the `acat` / `primary` rows. Where no rule fires it gives base's p exactly | all | all |
 | `double` | deliberate double count (negative control): melded, then the deviation divided again by the variance ratio | all | all |
+| `lagakos` | TEST option, off by default, no registry id: martingale-residual score with the genotype-side variance given the allele count, R1 saddlepoint on top | tte | all |
+
+The ladder labels (R0 base, R1 +spa, R2 +spamix, R3 +spamixlocal, R4 +spagrm, R5 small-sample fixes = gatevar,
+groupvar, firth, R6 melded; add-ons acat and robust; test lagakos; control double; T and IC not built) live in
+`lib/rungs.tsv` and nowhere else; the report reads them from there.
 
 Each correction is a separate id, and `melded` combines them once. Each part of melded drops out on its own when it
 does not apply:
-- no relatives: no pairs term;
+- no relatives: no pairs term and no genotype-side variance (base's model variance);
 - one background: no local frequency;
-- quantitative traits: no Firth step.
+- quantitative traits: no Firth step;
+- equal residual variance by group (R6 does not fire): one residual variance;
+- mega / stratified time to event: the GATE projection is skipped (`var=plain`), because the melded p there comes
+  from the model variance with tau = 0 or from the genotype side; local-ancestry melded keeps it.
 
 Nothing is corrected twice, except in `double`, which exists to show what a double count looks like.
 
@@ -86,6 +114,7 @@ Every rule's cutoff is an argument, and the `rule_*` columns say whether the rul
 - R2 `firth_events`;
 - R3 `refit_p`;
 - R5 `bg_min_count`;
+- R6 `groupvar_p`;
 - the `mac_min` gate.
 
 The sweeps in `lib/sweeps.tsv` rerun the engine ids at other cutoffs (`#c0` ... `#b10` method suffixes).
@@ -113,33 +142,60 @@ reference the new engine has to beat.
 | `meta.re2@<strat method>` | Han-Eskin RE2. The p uses the exact null for the number of strata; `p_base` is the paper's asymptotic mixture |
 | `meta.megare2@<strat method>` | the pooled total-dose statistic + RE2's heterogeneity part, plus a Cauchy combination of the mega p and the Q p |
 | `meta.mrmega@<strat method>` | MR-MEGA program, `min(3, k - 3)` axes |
-| `mega.hetjoint` | one pooled null; per-group scores; `mega_main`, `mega_het`, `mega_joint = main + het`, and `acat` |
+| `mega.hetjoint` | one pooled null with one residual variance per ancestry group (quant / mrd, iterative weighted least squares, on by default); per-group scores; `mega_main`, `mega_het`, `mega_joint = main + het`, and `acat`. Time to event takes delayed entry |
 
 ## Stubs and known gaps
 
-- **No null-model cache.** Every engine id fits its own null model, so a time-to-event replicate fits the same
-  `coxme` null up to 27 times. At stage-1 sizes this is most of the study's cost (see Cost, below).
-- **Four "FAIL: inflated" tiles in the tiny5 scoreboard.** These are `eng.la.spagrm` time to event (fam_share block),
-  `mega.hetjoint` time to event (special 1), and `meta.fe@cmp.plink2.strat` and `ref.today.la` on the MRD-like trait
-  (special 2). Each comes from 2 x 2 replicates at n = 300 or 600 and is read at 0.05 or 0.01, so it is noise-level
-  evidence. Watch for them in the smoke run. plink2 and today's engine have no relatedness term, so their failure
-  is expected wherever relatives are present.
-- **`mega.hetjoint` ignores features.** It is a plain score test. Its registry argument `features=melded` is not
-  used: there is no saddlepoint and no Firth step.
+- **`mega.hetjoint` ignores features.** It is a plain score test (now with per-group residual variance). Its
+  registry argument `features=melded` is not used: there is no saddlepoint and no Firth step.
 - **GENESIS as the engine's null backend is not wired** (`backend = "genesis"` stops with that message). GENESIS runs
-  only as a comparator.
+  only as a comparator, and now gets the stratum GRM as a sparse matrix.
 - **`spa` (the trait-side saddlepoint) reaches 1-df tests only.** It does not correct `joint`. `het` has no
   saddlepoint in any feature set.
-- **`double` is a weak negative control for binary and time to event.** The extra division moves those p-values
-  little at this size, so a pass there does not prove the control works.
 - **The Cox frailty fallback is not coxme.** When `coxme` is missing, the plain-R fit's variance component differs
   from coxme's on test data. Rows say `null=fallback`.
 - **The binary refit has no relatedness term.** The exact refit at hits uses `glm` / Firth without the GRM, and the
   row says `refit=no_rel`. Time to event gets `coxme` when installed.
+- **Delayed entry is honoured by the engine and `mega.hetjoint` only.** The exact refit in `bin/` cannot take entry,
+  so with entry it is skipped (`refit=skipped_entry`); the comparators and `ref.today.la` analyse entry-time data
+  without left truncation.
+- **Interval censoring is simulated but not analysed.** `visit_detection` writes `tte_left__r<r>`; no method reads
+  it (the `IC` add-on of `lib/rungs.tsv` has present = 0), so every method takes the visit time as an exact event
+  time. A cell with `visit_detection` on measures what that costs; it does not test an interval-censored method.
+- **`lagakos` is a test option only**: no registry id, never run by the chain, not checked against a published
+  implementation.
+- **`robust` is asymptotic**: HC1 only, no saddlepoint.
 - Families of three or more enter the genotype CGF as a sum over related pairs (exact for pairs only).
-- Haplotype dosages are read, but the genotype CGF is Bernoulli: not checked with imputed dosages.
+- Haplotype dosages are read, but the genotype CGF is Bernoulli: not checked with imputed dosages. The simulated
+  dosages are calibrated (E[true dose | dosage] = dosage), which is now tested.
 - REGENIE time to event in toy-sized strata: see the comparator table. The wrapper drops background markers that are
   monomorphic in a stratum before step 1; the non-convergence is REGENIE's own result and is recorded as a failure.
+
+### Expected behaviour that is not a fault
+
+These came out of the 17 Dec verification. They are properties of the methods or of the simulated traits; read the
+report with them in mind.
+
+- **`double` is a weak negative control for time to event, and its direction depends on the trait** (verifier S5).
+  With frailty-model residuals the relatives' variance ratio is about 1, so for time to event `double` gives almost
+  melded's p. For quantitative traits it is inflated, not conservative (the residual already anti-correlates
+  relatives); for binary it is mildly deflated. A pass of `double` for time to event does not show the study can
+  see a double count; read the control on the quantitative and MRD-like traits.
+- **The MRD-like trait is heteroscedastic by ancestry** (verifier S7). Its near-zero threshold makes the variance
+  depend on ancestry whenever `baseline_anc > 0`, so every homoscedastic model-based test (base, plink2, REGENIE,
+  today's engine) is somewhat inflated there (about 0.068 at 0.05 at `baseline_anc` 1.5) with truly null variants.
+  It is the situation `groupvar`, `robust` and melded's R6 are for, not a leak of genetic effect.
+- **Time-to-event base with relatives is strongly conservative** (verifier S8: about 0.025 at 0.05, lambda 0.73,
+  with the fallback frailty null). Every feature-versus-base power comparison for time to event with relatives is
+  tilted against base; compare features with each other there, or use power at matched type I error
+  (`power_matched.tsv`).
+- **Local-mode `spagrm` alone is inflated on a background whose frequency differs** (verifier S10). It uses the
+  pooled frequency; `spamixlocal` and melded are the methods for that situation. Read it as the situation working,
+  not as a SPAGRM failure.
+- **Binary and time-to-event effects are scored against the marginal truth** (verifier S9, fixed). Logistic and Cox
+  effects are not collapsible: `truth.tsv` keeps the conditional `beta` and adds `beta_marginal` (from one large
+  draw of the same generator); `effect.tsv` and rule 4 use it, and `effect_truth.tsv` says which column each block
+  used.
 
 ## Not done or not verified
 
@@ -148,71 +204,53 @@ reference the new engine has to beat.
 - The eight comparators listed above as not installed have never been started.
 - No result of the study yet. `tiny5` checks the plumbing; the smoke run measures cost; stage 1 is the first run
   whose numbers mean anything.
-- CPU-hour estimates for smoke and stage 1 are extrapolations from the tiny run (below). The smoke run's
-  `record/timing.tsv` replaces them (`--timing`).
+- CPU-hour estimates for smoke and stage 1 are extrapolations from the tiny run and one n = 1,200 probe (below).
+  The smoke run's `record/timing.tsv` replaces them (`--timing`).
+- Open decisions from the 17 Dec round, for the owner:
+  - melded's per-group residual variance by a rule (R6, `groupvar_p`) or always fitted, as one paper of the
+    literature review does;
+  - the ladder's R1-R6 labels share names with the rule columns R1-R6 (`rule_*`); rename one of them;
+  - the 17 Dec literature items not built in this round (Kendall's tau for relatives' dependence, F09b, the d4-d6
+    read-outs), and whether mode A gets the level-2 claims of `claims.tsv`.
+- Runs made before this round: meta tasks done before the O5 fix carry no record of the analyse files they read, so
+  `--resume` reruns them once. A grid edited by hand now stops `--resume` (O4) instead of being ignored.
 
-## Cost: measured on tiny5, extrapolated
+## Cost: measured after the null cache, extrapolated
 
-Measured on one machine (4 cores, R 4.5, `coxme` installed, so time-to-event nulls are `coxme` frailty fits).
-CPU seconds, not wall: other work shared the machine.
+Measured on one shared machine (4 cores, R 4.5, `coxme` installed). CPU seconds, not wall: other work shared the
+cores, and wall ran 1.9 to 2.5 times CPU.
 
-**The tiny5 run.** 5 cells, 10 datasets (2 replicates each), 64 tasks, 12 min 6 s wall on 4 workers, 29 min 26 s
-user CPU. Analyse tasks by group (CPU s summed over the 10 datasets): engine_A 492, engine_B 685, cmp_r 100,
-cmp_ext 134; meta 77; simulate 20.
+**The probe** (the centre cell at n = 1,200, 150 tested variants, 2 replicates, through the chain; the same probe as
+before the cache): engine_A 812 -> **208 CPU s** (-74 %), engine_B 1,088 -> **502 CPU s** (-54 %). engine_B keeps
+more because mode B's cost is the genotype-side saddlepoint per variant, which the cache does not touch. Simulate
+went from 2 to 41 CPU s because of the marginal-truth draw (200,000 people); it is computed once per cell and cached
+beside the blocks. Comparators and meta are unchanged (cmp_r 30, cmp_ext 18, meta 11 CPU s).
 
-**Cost of one engine call** (`run_gwas()` on one dataset, one replicate). The fixed part is measured with 10 tested
-variants and the per-variant slope from 10 versus all tested variants:
+**The tiny5 run** (5 cells, 10 datasets; CPU s summed over the datasets): engine_A 492 -> 354, engine_B 685 -> 588,
+simulate 20 -> 443 (the marginal-truth draw, once per cell). At n = 300 the null fit is cheap, so the cache saves
+less than at n = 1,200.
 
-| call | n = 1,200 (150 tested) | n = 4,000 (220 tested) |
-|---|---|---|
-| mode A stratified, quantitative, melded | 0.54 s + 0.0018 s / variant | 0.45 s + 0.0093 s / variant |
-| mode A stratified, binary, melded | 0.31 s + 0.0021 s / variant | 0.36 s + 0.0072 s / variant |
-| mode B, quantitative, melded | 0.32 s + 0.0092 s / variant | 0.34 s + 0.036 s / variant |
-| mode B, binary, melded | 0.52 s + 0.036 s / variant | 0.79 s + 0.150 s / variant |
-| base (no genotype-side saddlepoint), any mode, quant / binary | under 0.002 s / variant | 0.0006–0.002 s / variant |
-| time to event, mode A stratified, any features | 4.7 s, flat in variants | 89–97 s, flat in variants |
-| time to event, mode B and mode A mega | about 40 s, flat | not measured; 40 s x 18.9 (the stratified ratio) = about 760 s |
+**Per replicate at n = 4,000.** Before the cache it cost about 18,000 CPU s, 84 % of it time to event, because each
+of the 27 time-to-event engine ids fitted its own `coxme` null. With the probe's measured savings (engine_A x 0.26,
+engine_B x 0.46) it is about 6,800 CPU s. The savings grow with n (the null fit grows about as n^2.4, the
+per-variant work about as n^1.2), so 6,800 s is the upper end and the earlier "null fitted once" estimate of about
+4,400 s the lower end.
 
-Two facts drive everything:
-- **The time-to-event null is refitted on every call.** The engine has no null-model cache, so each of the 27
-  time-to-event engine ids per replicate (17 in engine_A, 11 in engine_B with `ref.today.la`) fits its own `coxme`
-  null. That fit grows about as n^2.4 (4.7 s to 89 s from n = 1,200 to 4,000).
-- **The genotype-side saddlepoint in mode B** (spamix, spamixlocal, spagrm, melded, double) costs 0.15 s per variant
-  for binary traits at n = 4,000, growing about as n^1.2.
+**Smoke** (6 cells; the design plans from `chain/timing_reference.tsv`, now the post-cache rows): the dry run prints
+**about 163 CPU-hours** (257 before the cache), slowest task c00003 engine_B about 17.4 h with one replicate per
+dataset. These are scaled from wall seconds of a shared machine, so they are on the high side.
 
-Check against measured tasks (the probe cell: centre settings at n = 1,200, 150 tested, 2 replicates, run through
-the chain): engine_A used 812 CPU s where the call costs above predict 765 s; engine_B used 1,088 CPU s where they
-predict 982 s. Time to event was 94 % and 96 % of the two tasks' call time.
+**Stage 1** (177 cells x 20 datasets x 10 replicates; engines dominate):
+- extrapolated from the per-replicate cost above: **about 50,000 to 75,000 CPU-hours** (it was about 190,000);
+- the planner with `--timing chain/timing_reference.tsv` prints about 438,000 CPU-hours. That figure is wall-based
+  (inflated about 2x here) and sizes every dataset to one replicate, so each of 35,400 datasets pays its own
+  start-up, simulation and per-task floor: a ceiling, not an estimate;
+- **the two n = 10,000 cells (c00171, c00172) still do not fit a 48-hour partition**: one replicate of engine_B is
+  about 106 h and of engine_A about 55 h by the reference timing (136 h before the cache). The planner stops before
+  submitting and names them. Run them on a partition with longer jobs, leave them out of stage 1, or measure them
+  in the smoke run first (the smoke design has two n = 10,000 cells for that).
 
-**Per replicate at n = 4,000 with 2,020 tested variants (stage 1's centre)**, ids counted from `lib/registry.tsv`,
-saddlepoint-type ids at the melded cost, the others at the base cost:
-- mode A, quantitative and MRD-like: 2 x 172 s; binary 131 s; time to event 8 x 93 + 8 x 760 + 93 = 6,917 s;
-- mode B, quantitative and MRD-like: 2 x 390 s; binary 5 x 303 + 5 x 3.2 = 1,531 s; time to event 11 x 760 = 8,360 s;
-- total about 18,000 s = 5.0 CPU hours per replicate, 84 % of it time to event.
+The smoke run's `record/timing.tsv` replaces every number here (`--timing`).
 
-Other sizes are scaled as n^2.4 for the time-to-event part and n^1.2 for the rest (factors from the two measured
-sizes; an assumption, not measured at 1,000, 2,000, 7,000 or 10,000).
-
-**Smoke** (6 cells: three at n = 4,000, one at 1,000, two at 10,000; 1,020 tested; 2 replicates; no sweeps):
-- n = 4,000: 3 cells x 2 x 16,600 s = 99,700 s;
-- n = 1,000: 2 x 790 s = 1,600 s;
-- n = 10,000: 2 cells x 2 x 146,000 s = 585,600 s;
-- total about 687,000 s = **about 190 CPU hours**, against the 36 the chain prints from its default times.
-- **The n = 10,000 cells will not fit the default time limits**: engine_B there needs about 2 x 78,000 s = 43 hours
-  and engine_A about 35 hours against `--time 4:00:00`. Either cache the null (below) or give those arrays more time
-  by hand before the smoke run.
-
-**Stage 1** (168 cells x 20 datasets x 10 replicates = 200 replicates per cell; 2,020 tested; engines only):
-- 162 cells at n = 4,000: 162 x 200 x 18,000 s = 161,800 CPU hours;
-- n = 1,000 / 2,000 / 7,000: 58 / 223 / 3,611 CPU hours;
-- 3 cells at n = 10,000: 25,100 CPU hours;
-- total **about 190,000 CPU hours**, plus the cutoff sweeps on the centre and special cells (not counted), against
-  the 20,550 printed from default times.
-- With the null model fitted once per trait, replicate and pooling (3 time-to-event fits per replicate instead of 27;
-  not built), the n = 4,000 replicate drops to about 4,400 s and stage 1 to **about 47,000 CPU hours**.
-
-Comparators, meta, simulation and summaries are small next to this: in the probe cell they took 18, 30, under 10
-and under 10 CPU s. The smoke run's `record/timing.tsv` replaces every number here (`--timing`).
-
-**Recommendation before stage 1:** cache the null model inside a task (same dataset, trait, replicate, pooling and
-null-relevant features), and decide whether stage 1 needs 10 replicates per dataset for the time-to-event trait.
+**Recommendation before stage 1:** run smoke, plan stage 1 with its timing, and decide the n = 10,000 cells and
+whether the time-to-event trait needs 10 replicates per dataset.

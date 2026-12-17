@@ -5,7 +5,7 @@ MRD-like trait, binary, time to event), in both modes (A: ancestry-stratified th
 ancestry, any K from 2 to 7 backgrounds):
 
 - does each correction (saddlepoint, SPAmix, SPAmix-local, SPAGRM, GATE-style Cox variance, variance per ancestry
-  group, Firth, the Cauchy combination) help where it is meant to and cost nothing where it is not, **one at a time**;
+  group, sandwich variance, Firth, the Cauchy combination) help where it is meant to and cost nothing where it is not, **one at a time**;
 - does the **one integrated ("melded") correction** control false positives and keep power everywhere, while the
   deliberate double count fails;
 - how does the engine compare with REGENIE, SAIGE, GATE, SPACox, gwasurvivr, plink2, GENESIS, GMMAT, fastGWA,
@@ -14,8 +14,12 @@ ancestry, any K from 2 to 7 backgrounds):
   or mega alone without more false positives.
 
 Simulated data only. Status: every stage runs end to end on the local backend (the `tiny5` design), and the Slurm
-chain passes its dry runs and stub tests. It has not yet run on a cluster. What each method id does today, and which
-parts are still stubs, is listed in `docs/methods/SIMSTUDY_STATUS.md`.
+chain passes its dry runs and stub tests. It has not yet run on a cluster. The engines share one null-model fit per
+dataset, trait and replicate (memory and a per-dataset disk cache), which cut the engines' cost by half to three
+quarters. What each method id does today, which parts are still stubs, which results are expected behaviour rather
+than faults (the weak time-to-event negative control, the heteroscedastic MRD-like trait, the conservative
+time-to-event base with relatives, local SPAGRM on a differing background), and the cost estimates are in
+`docs/methods/SIMSTUDY_STATUS.md`.
 
 ```
 grid_factors.tsv --make_grid--> grid.tsv  (centre + one factor at a time + chosen interactions)
@@ -97,7 +101,9 @@ SMOKE=<the smoke run directory>
 bash simstudy/chain/submit_chain.sh --preset stage1 --timing "$SMOKE/record/timing.tsv" --dry-run
 ```
 
-Read the planned task count and CPU-hours. If they fit your allocation, submit:
+Read the planned task count and CPU-hours. If they fit your allocation, submit. The planner reads the partition's
+time and memory limits and stops, naming the cells, when one replicate of a task cannot fit (the two n = 10,000
+cells of stage 1 need more than 48 hours per replicate by the reference timing):
 
 ```bash
 bash simstudy/chain/submit_chain.sh --preset stage1 --timing "$SMOKE/record/timing.tsv"
@@ -113,7 +119,7 @@ bash simstudy/chain/submit_chain.sh --resume --out <run directory>
 What comes back: `<run>/summary/*.tsv`, `<run>/plots/*.png`, `<run>/report/REPORT.md` and `<run>/record/`, which holds
 the jobs, timings, failures and software versions.
 
-**Without Slurm (one machine, about 10 minutes on 4 cores).** The `tiny5` design runs five small cells through every
+**Without Slurm (one machine, about 15 to 20 minutes on 4 cores).** The `tiny5` design runs five small cells through every
 stage:
 
 ```bash
