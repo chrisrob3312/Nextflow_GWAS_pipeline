@@ -202,5 +202,23 @@ for (nm in names(SS_SUMMARY_SPECS)) ss_fwrite(as.data.table(setNames(replicate(l
 ok(identical(ss_validate_summary_dir(sd_), character(0)), "summary tables with the contract's columns validate")
 ss_fwrite(data.table(a = 1), file.path(sd_, "power.tsv")); ok(any(grepl("power.tsv: columns", ss_validate_summary_dir(sd_))), "caught: a summary table with other columns")
 
+# --- the Cauchy combination (ss_cauchy; engine eng_acat and comparators cmp_cauchy are this function) ---
+rel <- function(a, b) abs(a / b - 1)
+cc <- ss_cauchy(rbind(c(1, 1e-10, NA, NA), c(1, 5e-8, NA, NA), c(1, 1, 1, 1e-8), c(1, 1, 1, 1), c(1, NA, NA, NA)))
+ok(rel(cc[1], 2e-10) < 1e-3, sprintf("ss_cauchy(c(1, 1e-10)) = %.3g: a p of 1 does not swamp the hit (about 2 x 1e-10, the 2-term Cauchy dilution)", cc[1]))
+ok(rel(cc[2], 1e-7) < 1e-3, sprintf("ss_cauchy(c(1, 5e-8)) = %.3g (about 1e-7)", cc[2]))
+ok(rel(cc[3], 4e-8) < 1e-3, sprintf("ss_cauchy(three 1s and 1e-8) = %.3g (about 4 x 1e-8)", cc[3]))
+ok(abs(cc[4] - 0.99) < 1e-12 && abs(cc[5] - 0.99) < 1e-12, "ss_cauchy: an all-1 row (and a single p of 1) gives 0.99 = 1 - SS_CAUCHY_EPS, never above 1")
+ok(identical(ss_cauchy(rbind(c(0.995, 1e-10))), ss_cauchy(rbind(c(1, 1e-10)))) && ss_cauchy(rbind(c(0.98, 1e-10))) < ss_cauchy(rbind(c(0.99, 1e-10))),
+   "ss_cauchy: every p above 0.99 enters as 0.99 (truncation), below it as itself")
+ok(abs(ss_cauchy(rbind(c(0.03, 0.03))) - 0.03) < 1e-12 && abs(ss_cauchy(rbind(c(0.01, NA))) - 0.01) < 1e-12 && is.na(ss_cauchy(rbind(c(NA_real_, NA_real_)))) &&
+   ss_cauchy(rbind(c(0, 1))) == 0 && ss_cauchy(rbind(c(1e-300, 0.5))) > 0 && ss_cauchy(rbind(c(1e-300, 0.5))) < 1e-299,
+   "ss_cauchy: equal p stay, NA left out (a row of NA gives NA), any p = 0 gives 0, tiny p do not underflow")
+ok(abs(ss_cauchy(rbind(c(1e-16, 0.5))) - 2e-16) / 2e-16 < 1e-3 && abs(ss_cauchy(rbind(c(2e-15, 0.5))) - 4e-15) / 4e-15 < 1e-3, "ss_cauchy: the tail form below 1e-15 and tan() above it agree at the switch")
+set.seed(11); Uc <- matrix(runif(3e5 * 3), ncol = 3); pc <- ss_cauchy(Uc)
+lim3 <- function(a, n) stats::qbinom(c(5e-4, 1 - 5e-4), n, a) / n
+ok(all(vapply(c(0.01, 0.001), function(a) { r <- mean(pc < a); l <- lim3(a, nrow(Uc)); r >= l[1] && r <= l[2] }, NA)),
+   sprintf("ss_cauchy is calibrated after the truncation: 300,000 rows of 3 independent uniforms give %.5f at 0.01 and %.5f at 0.001 (99.9 %% binomial limits)", mean(pc < 0.01), mean(pc < 0.001)))
+
 cat(sprintf("\n%d passed, %d failed\n", npass, nfail))
 quit(status = if (nfail) 1L else 0L)

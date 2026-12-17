@@ -78,10 +78,14 @@ saddlepoint changed the p, `se` is the p-consistent SE (`se=p` in `rule_other`).
 
 **(e) Mode B tests** for K backgrounds: `total` (total dose, no local-ancestry terms), `shared` (one effect for all
 backgrounds, local-ancestry terms in the model), `anc<k>` (a background's own effect, the others in the model),
-`joint` (K df; with a genotype-side saddlepoint it is the sum of the backgrounds' chi-squares, which are independent
-given local ancestry; `joint=sum|model` in `rule_other`), `het` (joint minus shared), and with `acat` / `melded`:
-`acat` = Cauchy(shared, each kept background) and `primary` = Cauchy(shared, joint). Every p entering a Cauchy
-combination is capped at 1 - 1e-15 first, so a p of exactly 1 no longer forces the combined p to 1.
+`joint` (K df: base's quadratic form U' V^-1 U of the kept backgrounds; with a genotype-side saddlepoint, on a row
+where a correction reached a background's p -- its saddlepoint fired (R1), or the subset uses the genotype-side
+variance (gvar=1) -- it is instead the sum of the backgrounds' corrected 1-df chi-squares, which are near-independent
+given local ancestry; every other row keeps the quadratic form, so with nothing fired the joint p equals base's bit
+for bit; `joint=model|sum` per row in `rule_other`), `het` (joint minus shared), and with `acat` / `melded`:
+`acat` = Cauchy(shared, each kept background) and `primary` = Cauchy(shared, joint). The Cauchy combination is
+`lib/util.R ss_cauchy()` (also the comparators' `cmp_cauchy()`): every p is truncated at 0.99 first (Song et al. 2023),
+so a p of 1 cannot swamp a small one (c(1, 1e-10) gives 2e-10; an all-1 row gives 0.99).
 
 **(f) Refit at hits**: `bin/tractor_model.R exact_refit()` (coxph / glm, Firth below `firth_events`). With relatives:
 coxme for time to event when installed (`refit=coxme`), otherwise the fixed-effects refit, and the row says

@@ -190,8 +190,9 @@ with `ss_write_results()`, read with `ss_read_results()`. Columns, in this order
 
 Test names (`SS_TEST_REGEX`): `total` (1-df total dose), `shared` (1-df shared effect, local ancestry adjusted),
 `anc1`..`anc7` (1-df, background k), `joint` (K-df), `het` (heterogeneity across backgrounds, or Cochran's Q across
-strata), `acat` (Cauchy of the joint and per-background tests; every p is capped at 1 - 1e-15 before a Cauchy
-combination, in the engine and in the comparators' `cmp_cauchy()`), `primary` (a method's own headline p when it is none
+strata), `acat` (Cauchy of the joint and per-background tests; one implementation, `lib/util.R ss_cauchy()`, behind the
+engine's `eng_acat()` and the comparators' `cmp_cauchy()`: every p is truncated at 0.99 first, so a p of 1 cannot
+swamp a small one), `primary` (a method's own headline p when it is none
 of these), `fe`, `re2`, `mrmega`, `mrmega_het_anc`, `mrmega_het_res`, `mega_main`, `mega_het`, `mega_joint`,
 `mega_re2`. Row key: (`cell_id`, `block`, `rep`, `method_id`, `trait`, `analysis`, `stratum`, `variant_id`, `test`).
 

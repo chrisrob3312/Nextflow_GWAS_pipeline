@@ -16,8 +16,9 @@
 #   (e) mode B tests for K backgrounds                 total, shared, anc<k>, joint, het, acat, primary
 #   (f) Firth / exact refit at hits                    bin/tractor_model.R exact_refit()
 # Reused from bin/tractor_model.R (sourced, not copied): se_from_p, mac_minor, ginv_sym, exact_refit (coxph / glm / Firth
-# fitters), spa_prepare + cgf_emp + cgf_binom + spa_two_sided (the trait-side saddlepoints of feature 'spa'), acat (the
-# formula of eng_acat). Nothing in bin/ was changed.
+# fitters), spa_prepare + cgf_emp + cgf_binom + spa_two_sided (the trait-side saddlepoints of feature 'spa'). The Cauchy
+# combination is lib/util.R ss_cauchy() (bin/ acat()'s formula, plus a truncation of p at 0.99 that bin/ acat() does not
+# have). Nothing in bin/ was changed.
 # ---------------------------------------------------------------------------------------------------------------------
 if (!exists("SS_ROOT")) stop("source simstudy/lib/ss_lib.R first (it defines SS_ROOT and SS_REPO)")
 local({
@@ -76,21 +77,10 @@ eng_plan <- function(features, type, pooling) {
     p
 }
 
-# Cauchy combination over the columns of a matrix of p-values, row by row (bin/tractor_model.R acat(), same formula;
-# NA entries are left out; a row with no p gives NA). S10: every p is capped at 1 - 1e-15 first, so a p of exactly 1
-# (a capped saddlepoint can give one) enters as a large negative term instead of forcing the combined p to 1 (the
-# ACAT package's rule, which bin/ acat() keeps); any p = 0 still gives 0.
-ENG_ACAT_PMAX <- 1 - 1e-15
-eng_acat <- function(P) {
-    P <- as.matrix(P); P[!is.na(P) & P > ENG_ACAT_PMAX] <- ENG_ACAT_PMAX; ok <- !is.na(P); n <- rowSums(ok)
-    small <- ok & P < 1e-16; big <- ok & !small
-    Tn <- rowSums(ifelse(big, tan((0.5 - ifelse(big, P, 0.5)) * pi), 0)) + rowSums(ifelse(small, 1 / ifelse(small, P, 1) / pi, 0))
-    Tn <- Tn / pmax(n, 1)
-    out <- ifelse(Tn > 1e15, (1 / Tn) / pi, stats::pcauchy(Tn, lower.tail = FALSE))
-    out[rowSums(ok & P == 0) > 0] <- 0
-    out[n == 0] <- NA_real_
-    out
-}
+# Cauchy combination over the columns of a matrix of p-values, row by row: ss_cauchy() in lib/util.R, the one
+# implementation the engine, the comparators (cmp_cauchy) and the meta layer share. Every p is truncated at
+# 1 - SS_CAUCHY_EPS (0.01) first, so a p of 1 cannot swamp a small one (c(1, 1e-10) gives 2e-10, not 1); see ss_cauchy().
+eng_acat <- function(P) ss_cauchy(P)
 
 # rule R6: Brown-Forsythe test of equal residual spread across the ancestry groups (median-centred, so the zero-heavy
 # MRD-like trait does not trip it by skewness alone), on the marginal residuals y - X beta of the common-variance null.
@@ -305,7 +295,7 @@ ss_engine <- function(ds, trait, mode, args) {
     ev_tot <- cev(G, 2, minor_alt)
     # ---- (b) the score and its model variance, all variants at once ----
     T1 <- list()                                                                 # the 1-df tests: U, V, beta, se, mac, ev, usable
-    PG <- NULL; zs <- NULL; extra <- rep("", B)
+    PG <- NULL; zs <- NULL; extra <- rep("", B); gvar <- FALSE
     if (!la) {
         PG <- st$proj(G); Ut <- as.numeric(crossprod(G, r)); Vt <- colSums(G * PG)
         T1$total <- list(U = Ut, V = Vt, beta = Ut / Vt, se = 1 / sqrt(Vt), mac = mac, ev = ev_tot, ok = testable & Vt > 0)
@@ -399,13 +389,23 @@ ss_engine <- function(ds, trait, mode, args) {
     if (la) {
         P1 <- vapply(seq_len(K), function(k) { x <- T1[[paste0("anc", k)]]; ifelse(x$ok & !x$fail, x$p, NA_real_) }, numeric(B)); dim(P1) <- c(B, K)
         jp_model <- ifelse(nk > 0, stats::pchisq(jstat, nk, lower.tail = FALSE), NA_real_)
-        if (plan$joint == "sum") {                                                 # independent given local ancestry: chi-squares add
+        if (plan$joint == "sum") {
+            # The 'sum' form adds the kept backgrounds' (corrected) 1-df chi-squares, an approximation (each anc<k> is
+            # conditional on the others, so they are near-independent, not exactly). It is used ONLY on a row where a
+            # correction reached the per-background p: a background's saddlepoint fired (R1), or the whole subset uses
+            # the genotype-side variance (gvar=1: related pairs with a pair-modelling feature, or lagakos). On every
+            # other row each anc<k> p IS base's normal p, so the joint p is base's own quadratic form U' V^-1 U on nk df
+            # (jp_model), bit for bit; rule_other says which form a row got (joint=model|sum). This is the 1-df rule
+            # S1 (normal p below the cutoff, saddlepoint above it, as SPACox / SAIGE do) carried to the K-df test.
             anyfail <- rowSums(vapply(seq_len(K), function(k) T1[[paste0("anc", k)]]$fail, logical(B)) |> matrix(B, K)) > 0
             js <- rowSums(ifelse(is.na(P1), 0, stats::qchisq(pmax(P1, 1e-300), 1, lower.tail = FALSE)))
-            jp <- ifelse(nk > 0 & !anyfail, stats::pchisq(js, nk, lower.tail = FALSE), NA_real_)
             jfired <- rowSums(vapply(seq_len(K), function(k) T1[[paste0("anc", k)]]$fired, logical(B)) |> matrix(B, K)) > 0
-            multi$joint <- list(stat = js, df = nk, p = jp, p_base = jp_model, fired = jfired, status = ifelse(nk == 0, "not_applicable", ifelse(anyfail, "failed:spa_no_root", "ok")))
-        } else multi$joint <- list(stat = jstat, df = nk, p = jp_model, p_base = jp_model, fired = NULL, status = ifelse(nk == 0, "not_applicable", "ok"))
+            use_sum <- jfired | isTRUE(gvar)
+            anyfail <- anyfail & use_sum
+            jp <- ifelse(nk > 0 & !anyfail, ifelse(use_sum, stats::pchisq(js, nk, lower.tail = FALSE), jp_model), NA_real_)
+            multi$joint <- list(stat = ifelse(use_sum, js, jstat), df = nk, p = jp, p_base = jp_model, fired = jfired, form = ifelse(use_sum, "sum", "model"),
+                                status = ifelse(nk == 0, "not_applicable", ifelse(anyfail, "failed:spa_no_root", "ok")))
+        } else multi$joint <- list(stat = jstat, df = nk, p = jp_model, p_base = jp_model, fired = NULL, form = "model", status = ifelse(nk == 0, "not_applicable", "ok"))
         multi$het <- list(stat = hstat, df = nk - 1, p = ifelse(nk > 1, stats::pchisq(hstat, pmax(nk - 1, 1), lower.tail = FALSE), NA_real_), fired = NULL,
                           status = ifelse(nk > 1, "ok", "not_applicable"))
         multi$het$p_base <- multi$het$p
@@ -466,7 +466,7 @@ ss_engine <- function(ds, trait, mode, args) {
             if (a$refit_replaces == "all") p[got & ok] <- x$refit_p[got & ok] }
         rows[[t]] <- ss_result(variant_id = vid, test = t, p = p, stratum = st$stratum, df = x$df, stat = x$stat, p_base = ifelse(ok, x$p_base, NA_real_), n = n, mac = mac,
                                mac_events = ev_tot, rule_spa = if (is.null(x$fired)) NA_integer_ else as.integer(x$fired), rule_firth = rf, rule_refit = rr,
-                               rule_other = paste0(st$tag, note, if (t == "joint") paste0(";joint=", plan$joint)), status = x$status)
+                               rule_other = paste0(st$tag, note, if (t == "joint") paste0(";joint=", x$form)), status = x$status)
     }
     data.table::rbindlist(rows, use.names = TRUE, fill = TRUE)
 }

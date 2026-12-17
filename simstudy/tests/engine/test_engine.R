@@ -56,10 +56,13 @@ if (section("linalg")) {
     check("blockinv: equals the dense inverse", max(abs(as.matrix(eng_blockinv(Matrix::forceSymmetric(Sm), c(1, 1, 1, 2, 3, 4, 4))) - solve(as.matrix(Sm)))) < 1e-10)
     Pm <- cbind(c(0.03, 0.2, NA, 1e-20), c(0.5, 0.01, NA, 0.3), c(NA, 0.7, NA, 1e-18))
     ref <- sapply(1:4, function(i) { x <- Pm[i, !is.na(Pm[i, ])]; if (length(x)) acat(x) else NA })
-    check("eng_acat: row-wise Cauchy combination equals bin/tractor_model.R acat(), NA entries left out", isTRUE(all.equal(eng_acat(Pm), ref, tolerance = 1e-10)))
-    pc <- eng_acat(rbind(c(1e-300, 1), c(1e-20, 1), c(1, 1), c(0.3, 1 + 1e-12), c(0, 1)))
-    check("S10: eng_acat caps p at 1 - 1e-15 before combining: a p of 1 no longer forces 1 (1e-300 with 1 stays tiny, 1e-20 with 1 stays below 1e-6), two 1s give ~1, a p of 0 still gives 0",
-          pc[1] < 1e-299 && pc[1] > 0 && pc[2] < 1e-6 && pc[3] > 1 - 1e-12 && pc[3] <= 1 && is.finite(pc[4]) && pc[4] > 0.5 && pc[5] == 0, fmt(pc))
+    check("eng_acat: row-wise Cauchy combination equals bin/tractor_model.R acat() where every p is below 0.99, NA entries left out", isTRUE(all.equal(eng_acat(Pm), ref, tolerance = 1e-10)))
+    pc <- eng_acat(rbind(c(1, 1e-10), c(1, 5e-8), c(1, 1), c(0.3, 1 + 1e-12), c(0, 1), c(1e-300, 1)))
+    check("eng_acat truncates every p at 0.99 (ss_cauchy): c(1, 1e-10) ~ 2e-10, c(1, 5e-8) ~ 1e-7, two 1s give 0.99, p = 0 gives 0, 1e-300 with 1 stays tiny",
+          abs(pc[1] / 2e-10 - 1) < 1e-3 && abs(pc[2] / 1e-7 - 1) < 1e-3 && abs(pc[3] - 0.99) < 1e-12 && pc[4] > 0.5 && pc[4] < 1 && pc[5] == 0 && pc[6] < 1e-299 && pc[6] > 0, fmt(pc))
+    if (!exists("cmp_cauchy")) sys.source(file.path(SS_ROOT, "comparators", "tractor.R"), envir = globalenv())
+    Pg <- rbind(Pm, c(1, 1e-10, NA), c(1, 1, 1e-8), c(1, 1, 1), c(1e-16, 0.5, NA), c(2e-15, 1, 0.999), c(0.99, 0.991, 0.5))
+    check("eng_acat and the comparators' cmp_cauchy are the same function: identical on a grid with NA, 1, near-1 and sub-1e-15 p", identical(eng_acat(Pg), cmp_cauchy(Pg)))
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -150,12 +153,12 @@ if (section("reduce")) {
     p_1 <- eng_spa_two_sided(eng_cgf_chunk(Wm, Qm, NULL, 1L, Tg, pairs = eng_pairs(ibd1, 1:n, smp)), s)$p
     check("CGF: pairs that share with probability ~0 give the independent saddlepoint p", max(abs(log(p_0) - log(p_ind))) < 1e-5, fmt(max(abs(log(p_0) - log(p_ind)))))
     check("CGF: real sib pairs change the p (the pair term is not a no-op)", max(abs(log(p_1) - log(p_ind))) > 1e-3)
-    # S1: melded (and every genotype-side feature) reduces EXACTLY to base where no rule fires: nobody related, fst 0,
+    # S1: melded (and every genotype-side feature, the double-count control included) reduces EXACTLY to base where no rule fires: nobody related, fst 0,
     # |z| below spa_cutoff -> the same p as base, rule_spa 0, gvar=0 (and for a quantitative trait groupvar=0)
     dsC <- eng_test_dataset(dsdir("clean"), n = 800, K = 3, m = 200, maf = c(0.05, 0.5), fst = 0, seed = 4)
     for (md in c("mega", "local")) for (tr in c("quant", "binary", "tte")) {
         b <- run_gwas(dsC, tr, 1, md, "base")
-        for (f in c("melded", if (md == "local") c("spamix", "spamixlocal", "spagrm") else c("spamix", "spagrm"))) {
+        for (f in c("melded", if (md == "local") c("spamix", "spamixlocal", "spagrm", "double") else c("spamix", "spagrm"))) {
             m <- run_gwas(dsC, tr, 1, md, f); mm <- merge(b, m, by = c("variant_id", "test"), suffixes = c(".b", ".m"))
             q <- mm[status.b == "ok" & abs(stat.b) < 2 & test %in% c("total", "shared", paste0("anc", 1:3))]
             fired <- mm[status.m == "ok" & rule_spa.m == 1]
@@ -163,6 +166,15 @@ if (section("reduce")) {
                           md, tr, f, nrow(q), if (tr == "quant" && f == "melded") ", groupvar=0" else "", nrow(fired)),
                   nrow(q) > 100 && identical(q$p.b, q$p.m) && all(q$rule_spa.m == 0) && all(grepl("gvar=0", q$rule_other.m)) &&
                   (!(tr == "quant" && f == "melded") || all(grepl("groupvar=0", q$rule_other.m))) && all(abs(fired$stat.m) >= 2))
+            if (md == "local") {
+                # S1 for the K-df test: on a row where no background's saddlepoint fired (and gvar=0) the joint p is
+                # base's quadratic form, bit for bit (joint=model); the sum of chi-squares only where one fired (joint=sum)
+                j <- mm[test == "joint" & status.b == "ok" & status.m == "ok"]; j0 <- j[rule_spa.m == 0]; j1 <- j[rule_spa.m == 1]
+                check(sprintf("S1 clean cell, local, %s, %s: joint p identical to base at all %d rows where no background fired (joint=model), sum form at the %d where one did (joint=sum)",
+                              tr, f, nrow(j0), nrow(j1)),
+                      nrow(j0) > 50 && identical(j0$p.b, j0$p.m) && identical(j0$stat.b, j0$stat.m) && all(grepl("joint=model", j0$rule_other.m)) &&
+                      all(grepl("joint=sum", j1$rule_other.m)) && identical(j$p_base.b, j$p_base.m))
+            }
         }
     }
     # ... and the rule fires where it should: relatives present -> genotype-side variance (gvar=1); unequal spreads -> groupvar=1
@@ -280,7 +292,10 @@ if (section("rules")) {
     check("spa_skew_eps (R1): with the |z| rule out of reach, the skewness rule alone fires for some tests", sum(sk$rule_spa == 1, na.rm = TRUE) > 0 && sum(sk$rule_spa == 1, na.rm = TRUE) < sum(k1))
     sw <- run_gwas(dsR, "binary", 1, "local", "spamixlocal", spa_cutoff = "0")
     check("arguments given as text (the sweeps file) are read as numbers", identical(sw$p, s0$p))
-    check("the joint test of a genotype-side saddlepoint is the sum of its backgrounds' chi-squares (rule_other joint=sum), p_base keeps the model K-df test", all(grepl("joint=sum", s0[test == "joint"]$rule_other)) && all(!is.na(s0[test == "joint" & status == "ok"]$p_base)))
+    js9 <- s9[test == "joint" & status == "ok"]; bj <- b[test == "joint" & status == "ok"][match(js9$variant_id, variant_id)]
+    check("the joint test of a genotype-side saddlepoint is the sum of its backgrounds' chi-squares where a saddlepoint fired (spa_cutoff 0: every row, joint=sum), base's quadratic form where none did (spa_cutoff 99: joint=model, p identical to base); p_base keeps the model K-df test",
+          all(grepl("joint=sum", s0[test == "joint"]$rule_other)) && all(!is.na(s0[test == "joint" & status == "ok"]$p_base)) &&
+          nrow(js9) > 50 && all(grepl("joint=model", js9$rule_other)) && identical(js9$p, bj$p))
     fl <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0.2, firth_events = 1e6, refit_replaces = "effect"); fn <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0.2, firth_events = 0); f0 <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0)
     check("refit_p (R3): variants with a p below it are refitted (rule_refit 1) and only those; 0 switches the refit off for the run and says so (rule_refit 0)",
           sum(fl[test == "total"]$rule_refit) > 3 && sum(fl[test == "total"]$rule_refit) < 0.6 * nrow(fl[test == "total"]) && all(f0$rule_refit == 0))

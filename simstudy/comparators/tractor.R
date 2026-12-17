@@ -42,13 +42,9 @@ cmp_register_probe("tractor", function() {
 })
 
 # cmp_cauchy(P): Cauchy combination (ACAT, Liu & Xie 2020) across the columns of a matrix of p-values, equal weights;
-# NA columns are left out per row; the small-p form 1 / (p pi) below 1e-15.
-cmp_cauchy <- function(P) {
-    P <- as.matrix(P); P[!is.na(P) & P > 1 - 1e-15] <- 1 - 1e-15                           # S10: a p of 1 must not force the combination to 1
-    t <- ifelse(P < 1e-15, 1 / (P * pi), tan((0.5 - P) * pi)); k <- rowSums(!is.na(P))
-    s <- rowSums(t, na.rm = TRUE) / k
-    out <- ifelse(s > 1e15, 1 / (s * pi), stats::pcauchy(s, lower.tail = FALSE)); out[k == 0] <- NA_real_; out
-}
+# NA columns are left out per row. It is lib/util.R ss_cauchy(), the same function the engine's eng_acat() calls
+# (every p truncated at 1 - 0.01 first, so a p of 1 cannot swamp a small one; the small-p form 1 / (p pi) below 1e-15).
+cmp_cauchy <- function(P) ss_cauchy(P)
 # cmp_parse_tractor(file, K): Tractor's wide table -> long rows, tests anc1..ancK
 cmp_parse_tractor <- function(file, K) {
     d <- data.table::fread(file, sep = "\t", header = TRUE, na.strings = c("NA", "NaN", ""))

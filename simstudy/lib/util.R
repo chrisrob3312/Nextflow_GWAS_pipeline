@@ -118,3 +118,35 @@ ss_block_tag <- function(block) sprintf("b%03d", as.integer(block))
 ss_task_key <- function(cell_id, block, method_group = NULL) paste(c(cell_id, ss_block_tag(block), method_group), collapse = ".")
 ss_data_dir <- function(run_dir, cell_id, block) file.path(run_dir, "data", cell_id, ss_block_tag(block))
 ss_results_dir <- function(run_dir, cell_id, block) file.path(run_dir, "results", cell_id, ss_block_tag(block))
+
+# ss_cauchy(P): the Cauchy combination test (ACAT; Liu & Xie 2020, J Am Stat Assoc 115:393; Liu et al. 2019, Am J Hum
+# Genet 104:410, doi 10.1016/j.ajhg.2019.01.002) across the columns of a matrix of p-values, row by row, equal weights.
+# The ONE implementation in simstudy: engine eng_acat(), comparators cmp_cauchy() and the meta layer all call it.
+#   NA entries are left out (the weights are 1 / the number of p-values present); a row with none gives NA.
+#   Truncation: every p is first capped at 1 - SS_CAUCHY_EPS (0.01), the truncated Cauchy combination used by Song et
+#   al. 2023 (BMC Bioinformatics 24:22, doi 10.1186/s12859-023-05147-w, epsilon 0.01). Why: the term tan((0.5 - p) pi)
+#   goes to -Inf as p -> 1, so one p at or near 1 drags the mean to -Inf and the combined p to 1 whatever the other p
+#   are. The ACAT package does exactly that (no cap: its p = 1 term is tan(-pi/2) = -1.6e16; STAAR's CCT() and
+#   bin/tractor_model.R acat() return 1 outright), and a cap at 1 - 1e-15 still leaves a term of -3.2e14, which
+#   swamps any other p above about 1e-15 (c(1, 1e-10) gave 1). At 1 - 0.01 a p >= 0.99 adds -cot(0.01 pi) = -31.8, so
+#   c(1, 1e-10) gives 2.0e-10, c(1, 5e-8) 1.0e-7 and all-1 rows 0.99 (= 1 - eps). The cap only raises terms in the
+#   lower tail of the statistic, so the upper tail that sets small p is unchanged to first order (tests/test_lib.R
+#   checks type I error of independent uniforms at 0.01 and 0.001).
+#   Small p: below 1e-15 the term is its tail form 1 / (p pi) (the ACAT package's switch); a statistic above 1e15
+#   gives 1 / (T pi), pcauchy's upper tail, without cancellation. Any p = 0 gives 0 (the package refuses 0 with 1).
+#   Cauchy combinations NOT routed through it: bin/tractor_model.R acat() (the production P_JOINT_ACAT column; same
+#   formula, but any p >= 1 returns 1 and there is no truncation; left as it is because it changes production output,
+#   a one-line change for the owner to decide), and FELIX's own P_cct_admixed_c (comparators/felix.R reads it as the
+#   tool reports it). meta/meta_methods.R and meta/mega_hetjoint.R call cmp_cauchy(), so they use this one.
+SS_CAUCHY_EPS <- 0.01
+ss_cauchy <- function(P, eps = SS_CAUCHY_EPS) {
+    P <- as.matrix(P); storage.mode(P) <- "double"; ok <- !is.na(P); n <- rowSums(ok)
+    P[ok & P > 1 - eps] <- 1 - eps
+    small <- ok & P < 1e-15; big <- ok & !small
+    Tn <- rowSums(ifelse(big, tan((0.5 - ifelse(big, P, 0.5)) * pi), 0)) + rowSums(ifelse(small, 1 / ifelse(small, P, 1) / pi, 0))
+    Tn <- Tn / pmax(n, 1)
+    out <- ifelse(Tn > 1e15, (1 / Tn) / pi, stats::pcauchy(Tn, lower.tail = FALSE))
+    out[rowSums(ok & P == 0) > 0] <- 0
+    out[n == 0] <- NA_real_
+    out
+}
