@@ -64,7 +64,7 @@ bash simstudy/chain/submit_chain.sh --preset tiny --backend local --workers 4 --
 | `run_analyse.R`, `run_meta.R` | one analyse task; the meta layer of one dataset |
 | `run_record.R` | task records, done markers, status, failure table, timing table, software table |
 | `chain_lib.R` | shared helpers of the R scripts above |
-| `designs/*.tsv` | `tiny`, `smoke`, `stage1`, `stage2`, `full` |
+| `designs/*.tsv` | `tiny`, `tiny5`, `smoke`, `stage1`, `stage2`, `full` |
 | `interactions.tsv`, `specials.tsv` | pairs of factors to cross; special cells (controls, planted faults, FELIX design) |
 | `resources.tsv` | cores, memory, time, environment per stage and method group |
 | `smoke_tests.sh`, `rusage.py` | the shared tests as the smoke job runs them; peak memory where GNU time is missing |
@@ -91,10 +91,11 @@ Cell counts (`Rscript simstudy/chain/make_grid.R --preset <name> --list`):
 | Design | Cells | Datasets | What for |
 |---|---|---|---|
 | `tiny` | 4 | 8 | tests; every stage runs and fits the next. Its numbers mean nothing |
+| `tiny5` | 5 | 10 | tiny plus a K = 5 cell of 600 people (four or more strata, so the meta layer and MR-MEGA run) |
 | `smoke` | 6 | 6 | timing: full-size cells, one dataset each, two replicates |
-| `stage1` | 168 | 3,360 | the main study: centre 1, one factor at a time 92, interactions 66, special 9 |
+| `stage1` | 177 | 3,540 | the main study: centre 1, one factor at a time 97, interactions 66, special 13 (the four F08c frailty-misfit cells among them) |
 | `stage2` | 28 | 560 | what stage 2 adds: the centre, 26 interaction cells, 1 special cell |
-| `full` | 195 | 3,900 | stage 1 and stage 2 together |
+| `full` | 204 | 4,080 | stage 1 and stage 2 together |
 
 Datasets are counted at the design's own block size (20 per cell). One dataset is 6 array tasks: simulate,
 four analyse groups, meta. `--timing` changes the block size, so these counts change with it.

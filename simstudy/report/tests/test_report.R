@@ -125,6 +125,11 @@ ok(nrow(rte) == 8 && !anyDuplicated(rte$label) && rte[feature_set == "base", col
    grepl("gatevar", rte[feature_set == "gatevar", label]) && all(rte[feature_set %in% c("robust", "double", "lagakos"), kind] == "addon") &&
    all(rte[feature_set %in% c("robust", "double", "lagakos"), linetype] == "22") && identical(rte[kind == "rung", feature_set], c("base", "spa", "gatevar", "firth", "melded")),
    "lib/rungs.tsv (engine layout): rung colour by rung number (R5 features share one, told apart by symbol and label), R6 melded the 7th colour, test / control rows dashed add-ons")
+# every engine feature of the registry has a situation row in controls.tsv and a figure name in plots.R
+efeat <- setdiff(unique(rp_feature(grep("^eng\\.", ss_registry()$method_id, value = TRUE))), c("base", "double", "acat")); ctl <- rp_read_controls()
+fn <- paste(readLines(file.path(RP, "plots.R")), collapse = "\n")
+ok(all(efeat %in% ctl[kind == "situation"]$feature) && all(vapply(c(efeat, "base", "double", "lagakos"), function(f) grepl(paste0("\\b", f, " = \"Engine: "), fn), logical(1))),
+   "every engine feature but acat (robust included) has a situation row in controls.tsv and a FEAT_NAME label in plots.R (lagakos too)")
 bad <- file.path(tmp, "bad_rungs.tsv"); writeLines(c("feature_set\tlabel\torder\tkind", "base\tR0\t0\tstep"), bad)
 r <- rs("plots.R", "--run_dir", shQuote(run), "--kinds", "ladder", "--rungs", shQuote(bad)); ok(r$status != 0 && grepl("kind rung or addon", r$out), "a rungs.tsv with an unknown kind stops plots.R and says why")
 

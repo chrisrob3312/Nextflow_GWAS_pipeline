@@ -59,7 +59,7 @@ MODE_NAME <- c(A = "Mode A: traditional (strata + meta, or mega)", B = "Mode B: 
 CMP_NAME <- c(regenie = "REGENIE", saige = "SAIGE", gate = "GATE", spacox = "SPACox", gwasurvivr = "gwasurvivr", plink2 = "PLINK 2 (no relatedness term)", genesis = "GENESIS",
               gmmat = "GMMAT", fastgwa = "fastGWA", bolt = "BOLT-LMM", tractor = "Tractor (no relatedness term)", tractormix = "Tractor-Mix", felix = "FELIX")
 FEAT_NAME <- c(base = "Engine: base (no correction)", spa = "Engine: + saddlepoint", spamix = "Engine: + SPAmix part", spamixlocal = "Engine: + SPAmix-local part", spagrm = "Engine: + SPAGRM part",
-               gatevar = "Engine: + GATE variance", groupvar = "Engine: + group variance", firth = "Engine: + Firth", acat = "Engine: + Cauchy combination",
+               gatevar = "Engine: + GATE variance", groupvar = "Engine: + group variance", firth = "Engine: + Firth", acat = "Engine: + Cauchy combination", robust = "Engine: + sandwich (robust) variance", lagakos = "Engine: Lagakos score (test option)",
                melded = "Engine: melded (one integrated correction)", double = "Engine: stacked twice (negative control)")
 # categorical slots of the validated palette (blue, orange, aqua, yellow, magenta, green, violet); the engine is black / grey;
 # the negative control red. Methods that can share a panel never share a colour.

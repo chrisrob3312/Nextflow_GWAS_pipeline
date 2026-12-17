@@ -13,6 +13,7 @@ with.spamixlocal	situation	spamixlocal		quant,mrd,binary,tte	af_gap_local>=0.1;m
 with.spagrm	situation	spagrm		quant,mrd,binary,tte	fam_share>=0.3	many relatives	DESIGN v4 4.1 (F02, F03)
 with.gatevar	situation	gatevar		tte	fam_share>=0.3	many relatives	DESIGN v4 4.1 (F02, F03)
 with.groupvar	situation	groupvar		quant,mrd	var_anc_ratio>=2	residual variance differs by group	OURS
+with.robust	situation	robust		quant,mrd	var_anc_ratio>=2|fam_share>=0.3	residual variance differs by group, or many relatives: the sandwich variance is what such a model misses	OURS
 with.firth	situation	firth		binary,tte	maf<=0.01	rare variant: few carrier events	DESIGN v4 4.1 (F09, F12)
 with.melded	situation	melded		quant,mrd,binary,tte	fam_share>=0.3|fst>=0.1;maf_pattern=differ|maf<=0.01|var_anc_ratio>=2	any of the situations above	OURS
 fault.no_relatives	fault		^(cmp\.(plink2|tractor|spacox|gwasurvivr)\.|ref\.today\.la$)	quant,mrd,binary,tte	fam_share>=0.3;h2_bg>0	methods without a relatedness term, many relatives and a heritable trait: must be inflated	DESIGN v4 4.1 (F02, F03, F08b); INTERFACES 3.3 (relatives = none)
