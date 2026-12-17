@@ -224,6 +224,13 @@ Registry columns: `method_id`, `family`, `method_group`, `mode`, `analysis`, `tr
 | `acat` | + Cauchy combination of the joint and per-background tests | all | `la` |
 | `melded` | ONE integrated correction: every part in one statistic, each dropping out by itself when not needed | all | all |
 | `double` | negative control: the corrections literally stacked, so the same thing is corrected twice | all | all |
+| `lagakos` | TEST option, off by default, no registry id (`run_gwas(features = "lagakos")` only): the martingale-residual score with the genotype-side variance given the allele count (and the pair term with relatives), `gvar=1` always; its exact definition is still to be checked against the source | `tte` | all |
+
+  **Ladder labels** live in `lib/rungs.tsv` (`feature`, `rung`, `label`, `kind` = `rung` / `addon` / `test` /
+  `control`, `present`, `what`) and nowhere else: method ids keep their words. Proposed (names not final): R0 base,
+  R1 +spa, R2 +spamix, R3 +spamixlocal, R4 +spagrm, R5 +small-sample fixes (`gatevar`, `groupvar`, `firth`), R6
+  melded; add-ons that are not rungs: `acat`, `robust`, T (Fleming-Harrington max-combo) and IC (interval censoring),
+  the last two `present = 0` (not built). Every `ENG_FEATURES` id has a row.
 
   A single feature is always "base + that one part", so its effect is read with and without the situation it is
   meant for. `melded` must reduce to `base` in a clean cell, exactly: where no rule fires (no related pair in the

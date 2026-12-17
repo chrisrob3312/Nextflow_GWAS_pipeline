@@ -1,0 +1,16 @@
+feature	rung	label	kind	present	what
+base	0	R0 base	rung	1	null model with the relatedness term, plain score tests
+spa	1	R1 +spa	rung	1	+ saddlepoint p by rule R1 (trait side)
+spamix	2	R2 +spamix	rung	1	+ allele frequency on global ancestry inside the genotype-side saddlepoint
+spamixlocal	3	R3 +spamixlocal	rung	1	+ allele frequency per local-ancestry background (local-ancestry mode)
+spagrm	4	R4 +spagrm	rung	1	+ relatives' genotype correlation inside the saddlepoint
+gatevar	5	R5 +small-sample fixes	rung	1	small-sample / variance fix: GATE-style Cox variance with relatives
+groupvar	5	R5 +small-sample fixes	rung	1	small-sample / variance fix: residual variance per ancestry group
+firth	5	R5 +small-sample fixes	rung	1	small-sample fix: Firth / exact refit at hits
+melded	6	R6 melded	rung	1	one integrated correction
+acat	NA	add-on: acat	addon	1	Cauchy combination of the joint and per-background tests (not a rung)
+robust	NA	add-on: robust	addon	1	sandwich score variance (not a rung)
+lagakos	NA	test: lagakos	test	1	TEST option, off by default, not in the registry (not a rung)
+double	NA	negative control	control	1	corrections stacked twice; a check of the study, never a candidate
+fhcombo	NA	add-on T	addon	0	T: Fleming-Harrington max-combo test; not built in the engine (present = 0)
+intcens	NA	add-on IC	addon	0	IC: interval censoring; not built in the engine (present = 0)

@@ -16,7 +16,7 @@ opt <- ss_parse_args(list(
     make_option("--dataset", type = "character", default = "", help = "dataset folder (INTERFACES.md section 1)"),
     make_option("--trait", type = "character", default = "", help = "quant, mrd, binary or tte"),
     make_option("--mode", type = "character", default = "local", help = "stratified (one analysis per group), mega (everyone, total dose) or local (local-ancestry model) [%default]"),
-    make_option("--features", type = "character", default = "melded", help = "base, spa, spamix, spamixlocal, spagrm, gatevar, groupvar, robust, firth, acat, melded or double (the negative control) [%default]"),
+    make_option("--features", type = "character", default = "melded", help = "base, spa, spamix, spamixlocal, spagrm, gatevar, groupvar, robust, firth, acat, melded, double (the negative control) or lagakos (test option) [%default]"),
     make_option("--rep", type = "integer", default = 1L, help = "phenotype replicate [%default]"),
     make_option("--out", type = "character", default = "", help = "output file (.tsv or .tsv.gz); default: no file, counts only"),
     make_option("--settings", type = "character", default = "", help = "optional key / value file (columns key, value) for arguments not given here"),

@@ -90,6 +90,15 @@ if ("exact" %in% only) {
     c0 <- coxph(Surv(ph$time, ph$event) ~ XU, ties = "breslow")
     sc <- sapply(which(ok), function(j) coxph(Surv(ph$time, ph$event) ~ XU + GU[, j], ties = "breslow", init = c(coef(c0), 0), iter.max = 0)$score)
     check("time to event, unrelated: score statistic equals survival::coxph's score test", max(abs(r$stat[ok]^2 - sc) / pmax(1, sc)) < 1e-6, fmt(max(abs(r$stat[ok]^2 - sc))))
+    # TEST option 'lagakos': martingale-residual score with the genotype-side variance given the allele count. No relatives,
+    # pooled frequency q = allele count / 2n: z = (G'r - 2q sum r) / sqrt(2q(1 - q) (sum r^2 - (sum r)^2 / n)); with the
+    # saddlepoint switched off (spa_cutoff 99) the p is the normal p of that z
+    rl <- run_gwas(dsU, "tte", 1, "mega", "lagakos", spa_cutoff = 99); rl <- rl[match(vidU, variant_id)]; okl <- rl$status == "ok"
+    rm0 <- residuals(c0, "martingale"); q <- colSums(GU) / (2 * nrow(GU)); nn <- nrow(GU)
+    zl <- (colSums(GU * rm0) - 2 * q * sum(rm0)) / sqrt(2 * q * (1 - q) * (sum(rm0^2) - sum(rm0)^2 / nn))
+    check("TEST option lagakos (time to event, no relatives, saddlepoint off): p = normal p of the martingale score over its allele-count-conditional genotype variance; gvar=1; quantitative is not_applicable",
+          sum(okl) > 50 && max(abs(log(rl$p[okl]) - log(2 * pnorm(-abs(zl[okl]))))) < 1e-6 && all(grepl("gvar=1", rl$rule_other[okl])) && all(rl$rule_spa[okl] == 0) &&
+          all(run_gwas(dsU, "quant", 1, "mega", "lagakos")$status == "not_applicable"), fmt(max(abs(log(rl$p[okl]) - log(2 * pnorm(-abs(zl[okl])))))))
     # S10: delayed entry (tte_entry__r001; 40 % enter late at someone else's time, exact ties included): every null and
     # score uses counting-process risk sets, as coxph(Surv(entry, time, event)); the exact refit cannot take entry, so it is skipped
     dsE <- eng_test_dataset(dsdir("entry"), n = 400, K = 3, m = 60, entry_share = 0.4, event_rate = 0.5, seed = 31)
@@ -377,6 +386,12 @@ if (section("calib")) {
 if (section("contract")) {
     fx <- dsdir("fixture"); dir.create(fx, recursive = TRUE); ss_make_fixture(fx, n = 240, K = 3, m_null = 40, seed = 5); ds <- ss_open_dataset(fx)
     reg <- ss_registry(); ids <- reg$method_id[grepl("^eng\\.", reg$method_id) | reg$method_id == "ref.today.la"]
+    rg <- data.table::fread(file.path(SS_ROOT, "lib", "rungs.tsv"), sep = "\t", na.strings = "NA")
+    check("lib/rungs.tsv: every engine feature id has exactly one row; rungs 0..6 in ladder order (base, spa, spamix, spamixlocal, spagrm, the small-sample fixes, melded); T and IC listed as add-ons, not present",
+          identical(names(rg), c("feature", "rung", "label", "kind", "present", "what")) && all(ENG_FEATURES %in% rg$feature) && !anyDuplicated(rg$feature) &&
+          identical(rg[kind == "rung"]$feature, c("base", "spa", "spamix", "spamixlocal", "spagrm", "gatevar", "groupvar", "firth", "melded")) &&
+          identical(as.integer(rg[kind == "rung"]$rung), c(0L, 1L, 2L, 3L, 4L, 5L, 5L, 5L, 6L)) && all(is.na(rg[kind != "rung"]$rung)) &&
+          all(rg[feature %in% c("fhcombo", "intcens")]$present == 0) && all(rg[feature %in% ENG_FEATURES]$present == 1))
     check("the registry holds 31 engine ids and ref.today.la, all served by simstudy/engine/", sum(grepl("^eng\\.", ids)) == 31L && "ref.today.la" %in% ids && all(reg[method_id %in% ids]$file %in% c("engine/engine.R", "engine/today.R")))
     all_res <- list(); bad <- character(0); nrun <- 0L; nna <- 0L
     for (id in ids) for (tr in names(SS_TRAITS)) {

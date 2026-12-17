@@ -26,7 +26,8 @@ local({
     for (f in c("linalg.R", "null_model.R", "cgf.R")) sys.source(file.path(SS_ROOT, "engine", f), envir = e)
 })
 
-ENG_FEATURES <- c("base", "spa", "spamix", "spamixlocal", "spagrm", "gatevar", "groupvar", "robust", "firth", "acat", "melded", "double")
+ENG_FEATURES <- c("base", "spa", "spamix", "spamixlocal", "spagrm", "gatevar", "groupvar", "robust", "firth", "acat", "melded", "double", "lagakos")
+# 'lagakos' is a TEST option (off by default; no registry id): see eng_plan()
 ENG_TESTS_1DF <- c("total", "shared")
 
 # eng_plan(): the options each feature set picks. A single feature is "base + that one part".
@@ -41,6 +42,7 @@ eng_plan <- function(features, type, pooling) {
     if (features == "groupvar" && type != "quantitative") why <- "per-group residual variance is for quantitative traits"
     if (features == "robust" && type != "quantitative") why <- "the sandwich (robust) variance is for quantitative traits"
     if (features == "robust" && la) why <- "the sandwich (robust) variance exists in mega and stratified mode only"
+    if (features == "lagakos" && type != "tte") why <- "the Lagakos-type test is for time to event"
     if (features == "firth" && type == "quantitative") why <- "the Firth refit is for binary and time-to-event traits"
     p <- list(features = features, not_applicable = why,
               variance = if (type == "tte") "plain" else "model",                # base: what a standard tool does (today: plain Cox information)
@@ -50,6 +52,12 @@ eng_plan <- function(features, type, pooling) {
     if (features == "spamix") { p$spa <- "geno"; p$af <- "individual" }
     if (features == "spamixlocal") { p$spa <- "geno"; p$af <- "local" }
     if (features == "spagrm") { p$spa <- "geno"; p$dep <- "pairs" }
+    # TEST option 'lagakos' (off by default, not in the registry): the score on the Cox null's martingale residuals with
+    # its variance taken from the genotype side, conditional on the allele count (a permutation-type variance that does
+    # not lean on the Cox information; the idea of Lagakos & Schoenfeld's robustness results for the PH score test) and
+    # the relatives' pair term when pairs are present; R1 then sends large |z| to the genotype-side saddlepoint. The
+    # exact definition the study wants is to be checked against the source before it is used for a result.
+    if (features == "lagakos") { p$spa <- "geno"; p$dep <- "pairs"; p$gvar_always <- TRUE }
     if (features == "gatevar" || melded) p$variance <- "model"
     if (features == "groupvar" || (melded && type == "quantitative")) p$groupvar <- TRUE
     if (melded && type == "quantitative") p$groupvar_rule <- TRUE                 # rule R6: melded fits it only where the spreads differ
