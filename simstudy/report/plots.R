@@ -87,7 +87,8 @@ scales_for <- function(d) { u <- unique(d[, .(series, who, route)])[order(!grepl
     list(breaks = u$series, col = setNames(unname(col), u$series), shape = setNames(unname(shp), u$series), lty = setNames(ifelse(u$route == "meta", "22", "solid"), u$series)) }
 th <- theme_bw(base_size = 13) + theme(legend.position = "bottom", legend.title = element_blank(), panel.grid.minor = element_blank(), panel.grid.major = element_line(colour = "#ececec"),
                                        strip.background = element_rect(fill = "#f3f3f3", colour = NA), strip.text = element_text(face = "bold"), plot.title = element_text(face = "bold", size = 14),
-                                       plot.subtitle = element_text(colour = "#555555", size = 10.5), plot.caption = element_text(colour = "#555555", size = 9, hjust = 0), legend.key.width = grid::unit(1.6, "lines"))
+                                       plot.subtitle = element_text(colour = "#555555", size = 10.5), plot.caption = element_text(colour = "#555555", size = 9, hjust = 0), legend.key.width = grid::unit(1.6, "lines"),
+                                       plot.title.position = "plot", plot.caption.position = "plot")   # titles wrap to the figure, not the panel (long row labels pushed them off the edge)
 manifest <- list()
 wrap <- function(s, w) if (is.null(s)) NULL else paste(strwrap(s, w), collapse = "\n")
 save_plot <- function(p, name, kind, trait = "", mode = "", factor = "", cell = "", n_series = NA_integer_, note = "", w = opt$width, h = opt$height, data = NULL) {
