@@ -42,7 +42,7 @@ eng_plan <- function(features, type, pooling) {
     if (features == "firth" && type == "quantitative") why <- "the Firth refit is for binary and time-to-event traits"
     p <- list(features = features, not_applicable = why,
               variance = if (type == "tte") "plain" else "model",                # base: what a standard tool does (today: plain Cox information)
-              groupvar = FALSE, spa = "none", af = "pooled", dep = "indep", ratio = FALSE, firth = FALSE, acat = FALSE, joint = "model")
+              groupvar = FALSE, groupvar_rule = FALSE, gvar_always = FALSE, spa = "none", af = "pooled", dep = "indep", ratio = FALSE, firth = FALSE, acat = FALSE, joint = "model")
     melded <- features %in% c("melded", "double")
     if (features == "spa") p$spa <- "trait"
     if (features == "spamix") { p$spa <- "geno"; p$af <- "individual" }
@@ -50,6 +50,7 @@ eng_plan <- function(features, type, pooling) {
     if (features == "spagrm") { p$spa <- "geno"; p$dep <- "pairs" }
     if (features == "gatevar" || melded) p$variance <- "model"
     if (features == "groupvar" || (melded && type == "quantitative")) p$groupvar <- TRUE
+    if (melded && type == "quantitative") p$groupvar_rule <- TRUE                 # rule R6: melded fits it only where the spreads differ
     if (features == "firth" || (melded && type != "quantitative")) p$firth <- TRUE
     if (features == "acat" || (melded && la)) p$acat <- TRUE
     if (melded) { p$spa <- "geno"; p$af <- if (la) "both" else "individual"; p$dep <- "pairs" }
@@ -71,6 +72,16 @@ eng_acat <- function(P) {
     out
 }
 
+# rule R6: Brown-Forsythe test of equal residual spread across the ancestry groups (median-centred, so the zero-heavy
+# MRD-like trait does not trip it by skewness alone), on the marginal residuals y - X beta of the common-variance null.
+# Groups of under 10 people are left out (eng_null pools them too). NA when fewer than two groups are left.
+.eng_bf_p <- function(nul, group) {
+    e <- as.numeric(nul$y - nul$X1 %*% nul$beta); g <- as.character(group)
+    big <- names(which(table(g) >= 10L)); k <- g %in% big
+    if (length(big) < 2L) return(NA_real_)
+    e <- e[k]; g <- factor(g[k]); z <- abs(e - stats::ave(e, g, FUN = stats::median))
+    stats::anova(stats::lm(z ~ g))[["Pr(>F)"]][1]
+}
 .eng_num_arg <- function(x, default) { if (is.null(x) || (length(x) == 1 && (is.na(x) || identical(x, "NA") || identical(x, "")))) return(default); v <- suppressWarnings(as.numeric(x)); if (is.na(v)) stop("not a number: ", x); v }
 .eng_flag_arg <- function(x, default) { if (is.null(x)) return(default); if (is.logical(x)) return(isTRUE(x)); toupper(as.character(x)) %in% c("TRUE", "T", "1", "YES") }
 
@@ -131,7 +142,7 @@ eng_cache_stats <- function() list(fit = .ENG_CACHE$n_fit %||% 0L, memory = .ENG
 }
 
 run_gwas <- function(dataset, trait, rep = 1L, mode = c("stratified", "mega", "local"), features = "melded",
-                     spa_cutoff = 2, spa_skew_eps = NA, firth_events = 10, refit_p = 1e-4, bg_min_count = 10, mac_min = 10,
+                     spa_cutoff = 2, spa_skew_eps = NA, firth_events = 10, refit_p = 1e-4, bg_min_count = 10, mac_min = 10, groupvar_p = 0.01,
                      dosage = FALSE, variants = NULL, null_backend = "auto", refit_replaces = c("effect", "all"),
                      af_min_mac = 20, af_slope_p = 0.05, p_se = TRUE, min_n = 30, min_events = 10, block_size = NULL,
                      null_cache_dir = Sys.getenv("SS_ENGINE_CACHE_DIR", ""), settings = NULL, verbose = FALSE) {
@@ -144,7 +155,7 @@ run_gwas <- function(dataset, trait, rep = 1L, mode = c("stratified", "mega", "l
     if (!trait %in% names(SS_TRAITS)) ss_stop("unknown trait '", trait, "'")
     type <- SS_TRAITS[[trait]]; pooling <- c(stratified = "strat", mega = "mega", local = "la")[[mode]]
     a <- list(spa_cutoff = .eng_num_arg(spa_cutoff, 2), spa_skew_eps = .eng_num_arg(spa_skew_eps, NA_real_), firth_events = .eng_num_arg(firth_events, 10),
-              refit_p = .eng_num_arg(refit_p, 1e-4), bg_min_count = .eng_num_arg(bg_min_count, 10), mac_min = .eng_num_arg(mac_min, 10),
+              refit_p = .eng_num_arg(refit_p, 1e-4), bg_min_count = .eng_num_arg(bg_min_count, 10), mac_min = .eng_num_arg(mac_min, 10), groupvar_p = .eng_num_arg(groupvar_p, 0.01),
               dosage = .eng_flag_arg(dosage, FALSE), null_backend = null_backend, refit_replaces = refit_replaces,
               af_min_mac = .eng_num_arg(af_min_mac, 20), af_slope_p = .eng_num_arg(af_slope_p, 0.05), p_se = .eng_flag_arg(p_se, TRUE),
               min_n = .eng_num_arg(min_n, 30), min_events = .eng_num_arg(min_events, 10), block_size = block_size, verbose = verbose,
@@ -173,7 +184,7 @@ ss_engine <- function(ds, trait, mode, args) {
     if ((mode == "B") != (pooling == "la")) return(ss_status("not_applicable", paste0("pooling '", pooling, "' does not belong to mode ", mode)))
     run_gwas(ds, trait, rep = args$rep %||% 1L, mode = c(strat = "stratified", mega = "mega", la = "local")[[pooling]], features = feats,
              spa_cutoff = args$spa_cutoff %||% 2, spa_skew_eps = args$spa_skew_eps %||% NA, firth_events = args$firth_events %||% 10,
-             refit_p = args$refit_p %||% 1e-4, bg_min_count = args$bg_min_count %||% 10, mac_min = args$mac_min %||% 10,
+             refit_p = args$refit_p %||% 1e-4, bg_min_count = args$bg_min_count %||% 10, mac_min = args$mac_min %||% 10, groupvar_p = args$groupvar_p %||% 0.01,
              dosage = args$dosage %||% FALSE, variants = args$variants, null_backend = args$null_backend %||% "auto",
              refit_replaces = args$refit_replaces %||% "effect", af_min_mac = args$af_min_mac %||% 20, af_slope_p = args$af_slope_p %||% 0.05,
              p_se = args$p_se %||% TRUE, min_n = args$min_n %||% 30, min_events = args$min_events %||% 10, block_size = args$block_size,
@@ -192,11 +203,23 @@ ss_engine <- function(ds, trait, mode, args) {
     small <- n < a$min_n || (!is.null(ev) && (sum(ev == 1) < a$min_events || (type == "binary" && sum(ev == 0) < a$min_events)))
     if (small) return(list(rows = .eng_na_rows(ds, idx, stratum, tests, "not_applicable", n), info = list(status = "too small")))
     X <- Xall[keep, , drop = FALSE]
-    key <- list(dataset = a$dskey, trait = a$trait, rep = a$rep, type = type, keep = keep, groupvar = plan$groupvar && type == "quantitative",
-                backend = a$null_backend, version = 1L)
-    nc <- .eng_null_cached(key, function() eng_null(type, y = if (type != "tte") ph$y[keep], time = if (type == "tte") ph$time[keep], event = if (type == "tte") ph$event[keep],
-                                                   X = X, grm = grm[keep, keep, drop = FALSE], group = ds$samples$group[keep], groupvar = plan$groupvar, backend = a$null_backend),
-                           dir = a$null_cache_dir)
+    fit_null <- function(gv) {
+        key <- list(dataset = a$dskey, trait = a$trait, rep = a$rep, type = type, keep = keep, groupvar = gv && type == "quantitative", backend = a$null_backend, version = 1L)
+        .eng_null_cached(key, function() eng_null(type, y = if (type != "tte") ph$y[keep], time = if (type == "tte") ph$time[keep], event = if (type == "tte") ph$event[keep],
+                                                  X = X, grm = grm[keep, keep, drop = FALSE], group = ds$samples$group[keep], groupvar = gv, backend = a$null_backend),
+                         dir = a$null_cache_dir)
+    }
+    gv_tag <- ""
+    if (plan$groupvar && plan$groupvar_rule) {
+        # melded: the per-group residual variance enters only when the groups' residual spreads differ (rule R6,
+        # Brown-Forsythe test on the common-variance null's residuals, p below groupvar_p); otherwise melded keeps the
+        # base null and reduces to it exactly
+        nc0 <- fit_null(FALSE); bf <- if (inherits(nc0$nul, "error")) NA_real_ else .eng_bf_p(nc0$nul, ds$samples$group[keep])
+        use <- !is.na(bf) && bf < a$groupvar_p
+        gv_tag <- sprintf(";groupvar=%d;bf_p=%s", as.integer(use), format(signif(bf, 3)))
+        plan$groupvar <- use
+    }
+    nc <- fit_null(plan$groupvar)
     nul <- nc$nul
     if (inherits(nul, "error")) return(list(rows = .eng_na_rows(ds, idx, stratum, tests, ss_failed(paste0("null_model: ", conditionMessage(nul))), n), info = list(status = conditionMessage(nul))))
     Xc <- nul$X1[, colnames(nul$X1) != "(Intercept)", drop = FALSE]
@@ -221,7 +244,7 @@ ss_engine <- function(ds, trait, mode, args) {
     }
     st$tag <- sprintf("null=%s;tau=%s;var=%s;af=%s;rel=%s%s", if (grepl("^fallback", nul$backend)) "fallback" else if (grepl("^coxme", nul$backend)) "coxme" else "fixed",
                       format(signif(nul$tau, 4)), plan$variance, if (plan$spa == "geno") plan$af else "na",
-                      if (plan$spa == "geno") (if (is.null(st$pairs)) "indep" else paste0("pairs", st$pairs$P)) else "na", paste0(refit_how, if (!nul$converged) ";null_conv=0" else "", ";null_cache=", nc$how))
+                      if (plan$spa == "geno") (if (is.null(st$pairs)) "indep" else paste0("pairs", st$pairs$P)) else "na", paste0(refit_how, if (!nul$converged) ";null_conv=0" else "", ";null_cache=", nc$how, gv_tag))
     pcols <- if (la) 2L * K - 1L else 1L
     B <- a$block_size %||% max(20L, min(500L, as.integer(floor(1.2e7 / (n * (pcols + 2L))))))
     blocks <- split(idx, ceiling(seq_along(idx) / B))
@@ -293,15 +316,23 @@ ss_engine <- function(ds, trait, mode, args) {
         Q1 <- eng_af_get(af, seq_len(B), AN1); Q2 <- eng_af_get(af, seq_len(B), AN2)
         gs <- .eng_geno_stats(st, T1, la, Kb, n, B, r, zs, Hk, AN1, AN2, Q1, Q2, af)
         cols <- list()
+        # Which variance gives the normal p (S1: a part enters only when its rule fires):
+        #   related pairs in the analysed set (and a feature that models them: spagrm, melded, double), or a feature
+        #   whose score has no model variance (lagakos): the genotype-side variance, given the allele count, with the
+        #   pairs term (rule "rel"; rule_other gvar=1);
+        #   otherwise the model variance, so that the p equals base wherever R1 does not fire (gvar=0).
+        # R1 (|z| above spa_cutoff, or the skewness term above spa_skew_eps) then sends the variant to the saddlepoint.
+        gvar <- plan$gvar_always || (plan$dep == "pairs" && !is.null(st$pairs) && st$pairs$P > 0)
+        extra <- paste0(extra, ";gvar=", as.integer(gvar))
         for (t in names(T1)) {
             g <- gs[[t]]; var <- if (plan$dep == "pairs") g$var_rel else g$var_ind
-            scale <- if (plan$ratio) sqrt(pmax(g$var_rel / g$var_ind, 1e-12)) else 1   # negative control: relatives corrected twice
-            zg <- (g$s - g$mean) / sqrt(var) / scale
+            scale <- if (plan$ratio && gvar) sqrt(pmax(g$var_rel / g$var_ind, 1e-12)) else 1   # negative control: relatives corrected twice
+            zg <- if (gvar) (g$s - g$mean) / sqrt(var) / scale else T1[[t]]$z
             okv <- T1[[t]]$ok & is.finite(zg)
-            fire <- abs(zg) > a$spa_cutoff
+            fire <- abs(zg) >= a$spa_cutoff
             if (!is.na(a$spa_skew_eps)) fire <- fire | (abs(g$skew) * pmax(zg^2 - 1, 0) * stats::dnorm(zg) / (6 * stats::pnorm(-abs(zg))) > a$spa_skew_eps)
             fire <- fire & okv
-            T1[[t]]$p <- ifelse(okv, 2 * stats::pnorm(-abs(zg)), NA_real_); T1[[t]]$fired <- fire; T1[[t]]$ok <- okv
+            T1[[t]]$p <- ifelse(okv, if (gvar) 2 * stats::pnorm(-abs(zg)) else T1[[t]]$p_base, NA_real_); T1[[t]]$fired <- fire; T1[[t]]$ok <- okv
             if (any(fire)) cols[[t]] <- data.table::data.table(test = t, v = which(fire), s = g$s[fire], scale = if (length(scale) == 1L) 1 else scale[fire])
         }
         if (length(cols)) {

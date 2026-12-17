@@ -224,11 +224,18 @@ Registry columns: `method_id`, `family`, `method_group`, `mode`, `analysis`, `tr
 | `double` | negative control: the corrections literally stacked, so the same thing is corrected twice | all | all |
 
   A single feature is always "base + that one part", so its effect is read with and without the situation it is
-  meant for. `melded` must reduce to `base` in a clean cell. `double` must be visibly wrong where relatives or
+  meant for. `melded` must reduce to `base` in a clean cell, exactly: where no rule fires (no related pair in the
+  analysed set, |z| below `spa_cutoff`, the skewness rule off or not met, and for a quantitative trait equal residual
+  spread by group) its p IS base's p. The genotype-side variance enters only when related pairs are present (and the
+  feature models them: `spagrm`, `melded`, `double`; `rule_other` `gvar=1`), the saddlepoint only by rule R1, the
+  per-group residual variance of `melded` only by rule R6 (`groupvar=1`). The same holds for `spamix`,
+  `spamixlocal` and `spagrm`. `double` must be visibly wrong where relatives or
   frequency differences exist; it is a check of the study, never a candidate.
 - Engine arguments (names fixed; all are plain arguments of `ss_engine`'s `args`): `features`, `pooling`,
   `spa_cutoff` (2), `spa_skew_eps` (NA = off), `firth_events` (10), `refit_p` (1e-4), `bg_min_count` (10),
-  `mac_min` (10), `dosage` (FALSE: hard calls), `variants`. Automatic rules are allowed only like this: documented,
+  `mac_min` (10), `groupvar_p` (0.01: rule R6, `melded` on a quantitative trait fits a residual variance per ancestry
+  group only when the Brown-Forsythe test of equal residual spread gives a p below it), `dosage` (FALSE: hard calls),
+  `variants`. Automatic rules are allowed only like this: documented,
   the cutoff an argument, and the row's `rule_*` column saying whether it fired. A correction the user must switch
   on, or one that stays off silently, is not allowed.
 - `ref.today.la` (`engine/today.R`, `ss_engine_today`): today's engine unchanged (`bin/tractor_model.R

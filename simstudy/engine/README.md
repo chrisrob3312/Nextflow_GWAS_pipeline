@@ -57,7 +57,9 @@ such rule):
 
 | rule | argument (default) | what |
 |---|---|---|
-| R1 | `spa_cutoff` (2), `spa_skew_eps` (NA = off) | the saddlepoint replaces the normal p when \|z\| is above the cutoff, or when the skewness term of the tail is above eps -> `rule_spa` |
+| R1 | `spa_cutoff` (2), `spa_skew_eps` (NA = off) | the saddlepoint replaces the normal p when \|z\| is at or above the cutoff, or when the skewness term of the tail is above eps -> `rule_spa` |
+| rel | (none: the analysed set) | related pairs present and the feature models them (`spagrm`, `melded`, `double`): the normal p uses the genotype-side variance with the pairs term; otherwise the model variance, so the p equals base's where R1 does not fire -> `gvar=0/1` in `rule_other` |
+| R6 | `groupvar_p` (0.01) | `melded`, quantitative traits: a residual variance per ancestry group only when the Brown-Forsythe test of equal residual spread (median-centred, on the common-variance null) gives p below it -> `groupvar=0/1;bf_p=` in `rule_other`. The single feature `groupvar` always fits it |
 | R2 | `firth_events` (10) | the refit is Firth's when the carrier events are below it -> `rule_firth` |
 | R3 | `refit_p` (1e-4) | exact refit of a variant when any scan p is below it -> `rule_refit`. The refit replaces beta and se; the p stays the scan p and the refit p is in `rule_other` (`p_refit=`). `refit_replaces = "all"` makes the refit p the p |
 | R5 | `bg_min_count` (10) | a background with fewer minor-allele copies has no test of its own (`not_applicable`) and leaves joint / het / acat; `bg_dropped=` in `rule_other` |
