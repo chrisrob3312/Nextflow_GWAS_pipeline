@@ -190,6 +190,7 @@ check("empirical SPA with Cox strata: one residual CGF per stratum (2 grids), st
 check("ACAT: one p is itself; equal p's give that p; p = 1e-20 with 0.5 gives ~2e-20; NA ignored",
       abs(acat(0.03) - 0.03) < 1e-12 && abs(acat(c(0.01, 0.01, 0.01)) - 0.01) < 1e-12 &&
       abs(acat(c(1e-20, 0.5)) / 2e-20 - 1) < 1e-6 && identical(acat(c(NA, 0.2)), acat(0.2)) && is.na(acat(c(NA, NA))))
+check("ACAT: a p of 1 does not swamp a hit (truncated at 0.99)", abs(acat(c(1, 1e-10)) / 2e-10 - 1) < 1e-4 && abs(acat(c(1, 1, 1, 1e-8)) / 4e-8 - 1) < 1e-4 && abs(acat(c(1, 1)) - 0.99) < 1e-12)
 check("ACAT: (0.01, 0.5) = 0.5 - atan(mean(tan((0.5 - p) pi))) / pi", abs(acat(c(0.01, 0.5)) - (0.5 - atan(mean(tan((0.5 - c(0.01, 0.5)) * pi))) / pi)) < 1e-12)
 # --- Firth: our Cox / logistic code against coxph / glm / brglm2 and the numerical gradient -------------
 set.seed(33); nf <- 250; Xf <- cbind(a = rnorm(nf), b = rbinom(nf, 1, .3), g = rbinom(nf, 2, .03))

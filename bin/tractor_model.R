@@ -433,14 +433,16 @@ spa_p1 <- function(spa, U, V, g = NULL, cdose = NULL, dose = NULL, hap = NULL) {
     out
 }
 
-# acat(p): the Cauchy combination (ACAT; Liu & Xie 2020, Liu et al. 2019, PMID 30849328), equal weights, as
-# the reference implementation: p < 1e-16 via its tail form, any p = 0 gives 0, any p = 1 gives 1.
+# acat(p): the Cauchy combination (ACAT; Liu & Xie 2020, Liu et al. 2019, PMID 30849328), equal weights.
+# Every p is first truncated at 1 - 0.01 (Song et al. 2023, PMID 36658484): without it a single p of 1
+# (or of 1 - 1e-15) adds about -1e14 to the statistic and turns any hit it is combined with into p = 1.
+# The simulation study's ss_cauchy() uses the same rule. p < 1e-15 via the tail form; any p = 0 gives 0.
 acat <- function(p) {
     p <- p[!is.na(p)]
     if (length(p) == 0) return(NA_real_)
     if (any(p == 0)) return(0)
-    if (any(p >= 1)) return(1)
-    w <- 1 / length(p); small <- p < 1e-16
+    p <- pmin(p, 1 - 0.01)
+    w <- 1 / length(p); small <- p < 1e-15
     T <- sum(w * tan((0.5 - p[!small]) * pi)) + sum(w / p[small] / pi)
     if (T > 1e15) (1 / T) / pi else pcauchy(T, lower.tail = FALSE)
 }
