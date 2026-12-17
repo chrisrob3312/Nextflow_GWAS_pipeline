@@ -11,6 +11,8 @@
 #   power_vs_<factor>__overview, type1_vs_<factor>__overview    the same, every trait x mode on one page
 #   qq__<cell_id>__<trait>__<mode>         QQ plot of the null variants (centre and special cells, or --qq_cells)
 #   feature_ladder__<trait>__<mode>        base -> each single feature -> melded -> stacked, without / with the situation
+#   ladder__<trait>__<mode>__<factor>      the correction ladder against a situation's factor (or n): false positives and
+#                                          power, one coloured line per rung (labels from lib/rungs.tsv or --rungs), add-ons dashed
 #   rule_sweep__<rule>__<trait>            false positives and power against each automatic rule's cutoff
 #   meta_layer__<trait>                    fixed effect, RE2, MR-MEGA, mega, mega + heterogeneity, RE2 on mega: power vs effect pattern, type I beside it
 #   runtime__<trait>                       seconds per 1,000 tests
@@ -27,7 +29,8 @@ opt <- ss_parse_args(list(
     make_option("--traits", type = "character", default = "", help = "traits to draw, comma-separated [all in the summaries]"),
     make_option("--qq_cells", type = "character", default = "", help = "cells for QQ plots [the centre and every special cell]"),
     make_option("--alpha_power", type = "double", default = NA_real_, help = "level of the power curves [plot.alpha_power of the pass rules]"),
-    make_option("--kinds", type = "character", default = "", help = "only these figure kinds, comma-separated (power_vs, type1_vs, qq, feature_ladder, rule_sweep, meta_layer, runtime, scoreboard)"),
+    make_option("--kinds", type = "character", default = "", help = "only these figure kinds, comma-separated (power_vs, type1_vs, qq, feature_ladder, ladder, rule_sweep, meta_layer, runtime, scoreboard)"),
+    make_option("--rungs", type = "character", default = "", help = "labels and order of the engine's correction rungs: a rungs.tsv (feature_set, label, order, kind); 'none' = the method-id words [simstudy/lib/rungs.tsv when present, else the method-id words]"),
     make_option("--width", type = "double", default = 10, help = "figure width in inches [10]"),
     make_option("--height", type = "double", default = 6.2, help = "figure height in inches [6.2]"),
     make_option("--dpi", type = "integer", default = 150L, help = "PNG resolution [150]")),
@@ -39,7 +42,10 @@ R <- rp_read_rules(file.path(sdir, "pass_rules.used.tsv")); controls <- rp_read_
 grid <- rp_grid(run); gf <- ss_grid_factors(); sweeps <- ss_sweeps()
 a_pow <- if (is.na(opt$alpha_power)) R$plot.alpha_power else opt$alpha_power
 if (!any(.rp_aeq(a_pow, SS_ALPHAS))) ss_stop("--alpha_power must be one of ", paste(SS_ALPHAS, collapse = ", "))
-kinds_all <- c("power_vs", "type1_vs", "qq", "feature_ladder", "rule_sweep", "meta_layer", "runtime", "scoreboard")
+kinds_all <- c("power_vs", "type1_vs", "qq", "feature_ladder", "ladder", "rule_sweep", "meta_layer", "runtime", "scoreboard")
+rungs_path <- if (identical(opt$rungs, "none")) "" else if (nzchar(opt$rungs)) opt$rungs else if (file.exists(RP_RUNGS_DEFAULT)) RP_RUNGS_DEFAULT else ""
+if (nzchar(rungs_path) && !file.exists(rungs_path)) ss_stop("--rungs: file not found: ", rungs_path)
+rungs <- if (nzchar(rungs_path)) rp_read_rungs(rungs_path) else NULL
 kinds <- if (nzchar(opt$kinds)) strsplit(opt$kinds, ",", fixed = TRUE)[[1]] else kinds_all
 if (length(setdiff(kinds, kinds_all))) ss_stop("unknown --kinds: ", paste(setdiff(kinds, kinds_all), collapse = ", "))
 rd <- function(nm) data.table::fread(file.path(sdir, nm), sep = "\t", header = TRUE, na.strings = "NA", quote = "",
@@ -220,7 +226,7 @@ if ("feature_ladder" %in% kinds) for (tr in traits) for (md in SS_MODES) {
     pe <- pe[(md == "A" & test == "total") | (md == "B" & ((feature == "acat" & test == "acat") | (feature != "acat" & test == "joint")))]
     sel <- function(f, kind) { id <- paste0(if (kind == "clean") "clean." else "with.", if (f %in% controls$feature[controls$kind == "reduction"]) f else "melded"); s <- controls$cells[controls$check_id == id]; if (length(s)) rp_select_cells(grid, s) else character(0) }
     rows <- list()
-    for (f in intersect(SS_FEATURE_SETS, unique(e$feature))) for (kind in c("clean", "with")) {
+    for (f in c(intersect(SS_FEATURE_SETS, unique(e$feature)), setdiff(unique(e$feature), SS_FEATURE_SETS))) for (kind in c("clean", "with")) {
         cs <- sel(f, kind); lab <- if (kind == "clean") "Cells WITHOUT the situation the feature is for" else "Cells WITH the situation"
         x <- e[feature == f & cell_id %in% cs]
         if (nrow(x)) { x <- .rp_sum_cal(x, "alpha"); ar <- rp_read_alpha(max(x$n_tests), R$type1.alpha_main, R$min_expected); x <- x[.rp_aeq(alpha, ar)]
@@ -231,7 +237,7 @@ if ("feature_ladder" %in% kinds) for (tr in traits) for (md in SS_MODES) {
             rows[[length(rows) + 1L]] <- data.table::data.table(feature = f, cells = lab, panel = paste0("Power at ", fmt_a(a_pow)), y = sum(y$n_reject) / sum(y$n_tests), lo = ci$lo, hi = ci$hi, alpha = a_pow) }
     }
     if (!length(rows)) { skip_plot(nm, "feature_ladder", "no cell of the grid matches the with / without selectors of controls.tsv for the engine versions that ran", tr, md); next }
-    d <- clamp(data.table::rbindlist(rows)); d[, feature := factor(feature, levels = intersect(SS_FEATURE_SETS, feature))]
+    d <- clamp(data.table::rbindlist(rows)); d[, feature := factor(feature, levels = c(intersect(SS_FEATURE_SETS, feature), setdiff(unique(feature), SS_FEATURE_SETS)))]
     lv <- c("Cells WITHOUT the situation the feature is for", "Cells WITH the situation")
     # a series with no cell in this grid keeps its legend entry (same colours in every ladder) but says why nothing is drawn
     lv_shown <- ifelse(lv %in% d$cells, lv, paste0(lv, " (no cell in this grid)"))
@@ -245,6 +251,51 @@ if ("feature_ladder" %in% kinds) for (tr in traits) for (md in SS_MODES) {
              subtitle = sprintf("False positives are read at the smallest level the pooled cells resolve (%s). Which cells count as with / without: controls.tsv.%s", paste(fmt_a(sort(unique(d$alpha[grepl("False", d$panel)]))), collapse = ", "), clamp_note)) +
         th + theme(axis.text.x = element_text(angle = 25, hjust = 1))
     save_plot(p, nm, "feature_ladder", tr, md, n_series = data.table::uniqueN(d$feature), data = data.table::rbindlist(rows))
+}
+
+# ---- correction ladder: each rung a coloured line against the factor that creates a situation (or n) ------------------------------------
+# One figure per trait x mode x factor: the factors named in the 'situation' rows of controls.tsv, plus n, that the grid
+# steps. x = the factor's steps (centre + its one-at-a-time cells); top: false positives (observed / expected, at one level
+# per figure: the smallest the median point resolves; a point that does not resolve it is left out); bottom: power at
+# --alpha_power. Headline test: total (mode A, mega), joint (mode B; the Cauchy test for the acat version).
+if ("ladder" %in% kinds) {
+    sf <- rp_situation_factors(controls); lad_f <- intersect(unique(c(sf$factor, "n")), stepped)
+    if (is.null(grid)) skip_plot("ladder__*", "ladder", "the run has no grid.tsv, so there is no factor to draw against")
+    else if (!length(lad_f)) skip_plot("ladder__*", "ladder", "no factor named by a situation in controls.tsv (nor n) is stepped in this grid")
+    for (fac in lad_f) for (tr in traits) for (md in SS_MODES) {
+        nm <- sprintf("ladder__%s__%s__%s", tr, md, fac); an <- if (md == "A") "mega" else "la"; fc <- factor_cells(fac)
+        pick_e <- function(x) { x <- x[trait == tr & mode == md & analysis == an & !rp_is_sweep(method_id) & grepl("^eng\\.", method_id) & cell_id %in% fc$cell_id]
+            if (!nrow(x)) return(x); x[, feature := rp_feature(method_id)]; x[(md == "A" & test == "total") | (md == "B" & ((feature == "acat" & test == "acat") | (feature != "acat" & test == "joint")))] }
+        e <- pick_e(cal); y <- pick_e(pw[.rp_aeq(alpha, a_pow)])
+        if (!nrow(e) && !nrow(y)) { skip_plot(nm, "ladder", "no engine rows for this trait and mode in the cells of this factor", tr, md, fac); next }
+        rows <- list(); a1 <- NA_real_
+        if (nrow(e)) { e[fc, x := i.x, on = "cell_id"]; x <- .rp_sum_cal(e, c("feature", "x", "alpha"))
+            a1 <- rp_read_alpha(stats::median(x[, .(n = max(n_tests)), by = .(feature, x)]$n), R$type1.alpha_main, R$min_expected)
+            if (!is.na(a1)) { x <- x[.rp_aeq(alpha, a1) & n_tests * alpha >= R$min_expected]
+                if (nrow(x)) { ci <- rp_ci(x$n_reject, x$n_tests, x$n_clusters, x$sx2, x$sxn, x$sn2)
+                    rows[[1]] <- x[, .(feature, x, panel = paste0("False positives: observed / expected at ", fmt_a(a1)), y = n_reject / n_tests / alpha, lo = ci$lo_rep / alpha, hi = ci$hi_rep / alpha, n_tests, alpha)] } } }
+        if (nrow(y)) { y[fc, x := i.x, on = "cell_id"]; y <- y[, .(n_tests = sum(n_tests), n_reject = sum(n_reject)), by = .(feature, x)]; y <- y[n_tests > 0]
+            if (nrow(y)) { ci <- rp_ci(y$n_reject, y$n_tests); rows[[2]] <- y[, .(feature, x, panel = paste0("Power at ", fmt_a(a_pow)), y = n_reject / n_tests, lo = ci$lo, hi = ci$hi, n_tests, alpha = a_pow)] } }
+        d <- data.table::rbindlist(rows[!vapply(rows, is.null, NA)])
+        if (!nrow(d)) { skip_plot(nm, "ladder", "engine rows present but no resolvable false-positive rate and no power rows", tr, md, fac); next }
+        rt <- rp_rung_table(unique(d$feature), rungs)
+        d <- merge(d, rt[, .(feature = feature_set, label, kind, colour, linetype, shape, order, source)], by = "feature")
+        raw <- data.table::copy(d); d <- clamp(d)
+        d[, label := factor(label, levels = rt$label)]; d[, panel := factor(panel, levels = unique(panel[order(!grepl("^False", panel))]))]
+        bandd <- data.table::data.table(panel = factor(grep("^False", levels(d$panel), value = TRUE), levels = levels(d$panel))); if (nrow(bandd)) bandd[, `:=`(ymin = R$type1.conservative_hi_main, ymax = R$type1.inflated_lo_main)]
+        sit <- sf$features[sf$factor == fac]; what <- gf$what[gf$factor == fac]
+        p <- ggplot(d, aes(x, y, colour = label, shape = label, linetype = label, group = label)) + (if (nrow(bandd)) geom_rect(data = bandd, aes(xmin = -Inf, xmax = Inf, ymin = ymin, ymax = ymax), inherit.aes = FALSE, fill = "#0aac23", alpha = 0.10)) +
+            geom_line(linewidth = 0.8, position = dodge) + geom_linerange(aes(ymin = lo, ymax = hi), linewidth = 0.4, alpha = 0.6, linetype = "solid", position = dodge, show.legend = FALSE) +
+            geom_point(size = 2.8, stroke = 1, fill = "white", position = dodge) + geom_text(aes(label = lab), position = dodge, hjust = -0.35, size = 3.3, colour = "#191919", show.legend = FALSE) +
+            facet_wrap(~panel, ncol = 1, scales = "free_y") +
+            scale_colour_manual(values = setNames(rt$colour, rt$label), breaks = rt$label) + scale_shape_manual(values = setNames(rt$shape, rt$label), breaks = rt$label) +
+            scale_linetype_manual(values = setNames(rt$linetype, rt$label), breaks = rt$label) + guides(colour = guide_legend(ncol = if (nrow(rt) > 4) 2 else 1, byrow = TRUE)) +
+            labs(x = paste0(fac, ": ", what), y = NULL, title = sprintf("Correction ladder against %s: %s, mode %s", fac, TRAIT_NAME[tr], md),
+                 subtitle = paste0(if (length(sit) && nzchar(sit)) paste0("The situation of: ", sit, ". ") else if (fac == "n") "Sample size. " else "",
+                                   "One line per rung (solid, colour fixed by rung order); add-ons dashed. Labels: ", if (is.null(rungs)) "method-id words (no rungs.tsv)" else basename(rungs_path), ". Green band: pass rule 1.", clamp_note),
+                 caption = paste0("Headline test: ", if (md == "A") "total, pooled (mega) analysis" else "joint test of the local-ancestry analysis (Cauchy for the acat version)", ". Bars: 95 % intervals (false positives: replicate-aware).")) + th
+        save_plot(p, nm, "ladder", tr, md, fac, n_series = nrow(rt), h = opt$height + 1.2, data = raw[, .(label, feature, kind, order, colour, linetype, source, x, panel, y, lo, hi, n_tests, alpha)])
+    }
 }
 
 # ---- rule sweeps: false positives and power against each rule's cutoff ----------------------------------------------------------------
@@ -316,8 +367,8 @@ if ("scoreboard" %in% kinds) { sb <- data.table::fread(file.path(sdir, "scoreboa
     sb_traits <- if (nzchar(opt$traits)) traits else intersect(names(SS_TRAITS), sb$trait)       # also traits whose every call failed or was not installed
     d <- sb[state != "not_run" & trait %in% sb_traits]
     if (!nrow(d)) skip_plot("scoreboard", "scoreboard", "no method was called") else {
-        ST <- c(pass = "pass", fail_inflated = "FAIL: inflated", fail_conservative = "FAIL: conservative", not_resolvable = "too few tests to judge", failed = "run failed", not_applicable = "not applicable", not_installed = "not installed")
-        SC <- c("#0aac23", "#dc3c3d", "#f18a59", "#d9d9d9", "#6a4ce2", "#f4f4f4", "#9a9a9a"); SY <- c("ok", "F+", "F-", "?", "X", "n/a", "--")
+        ST <- c(pass = "pass", fail_inflated = "FAIL: inflated", fail_conservative = "FAIL: conservative", too_few_nulls = "outside nominal, too few nulls to call a FAIL", not_resolvable = "too few tests to judge", failed = "run failed", not_applicable = "not applicable", not_installed = "not installed")
+        SC <- c("#0aac23", "#dc3c3d", "#f18a59", "#f2d99c", "#d9d9d9", "#6a4ce2", "#f4f4f4", "#9a9a9a"); SY <- c("ok", "F+", "F-", "?n", "?", "X", "n/a", "--")
         d[, `:=`(st = factor(ST[state], levels = ST), sym = SY[match(state, names(ST))], trait = factor(TRAIT_NAME[trait], levels = TRAIT_NAME))]
         # methods never run in any cell or trait (only "not installed" / "not applicable") get no row: they are named
         # in the caption instead, so the rows that carry a verdict stay readable
@@ -334,7 +385,7 @@ if ("scoreboard" %in% kinds) { sb <- data.table::fread(file.path(sdir, "scoreboa
         nb <- data.table::uniqueN(d$block); nt <- data.table::uniqueN(d$trait); nc <- if (nb * nt > 40) 1L else if (nb * nt > 16) 2L else nt
         p <- ggplot(d, aes(block, method_id, fill = st)) + geom_tile(colour = "white", linewidth = 0.8) + geom_text(aes(label = sym), size = 2.6, colour = "#191919") + facet_wrap(~trait, ncol = nc) +
             scale_fill_manual(values = setNames(SC, ST), drop = FALSE) + labs(x = "Block: the factor stepped (or the centre / special cells)", y = NULL, title = "Scoreboard: false-positive control by method and block",
-                subtitle = sprintf("Pass rule 1 on each method's headline test, pooled over the block's cells, read at %s where the tests allow it (else the smallest level they resolve). Planted-fault cells are included: naive methods are meant to fail there.", fmt_a(R$type1.alpha_main)),
+                subtitle = sprintf("Pass rule 1 on each method's headline test, pooled over the block's cells, read at %s where the tests allow it (else the smallest level they resolve). FAIL only when the interval excludes nominal AND null tests x alpha >= %g; else 'too few nulls'. Planted-fault cells are included: naive methods are meant to fail there.", fmt_a(R$type1.alpha_main), R$type1.fail_min_expected),
             caption = paste0(if (nzchar(key)) paste0("Blocks: ", key, ". ") else "", if (length(idle)) paste0("Not run in any cell (not installed or not applicable), so no row, with or without a meta layer on top: ", paste(sort(unique(sub("^[^@]*@", "", idle))), collapse = ", "), ".") else "")) +
             th + theme(axis.text.x = element_text(angle = 40, hjust = 1, size = 9, lineheight = 0.85), panel.grid = element_blank()) + guides(fill = guide_legend(nrow = 2))
         save_plot(p, "scoreboard", "scoreboard", n_series = data.table::uniqueN(d$method_id), w = min(40, max(opt$width, 3.5 + 0.55 * nb * nc)), h = min(48, max(5, 3 + (0.5 + 0.24 * data.table::uniqueN(d$method_id)) * ceiling(nt / nc)))) } }

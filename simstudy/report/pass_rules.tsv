@@ -26,3 +26,6 @@ choice.power_alpha	5e-8	SPEC v3 6.7 rule 5	level of the mean power that ranks th
 choice.power_tie	0.01	SPEC v3 6.7 rule 5	versions within this of the best are tied: the simpler and faster one is preferred, and the owner decides
 plot.alpha_power	5e-8	SPEC v3 6.7	power level drawn in the power curves
 plot.alpha_type1	1e-3	INTERFACES 4	first level drawn in the false-positive curves (the second is the smallest resolvable one)
+type1.fail_min_expected	20	OURS (tiny-run review, 17 Dec)	scoreboard: a tile is FAIL only when its interval excludes the nominal rate AND n_null x alpha at the level read is at least this; else too_few_nulls
+claims.level2_alpha	0.05	OURS (17 Dec literature review d3/d4: "0.05 within the variant", Bonferroni over the K backgrounds)	level-2 claim: after the variant passes its joint (or Cauchy) test, background k is claimed when its anc<k> p is at most this / K
+readout.alpha	5e-8	SPEC v3 6.7 (primary power level)	level at which directional power, sign-error rate, shared vs specific power and the level-2 false-claim rate are shown on the scoreboard and in the write-up (every level is in the tables)

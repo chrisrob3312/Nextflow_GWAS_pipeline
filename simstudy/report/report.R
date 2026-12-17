@@ -157,6 +157,13 @@ reading <- function(kind, file, row) {
                          names_list(w$feature[w$lo > R$type1.inflated_lo_main | w$hi < R$type1.conservative_hi_main])),
                  sprintf("Without it, every version should sit on base (%s): melded %s; outside the band: %s. Power, with / without: base %s / %s, melded %s / %s.", g(wo, "base"), g(wo, "melded"),
                          names_list(wo$feature[wo$lo > R$type1.inflated_lo_main | wo$hi < R$type1.conservative_hi_main]), g(pw[grepl("WITH the", cells)], "base"), g(pw[grepl("WITHOUT", cells)], "base"), g(pw[grepl("WITH the", cells)], "melded"), g(pw[grepl("WITHOUT", cells)], "melded")))) }
+    if (kind == "ladder") { f <- d[grepl("^False", panel)]; pw <- d[grepl("^Power", panel)]
+        # the step read: where the lowest rung (base) has the most false positives, i.e. where the situation bites
+        b0 <- f[order == min(order)]; top <- if (nrow(b0)) b0$x[which.max(b0$y)] else if (nrow(pw)) pw$x[1] else NA
+        fl <- f[x == top][order(order)]; pl <- pw[x == top][order(order)]; out_b <- f[lo > R$type1.inflated_lo_main | hi < R$type1.conservative_hi_main]
+        return(c(if (nrow(fl)) sprintf("Where the lowest rung has the most false positives (%s = %s), observed / expected (%s): %s. Points wholly outside the band: %s.", row$factor, fl$x[1], sub("^False positives: observed / expected ", "", unique(fl$panel)[1]), paste(sprintf("%s %s", fl$label, num(fl$y)), collapse = "; "),
+                                       if (nrow(out_b)) names_list(paste0(out_b$label, " at ", out_b$x), 6) else "none") else "No false-positive rate is resolvable on this ladder.",
+                 if (nrow(pl)) sprintf("Power at %s = %s (%s): %s. Labels from %s.", row$factor, pl$x[1], sub("^Power at ", "", unique(pl$panel)[1]), paste(sprintf("%s %s", pl$label, pct(pl$y)), collapse = "; "), unique(d$source)[1]) else "No power rows on this ladder.")) }
     if (kind == "rule_sweep") { f <- d[grepl("^False", panel)]; pw <- d[grepl("^Power", panel)]
         return(c(if (nrow(f)) sprintf("Observed / expected false positives move between %s and %s as the cutoff moves (%s). Cutoffs wholly outside the band: %s.", num(min(f$y)), num(max(f$y)), unique(f$panel)[1], names_list(paste(f$base, f$cutoff)[f$lo > R$type1.inflated_lo_main | f$hi < R$type1.conservative_hi_main], 4)) else "No false-positive rate is resolvable for the sweep.",
                  if (nrow(pw)) sprintf("Power moves between %s and %s across the cutoffs.", pct(min(pw$y)), pct(max(pw$y))) else "No power rows for the sweep.")) }
@@ -172,8 +179,8 @@ reading <- function(kind, file, row) {
 }
 KIND_TITLE <- c(scoreboard = "Scoreboard", power_vs_overview = "Power against each stepped factor: every trait and mode", type1_vs_overview = "False positives against each stepped factor: every trait and mode",
                 power_vs = "Power against each stepped factor, per trait and mode (comparators on the same axes)", type1_vs = "False positives against each stepped factor, per trait and mode",
-                qq = "QQ plots of the null variants", feature_ladder = "Feature ladder: one correction at a time, then melded, then stacked", rule_sweep = "Rule cutoff sweeps", meta_layer = "Meta-analysis layer", runtime = "Runtime")
-if (is.null(man) || !any(man$drawn == 1L)) { P("No figure has been drawn", if (is.null(man)) " (`plots.R` has not run for this run directory)" else "", ". See section 11 for the reasons."); B() } else {
+                qq = "QQ plots of the null variants", feature_ladder = "Feature ladder: one correction at a time, then melded, then stacked", ladder = "Correction ladder: every rung against the factor that creates its situation", rule_sweep = "Rule cutoff sweeps", meta_layer = "Meta-analysis layer", runtime = "Runtime")
+if (is.null(man) || !any(man$drawn == 1L)) { P("No figure has been drawn", if (is.null(man)) " (`plots.R` has not run for this run directory)" else "", ". See section 12 for the reasons."); B() } else {
     fig <- 0L
     for (k in names(KIND_TITLE)) { m <- man[kind == k & drawn == 1L]; if (!nrow(m)) next
         P("### ", KIND_TITLE[[k]]); B()
@@ -181,6 +188,7 @@ if (is.null(man) || !any(man$drawn == 1L)) { P("No figure has been drawn", if (i
             P("**Figure ", fig, ".** `plots/", m$file[i], "` (also as PDF)"); B(); P("![", sub("\\.png$", "", m$file[i]), "](../plots/", m$file[i], ")"); B()
             if (k == "scoreboard") { s <- sb[state != "not_run", .N, by = state][order(-N)]
                 P("- ", paste(sprintf("%d %s", s$N, s$state), collapse = ", "), " among ", sum(s$N), " method x trait x block entries (headline test of each method).")
+                P("- A tile is FAIL only when its interval excludes the nominal rate and null tests x alpha at the level read is at least ", R$type1.fail_min_expected, "; ", sum(sb$state == "too_few_nulls"), " entr", if (sum(sb$state == "too_few_nulls") == 1) "y lies" else "ies lie", " outside nominal on fewer expected rejections and are marked `too_few_nulls`, not failed.")
                 P("- Fails are expected in the planted-fault cells for methods without the feature the cell needs; section 7 says which fails were planted.") }
             else if (k %in% c("power_vs_overview", "type1_vs_overview")) { P("- One panel per trait and mode; the per-panel figures and their readings follow below."); P("- Same axes and colours as the single-panel figures.") }
             else { r <- tryCatch(reading(k, m$file[i], m[i]), error = function(e) c(paste0("No reading: ", conditionMessage(e)), "")); P("- ", r[1]); if (nzchar(r[2])) P("- ", r[2]) }
@@ -209,17 +217,37 @@ if (n0(rl)) { fr <- rl[alpha == max(alpha) & band %in% c("fired", "not_fired") &
 # ---- 9. effect estimates ---------------------------------------------------------------------------------------------------------------------------------------------------
 P("## 9. Effect estimates (causal variants)"); B()
 if (n0(eff)) { e <- eff[!rp_is_sweep(method_id), .(estimates = sum(n_est), `relative bias` = sum(bias * n_est) / sum(truth_mean * n_est), `mean SE / empirical SD` = sum(se_ratio * n_est, na.rm = TRUE) / sum(n_est[!is.na(se_ratio)]), `coverage 95 %` = sum(coverage95 * n_est) / sum(n_est)), by = .(method_id, trait, test)][order(method_id, trait, test)]
-    P("Pooled over cells and strata. `anc<k>` rows are the per-background estimates. Coverage must lie in ", R$effect.coverage_lo, "-", R$effect.coverage_hi, " (rule 4). MRD has no single true effect on its scale and is left out."); B(); md_table(e, "summary/effect.tsv")
+    P("Pooled over cells and strata. `anc<k>` rows are the per-background estimates. Coverage must lie in ", R$effect.coverage_lo, "-", R$effect.coverage_hi, " (rule 4). MRD has no single true effect on its scale and is left out."); B()
+    P("Truth the estimates are scored against: **", info$effect_truth %||% "not recorded", "** (`summary/effect_truth.tsv`, per block). `beta_marginal` is the marginal effect a single-variant model estimates; for binary and time-to-event traits the planted `beta` is conditional on all causal variants and the polygenic score, so it is larger (non-collapsible) and bias against it is expected, not a fault."); B()
+    md_table(e, "summary/effect.tsv")
 } else { P("No method returned an effect estimate with a standard error for a causal variant with a known true effect."); B() }
 
-# ---- 10. runtime and memory -----------------------------------------------------------------------------------------------------------------------------------------------------
-P("## 10. Runtime and memory"); B()
+# ---- 10. signs, effect patterns, per-background claims --------------------------------------------------------------------------------------
+P("## 10. Signs, effect patterns and per-background claims"); B()
+dirt <- chr(rd("direction.tsv"), IDC); patt <- chr(rd("power_pattern.tsv"), IDC); clmt <- chr(rd("claims.tsv"), IDC); ra <- R$readout.alpha
+P("Read at ", lev(ra), " (`readout.alpha`; every level is in the tables). Sign and \"which background carries the effect\" are always judged against the planted `beta`."); B()
+if (n0(dirt)) { x <- dirt[!rp_is_sweep(method_id) & abs(alpha - ra) < 1e-12 * ra, .(tests = sum(n_tests), rejected = sum(n_reject), `right sign` = sum(n_right_sign), `wrong sign` = sum(n_wrong_sign)), by = .(method_id, trait, mode, test)]
+    x[, `:=`(`directional power` = ifelse(tests > 0, `right sign` / tests, NA_real_), `sign-error rate` = ifelse(rejected > 0, `wrong sign` / rejected, NA_real_))]
+    P("**Sign-error rate and directional power** (Cao 2024): a rejection at a causal variant counts towards directional power only with the right sign; the sign-error rate is wrong-signed rejections over all rejections."); B()
+    md_table(x[order(method_id, trait, test)], "summary/direction.tsv") } else { P("*(no causal test with an estimate and a nonzero planted effect)*"); B() }
+if (n0(patt)) { x <- patt[!rp_is_sweep(method_id) & abs(alpha - ra) < 1e-12 * ra, .(tests = sum(n_tests), power = if (sum(n_tests) > 0) sum(n_reject) / sum(n_tests) else NA_real_), by = .(method_id, trait, mode, test, scope, pattern)]
+    w <- data.table::dcast(x, method_id + trait + mode + test + scope ~ pattern, value.var = "power")
+    P("**Shared vs specific power** (Gablenz 2026): power by planted effect pattern. `focal` is an effect on one background only (ancestry-specific). Scope `variant` = the variant-level tests; for `anc<k>`, `background_effect` = backgrounds that carry the effect, `background_null` = backgrounds that do not (a rejection there is a false per-background call, before any gating)."); B()
+    md_table(w[order(method_id, trait, test, scope)], "summary/power_pattern.tsv") } else { P("*(no causal variant with a planted pattern was tested)*"); B() }
+if (n0(clmt)) { x <- clmt[!rp_is_sweep(method_id) & abs(alpha - ra) < 1e-12 * ra, .(`level-1 variants` = sum(n_level1), claims = sum(n_claims), `false claims` = sum(n_false_claims), `right claims, wrong sign` = sum(n_sign_wrong)), by = .(method_id, trait, `level-1 test` = test, set)]
+    x[, `false-claim rate` := ifelse(claims > 0, `false claims` / claims, NA_real_)]
+    P("**Level-2 false-claim rate** (Yekutieli 2008): level 1 = the variant passes its joint (or Cauchy) test at ", lev(ra), "; level 2 = background k is claimed when its `anc<k>` p is at most ", R$claims.level2_alpha, " / K. ",
+      "A claim is false when background k carries no planted effect, and every claim at a null variant is false. The child p-values are not independent of the parent here, so no bound is implied: this is measured."); B()
+    md_table(x[order(method_id, trait, set)], "summary/claims.tsv") } else { P("*(no local-ancestry analysis with per-background tests, so no hierarchical claim)*"); B() }
+
+# ---- 11. runtime and memory -----------------------------------------------------------------------------------------------------------------------------------------------------
+P("## 11. Runtime and memory"); B()
 if (n0(rt) && any(rt$n_ok > 0)) { r <- rt[n_ok > 0 & !rp_is_sweep(method_id), .(`calls ok` = sum(n_ok), `hours in total` = sum(sec_total) / 3600, `median s per call` = stats::median(sec_median, na.rm = TRUE), `s per 1,000 tests` = stats::median(sec_per_1k_tests, na.rm = TRUE)), by = .(method_id, trait)][order(-`hours in total`)]
     P("Total recorded method time: ", num(sum(rt$sec_total) / 3600, 2), " core-hours over ", big(sum(rt$n_calls)), " calls."); B(); md_table(r, "summary/runtime.tsv") } else { P("No completed call with a runtime."); B() }
 if (n0(mem)) { P("Peak memory as recorded in the task records:"); B(); md_table(mem) } else { P("Peak memory: **not recorded**. The task records under `record/tasks/` carry no memory figure, so memory per method cannot be reported for this run."); B() }
 
-# ---- 11. what is not shown --------------------------------------------------------------------------------------------------------------------------------------------------------
-P("## 11. What is not shown"); B()
+# ---- 12. what is not shown --------------------------------------------------------------------------------------------------------------------------------------------------------
+P("## 12. What is not shown"); B()
 if (!is.null(man) && any(man$drawn == 0L)) { nd <- man[drawn == 0L, .(figures = .N, examples = names_list(sub("\\.png$", "", file), 3)), by = .(kind, reason = note)]
     P("- Figures not drawn (", sum(man$drawn == 0L), "):"); B(); md_table(nd, "plots/plots.tsv") } else if (is.null(man)) P("- No figure: `plots.R` has not been run.")
 if (n0(cal)) { mx <- max(cal$n_tests); un <- SS_ALPHAS[mx * SS_ALPHAS < R$min_expected]
@@ -232,7 +260,7 @@ P("- Lambda, QQ plots and matched critical values come from histograms of -log10
 P("- The true effect of `total`, `shared` and `fe` is the mean over backgrounds weighted by the EXPECTED alternate-allele count on each background (frequency x summed ancestry), not the realised count.")
 P("- Rule 4 is applied to every estimate with a standard error, not only to refit estimates: the result table does not say which estimate came from a refit other than through `rule_refit`.")
 P("- Not simulated at all, so not shown: phase switch errors, delayed entry, the X chromosome, and per-variant identity by descent between relatives.")
-if (!n0(mem)) P("- Memory per method (see section 10).")
+if (!n0(mem)) P("- Memory per method (see section 11).")
 B()
 
 md <- file.path(odir, "REPORT.md"); ss_atomic(md, function(tmp) writeLines(out, tmp))

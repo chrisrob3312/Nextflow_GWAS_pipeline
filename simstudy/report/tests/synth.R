@@ -81,3 +81,46 @@ rp_make_synth <- function(run_dir, m_null = 2000L, m_causal = 50L, blocks = 2L, 
     }
     invisible(run_dir)
 }
+
+# rp_make_synth_readouts(run_dir, marginal = TRUE): ONE cell, one block, one replicate, trait quant, method eng.la.base
+# (mode B, K = 3), every p and estimate set by hand so the read-outs have known answers (test_report.R checks them):
+#   causal v1-v20 pattern shared (beta 0.5 on backgrounds 1-3); v21-v40 pattern focal (0.5 on background 1 only).
+#   truth.tsv carries beta_marginal = 0.8 x beta when marginal = TRUE (the marginal, non-collapsible effect; finding S9).
+#   joint:  shared 1e-10; focal v21-v30 1e-10, v31-v40 0.5; null 0.5 except the first two null variants 1e-10.
+#   total:  causal p as joint, beta +0.4 except v1-v3 -0.4 (wrong sign); null p 0.5, beta 0.
+#   anc1:   shared 1e-6 (beta 0.4); focal v21-v30 1e-6 (0.4), v31-v40 0.5; the two null variants that pass joint 1e-3.
+#   anc2:   shared 1e-6 (0.4); focal v21-v25 1e-3 (false claims), v31-v33 1e-3 (gated out: joint failed); else 0.5.
+#   anc3:   shared 1e-6 with beta 0.4, except v1-v4 -0.4 (right background, wrong sign); focal 0.5.
+# Expected at alpha 1e-4 (level-2 cut 0.05 / 3): total: 30 of 40 rejected, 27 right-signed, 3 wrong (dir power 0.675,
+# sign error 0.1); power on total: shared 1, focal 0.5; background_effect 70 / 80, background_null 0 / 40 (8 / 40 at
+# 0.01). Claims: causal 30 level-1 variants, 75 claims, 5 false, 4 wrong-signed; null 2 level-1, 2 claims, 2 false.
+rp_make_synth_readouts <- function(run_dir, marginal = TRUE, m_null = 100L) {
+    K <- 3L; f0 <- ss_grid_factors(); g <- as.data.table(c(list(cell_id = "c00001", design = "centre", stepped = "none"), setNames(as.list(f0$centre), f0$factor)))
+    g[, `:=`(n_blocks = "1", reps_per_block = "1", m_null = as.character(m_null), n_causal = "40")]; data.table::setcolorder(g, ss_grid_cols(f0)); ss_fwrite(g, file.path(run_dir, "grid.tsv"))
+    m <- m_null + 40L
+    v <- data.table::data.table(variant_id = sprintf("v%06d", seq_len(m)), chr = 1L, pos = seq_len(m) * 100L, set = rep(c("causal", "null"), c(40L, m_null)), af_1 = 0.2, af_2 = 0.2, af_3 = 0.2, af_obs = 0.2)
+    vc <- v$variant_id[1:40]; vn <- v$variant_id[41:m]
+    truth <- data.table::CJ(trait = "quant", variant_id = vc, k = seq_len(K), sorted = TRUE)
+    truth[, pattern := ifelse(match(variant_id, vc) <= 20L, "shared", "focal")]
+    truth[, beta := ifelse(pattern == "shared" | k == 1L, 0.5, 0)]
+    if (marginal) truth[, beta_marginal := 0.8 * beta]
+    smp <- data.table::data.table(iid = sprintf("s%03d", 1:30), fid = sprintf("s%03d", 1:30), pid = "0", mid = "0", sex = 1L, group = "G1", in_family = 0L, fam_type = "single",
+                                  q_1 = 1 / 3, q_2 = 1 / 3, q_3 = 1 / 3, qhat_1 = 1 / 3, qhat_2 = 1 / 3, qhat_3 = 1 / 3)
+    dd <- ss_data_dir(run_dir, "c00001", 1); dir.create(dd, recursive = TRUE, showWarnings = FALSE)
+    ss_fwrite(v, file.path(dd, "variants.tsv")); ss_fwrite(truth, file.path(dd, "truth.tsv")); ss_fwrite(smp, file.path(dd, "samples.tsv")); writeLines("synthetic", file.path(dd, "_DONE"))
+    i <- seq_len(40L); sh <- i <= 20L; fp <- i >= 21L & i <= 30L
+    pc <- ifelse(sh | fp, 1e-10, 0.5); pn <- c(1e-10, 1e-10, rep(0.5, m_null - 2L))
+    rows <- list(
+        data.table::data.table(variant_id = c(vc, vn), test = "joint", p = c(pc, pn), beta = NA_real_, se = NA_real_),
+        data.table::data.table(variant_id = c(vc, vn), test = "total", p = c(pc, rep(0.5, m_null)), beta = c(ifelse(i <= 3L, -0.4, 0.4), rep(0, m_null)), se = 0.1),
+        data.table::data.table(variant_id = c(vc, vn), test = "anc1", p = c(ifelse(sh | fp, 1e-6, 0.5), ifelse(pn < 1e-3, 1e-3, 0.5)), beta = c(rep(0.4, 40), rep(0, m_null)), se = 0.1),
+        data.table::data.table(variant_id = c(vc, vn), test = "anc2", p = c(ifelse(sh, 1e-6, ifelse(i %in% c(21:25, 31:33), 1e-3, 0.5)), rep(0.5, m_null)), beta = c(ifelse(sh, 0.4, 0.1), rep(0, m_null)), se = 0.1),
+        data.table::data.table(variant_id = c(vc, vn), test = "anc3", p = c(ifelse(sh, 1e-6, 0.5), rep(0.5, m_null)), beta = c(ifelse(i <= 4L, -0.4, ifelse(sh, 0.4, 0)), rep(0, m_null)), se = 0.1))
+    keys <- list(cell_id = "c00001", block = 1L, rep = 1L, method_id = "eng.la.base", trait = "quant", mode = "B", analysis = "la", runtime_sec = 1)
+    res <- ss_finalize(data.table::rbindlist(rows), keys)
+    rd <- ss_results_dir(run_dir, "c00001", 1)
+    ss_write_results(res, file.path(rd, "engine_B.results.tsv.gz"))
+    ss_fwrite(data.table::data.table(cell_id = "c00001", block = 1L, rep = 1L, method_id = "eng.la.base", trait = "quant", mode = "B", analysis = "la", status = "ok", n_rows = nrow(res), n_ok = nrow(res),
+                                     runtime_sec = 1, seed = 1L, started = "2026-01-01 00:00:00", node = "synthetic"), file.path(rd, "engine_B.calls.tsv"))
+    invisible(run_dir)
+}

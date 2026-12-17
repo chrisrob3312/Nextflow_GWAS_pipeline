@@ -28,6 +28,16 @@
 #   verdict.tsv        every pass rule applied, one row per method x trait x mode x analysis x test x rule
 #   memory.tsv         peak memory per stage and method group, when the chain's task records carry it
 #   notes.tsv          what could not be read, and why
+#   effect_truth.tsv   per block: which truth column effect.tsv and rule 4 were read against (beta_marginal when the
+#                      dataset has it, else beta) and how many truth rows fell back to beta
+#   direction.tsv      sign-error rate and directional power (Cao 2024): causal tests with a nonzero planted effect and
+#                      an estimate; dir_power = right-signed rejections / tests, sign_error = wrong-signed / rejections
+#   power_pattern.tsv  power by planted effect pattern (shared, graded, focal, opposite) and scope: 'variant' tests, and
+#                      per-background tests where the background carries an effect or not (Gablenz 2026)
+#   claims.tsv         the hierarchical claim "variant (level 1: joint or Cauchy test at alpha), then background k (level 2:
+#                      anc<k> p <= claims.level2_alpha / K)": claims, false claims (background without a planted effect,
+#                      or a null variant), right claims with the wrong sign; false_claim_rate = level-2 false-claim rate
+#                      (Yekutieli 2008)
 #   summary_info.tsv   the rules file used (md5, whether it is older than the first result), counts
 # ============================================================================
 
@@ -50,7 +60,14 @@ RP_EXTRA_SPECS <- list(
     cutoff = c(SS_SUMMARY_KEYS, "rule", "cutoff", "n_all", "obs_below", "exp_below", "obs_above", "exp_above", "n_both_forms",
                paste0("bf_le_", RP_BF_EDGES)),
     hist = c(SS_SUMMARY_KEYS, "set", "bin", "n"),
-    notes = c("cell_id", "block", "file", "problem"))
+    notes = c("cell_id", "block", "file", "problem"),
+    effect_truth = c("cell_id", "block", "truth_column", "n_truth_rows", "n_fallback_beta"),
+    direction = c(SS_SUMMARY_KEYS, "alpha", "n_tests", "n_reject", "n_right_sign", "n_wrong_sign", "power", "dir_power", "dir_power_lo", "dir_power_hi", "sign_error", "sign_error_lo", "sign_error_hi"),
+    power_pattern = c(SS_SUMMARY_KEYS, "pattern", "scope", "alpha", "n_tests", "n_reject", "power", "ci_lo", "ci_hi"),
+    claims = c(SS_SUMMARY_KEYS, "set", "alpha", "level2_alpha", "n_parent", "n_level1", "n_claims", "n_false_claims", "n_sign_wrong", "false_claim_rate"))
+
+# optional keys of pass_rules.tsv and their defaults (the file in this folder sets them explicitly)
+RP_RULE_DEFAULTS <- list(type1.fail_min_expected = 20, claims.level2_alpha = 0.05, readout.alpha = 5e-8)
 
 # --- rules file, controls file ------------------------------------------------------------------------------------------
 # rp_read_rules(path): pass_rules.tsv (key, value, source, what) as a named list; numbers where they look like numbers.
@@ -64,7 +81,10 @@ rp_read_rules <- function(path = file.path(RP_DIR, "pass_rules.tsv")) {
               "choice.power_tie", "plot.alpha_power", "plot.alpha_type1")
     if (length(setdiff(need, d$key))) ss_stop(path, ": missing rule(s): ", paste(setdiff(need, d$key), collapse = ", "))
     out <- lapply(setNames(d$value, d$key), function(v) { n <- suppressWarnings(as.numeric(v)); if (is.na(n)) v else n })
+    # keys added after the first runs: a rules file from an older code snapshot does not have them and gets these defaults
+    for (k in names(RP_RULE_DEFAULTS)) if (is.null(out[[k]])) out[[k]] <- RP_RULE_DEFAULTS[[k]]
     if (!out$type1.interval %in% c("replicate", "binomial")) ss_stop(path, ": type1.interval must be replicate or binomial")
+    if (!any(abs(out$readout.alpha - SS_ALPHAS) < 1e-12 * out$readout.alpha)) ss_stop(path, ": readout.alpha must be one of ", paste(SS_ALPHAS, collapse = ", "))
     if (!any(abs(out$control.median_abs_dlog10p - RP_DIFF_EDGES) < 1e-12)) ss_stop(path, ": control.median_abs_dlog10p must be one of ", paste(RP_DIFF_EDGES, collapse = ", "), " (the edges the summaries count at)")
     if (!any(abs(out$cutoff.both_forms_dlog10p - RP_BF_EDGES) < 1e-12)) ss_stop(path, ": cutoff.both_forms_dlog10p must be one of ", paste(RP_BF_EDGES, collapse = ", "))
     attr(out, "table") <- d; attr(out, "path") <- normalizePath(path); attr(out, "md5") <- unname(tools::md5sum(path))
@@ -111,13 +131,55 @@ rp_cell_block <- function(grid) ifelse(grid$design == "centre", "centre", ifelse
 # the base version an id is compared with: eng.la.melded -> eng.la.base, eng.mega.spa#c1 -> eng.mega.base,
 # meta.fe@eng.strat.melded -> meta.fe@eng.strat.base; NA when the id has no engine part or is the base itself.
 rp_reference_id <- function(id) {
-    ref <- sub("eng\\.(strat|mega|la)\\.[a-z]+(#[^@]*)?", "eng.\\1.base", id)
+    ref <- sub("eng\\.(strat|mega|la)\\.[A-Za-z0-9_+-]+(#[^@]*)?", "eng.\\1.base", id)
     ifelse(ref == id | !grepl("eng\\.(strat|mega|la)\\.", id), NA_character_, ref)
 }
 rp_is_reference <- function(id) grepl("eng\\.(strat|mega|la)\\.base$", id)
 rp_is_sweep <- function(id) grepl("#", id, fixed = TRUE)
 rp_tag <- function(id) ifelse(rp_is_sweep(id), sub("^[^#]*#([^@]*).*$", "\\1", id), NA_character_)
-rp_feature <- function(id) ifelse(grepl("eng\\.(strat|mega|la)\\.", id), sub("^.*eng\\.(strat|mega|la)\\.([a-z]+).*$", "\\2", id), NA_character_)
+# feature-set word of an engine id (letters, digits, _ + -: the engine's rung ids may be more than one lower-case word)
+rp_feature <- function(id) ifelse(grepl("eng\\.(strat|mega|la)\\.", id), sub("^.*eng\\.(strat|mega|la)\\.([A-Za-z0-9_+-]+).*$", "\\2", id), NA_character_)
+
+# --- correction rungs (ladder figure) --------------------------------------------------------------------------------------
+# Labels and order of the engine's feature sets: simstudy/lib/rungs.tsv when present (feature_set, label, order, kind with
+# kind rung | addon), else the method-id words (order of SS_FEATURE_SETS; base, spa, spamix, spamixlocal, spagrm and melded
+# are rungs, the rest add-ons). Colours: a fixed colour-blind-safe palette (Okabe-Ito) in rung order, so a rung keeps its
+# colour in every figure; add-ons are dashed and take the palette again (without black) in their own order.
+RP_RUNG_PAL <- c("#000000", "#E69F00", "#56B4E9", "#009E73", "#0072B2", "#D55E00", "#CC79A7")
+RP_ADDON_PAL <- c("#D55E00", "#0072B2", "#009E73", "#E69F00", "#CC79A7", "#56B4E9")
+RP_RUNG_SHAPE <- c(16, 17, 15, 18, 4, 8, 7, 3, 9, 10, 12, 13)
+RP_ADDON_SHAPE <- c(1, 2, 0, 5, 6, 14)
+RP_RUNGS_DEFAULT <- file.path(SS_ROOT, "lib", "rungs.tsv")
+rp_read_rungs <- function(path) {
+    d <- data.table::fread(path, sep = "\t", header = TRUE, quote = "", colClasses = c(feature_set = "character", label = "character", order = "numeric", kind = "character"), na.strings = NULL)
+    if (!all(c("feature_set", "label", "order", "kind") %in% names(d))) ss_stop(path, ": columns must include feature_set label order kind")
+    if (anyDuplicated(d$feature_set) || !all(d$kind %in% c("rung", "addon")) || anyNA(d$order)) ss_stop(path, ": feature_set must be unique, order a number, kind rung or addon")
+    d[, .(feature_set, label, order, kind)]
+}
+# rp_rung_table(features, rungs): one row per feature that ran, with label, kind, colour, linetype, shape, source.
+# rungs = a rp_read_rungs() table or NULL (labels from the method ids). A feature that ran but is not in rungs.tsv is
+# an add-on labelled by its id word.
+rp_rung_table <- function(features, rungs = NULL) {
+    features <- unique(features[!is.na(features)])
+    fb <- data.table::data.table(feature_set = SS_FEATURE_SETS, label = SS_FEATURE_SETS, order = seq_along(SS_FEATURE_SETS),
+                                 kind = ifelse(SS_FEATURE_SETS %in% c("base", "spa", "spamix", "spamixlocal", "spagrm", "melded"), "rung", "addon"), source = "method id")
+    full <- if (is.null(rungs)) fb else data.table::copy(rungs)[, source := "rungs.tsv"]
+    extra <- setdiff(features, full$feature_set)
+    if (length(extra)) full <- rbind(full, data.table::data.table(feature_set = extra, label = extra, order = max(full$order) + seq_along(extra), kind = "addon",
+                                                                 source = if (is.null(rungs)) "method id" else "method id (not in rungs.tsv)"))
+    full <- full[order(kind != "rung", order)]
+    full[kind == "rung", `:=`(colour = RP_RUNG_PAL[(seq_len(.N) - 1L) %% length(RP_RUNG_PAL) + 1L], shape = RP_RUNG_SHAPE[(seq_len(.N) - 1L) %% length(RP_RUNG_SHAPE) + 1L], linetype = "solid")]
+    full[kind == "addon", `:=`(colour = RP_ADDON_PAL[(seq_len(.N) - 1L) %% length(RP_ADDON_PAL) + 1L], shape = RP_ADDON_SHAPE[(seq_len(.N) - 1L) %% length(RP_ADDON_SHAPE) + 1L], linetype = "22")]
+    full[feature_set %in% features]
+}
+# the grid factors named in the 'situation' selectors of controls.tsv (fam_share>=0.3|fst>=0.1;... -> fam_share, fst)
+rp_situation_factors <- function(controls) {
+    x <- controls[kind == "situation"]
+    if (!nrow(x)) return(data.table::data.table(factor = character(0), features = character(0)))
+    f <- lapply(x$cells, function(sel) unique(regmatches(sel, gregexpr("[A-Za-z_0-9]+(?=(>=|<=|!=|=|>|<))", sel, perl = TRUE))[[1]]))
+    d <- data.table::data.table(factor = unlist(f), feature = rep(x$feature, lengths(f)))
+    d[, .(features = paste(unique(feature), collapse = ", ")), by = factor]
+}
 # cutoffs in force for each id: data.table(method_id, spa_cutoff, firth_events, refit_p)
 rp_cutoffs <- function(ids, sweeps = ss_sweeps()) {
     out <- data.table::data.table(method_id = ids, spa_cutoff = RP_CUT_DEFAULT[["spa_cutoff"]], firth_events = RP_CUT_DEFAULT[["firth_events"]], refit_p = RP_CUT_DEFAULT[["refit_p"]])
@@ -178,31 +240,45 @@ rp_hist_tail <- function(bin, n, L) { b0 <- floor(L / RP_BIN_W + 1e-9); sum(n[bi
 # --- one block's context: which variants are null / causal, and the true effects --------------------------------------------
 # Only the dataset's small tables are read (variants.tsv, truth.tsv, samples.tsv): they stay when the haplotype files
 # of a block are deleted. Truth of anc<k>: truth.tsv. Truth of total / shared / fe / mega_main: the mean over backgrounds
-# weighted by the expected ALT count on each (af_k x the stratum's summed true ancestry q_k). mrd: no truth (NA).
+# weighted by the expected ALT count on each (af_k x the stratum's summed true ancestry q_k).
+#   truth   (bias, coverage: effect.tsv, rule 4): column beta_marginal of truth.tsv when the file has it (the marginal,
+#           non-collapsible effect every method estimates for binary and tte; finding S9), a row without one falls back to
+#           beta; else beta. mrd: no truth (NA). Which column was used: basis (effect_truth.tsv).
+#   dtruth  (sign, which background carries the effect: direction.tsv, power_pattern.tsv, claims.tsv): always the planted
+#           beta, mrd included (its transform is monotone, so the sign and the zeros hold on the latent scale).
+#   pattern the planted effect pattern of each trait x causal variant.
+.rp_truth_tests <- function(tr, col, v, s, K) {
+    if (!nrow(tr)) return(NULL)
+    b <- tr[[col]]
+    anc <- data.table::data.table(trait = tr$trait, variant_id = tr$variant_id, test = paste0("anc", tr$k), truth = b)
+    strata <- c("ALL", unique(as.character(s$group)))
+    qs <- sapply(strata, function(g) { i <- if (g == "ALL") rep(TRUE, nrow(s)) else s$group == g; vapply(seq_len(K), function(k) sum(s[[paste0("q_", k)]][i]), 1) })
+    qs <- matrix(qs, nrow = K, dimnames = list(NULL, strata))
+    af <- as.matrix(v[match(tr$variant_id, variant_id), paste0("af_", seq_len(K)), with = FALSE])
+    afk <- af[cbind(seq_len(nrow(tr)), tr$k)]
+    tot <- data.table::rbindlist(lapply(strata, function(g) {
+        w <- afk * qs[tr$k, g]
+        a <- data.table::data.table(trait = tr$trait, variant_id = tr$variant_id, w = w, wb = w * b)[, .(truth = sum(wb) / sum(w)), by = .(trait, variant_id)]
+        a[, stratum := g]; a }))
+    tot <- tot[is.finite(truth)]
+    tot <- tot[, .(test = c("total", "shared", "fe", "mega_main")), by = .(trait, variant_id, stratum, truth)]
+    anc <- anc[, .(stratum = strata), by = .(trait, variant_id, test, truth)]
+    rbind(tot[, .(trait, stratum, variant_id, test, truth)], anc[, .(trait, stratum, variant_id, test, truth)])
+}
 rp_block_context <- function(data_dir) {
     need <- file.path(data_dir, c("variants.tsv", "truth.tsv", "samples.tsv"))
     if (!all(file.exists(need))) return(list(problem = paste0("dataset tables missing (", paste(basename(need)[!file.exists(need)], collapse = ", "), "): the block is not summarised")))
     v <- ss_fread(need[1]); tr <- ss_fread(need[2], colClasses = list(character = c("trait", "variant_id"))); s <- ss_fread(need[3])
     K <- sum(grepl("^af_[0-9]+$", names(v)))
-    tr <- tr[trait != "mrd"]
-    truth <- NULL
-    if (nrow(tr)) {
-        anc <- tr[, .(trait, variant_id, test = paste0("anc", k), truth = beta)]
-        strata <- c("ALL", unique(as.character(s$group)))
-        qs <- sapply(strata, function(g) { i <- if (g == "ALL") rep(TRUE, nrow(s)) else s$group == g; vapply(seq_len(K), function(k) sum(s[[paste0("q_", k)]][i]), 1) })
-        qs <- matrix(qs, nrow = K, dimnames = list(NULL, strata))
-        af <- as.matrix(v[match(tr$variant_id, variant_id), paste0("af_", seq_len(K)), with = FALSE])
-        afk <- af[cbind(seq_len(nrow(tr)), tr$k)]
-        tot <- data.table::rbindlist(lapply(strata, function(g) {
-            w <- afk * qs[tr$k, g]
-            a <- data.table::data.table(trait = tr$trait, variant_id = tr$variant_id, w = w, wb = w * tr$beta)[, .(truth = sum(wb) / sum(w)), by = .(trait, variant_id)]
-            a[, stratum := g]; a }))
-        tot <- tot[is.finite(truth)]
-        tot <- tot[, .(test = c("total", "shared", "fe", "mega_main")), by = .(trait, variant_id, stratum, truth)]
-        anc <- anc[, .(stratum = strata), by = .(trait, variant_id, test, truth)]
-        truth <- rbind(tot[, .(trait, stratum, variant_id, test, truth)], anc[, .(trait, stratum, variant_id, test, truth)])
-    }
-    list(vset = v[set %in% c("null", "causal"), .(variant_id, set)], truth = truth, K = K)
+    if (!"pattern" %in% names(tr)) tr[, pattern := NA_character_]
+    te <- tr[trait != "mrd"]
+    has_m <- "beta_marginal" %in% names(te)
+    te[, beta_eff := if (has_m) ifelse(is.finite(beta_marginal), beta_marginal, beta) else beta]
+    basis <- list(truth_column = if (!has_m) "beta" else if (nrow(te) && all(!is.finite(te$beta_marginal))) "beta (beta_marginal empty)" else if (any(!is.finite(te$beta_marginal))) "beta_marginal (beta where missing)" else "beta_marginal",
+                  n_truth_rows = nrow(te), n_fallback_beta = if (has_m) sum(!is.finite(te$beta_marginal)) else nrow(te))
+    pat <- if (nrow(tr)) tr[, .(pattern = pattern[1]), by = .(trait, variant_id)] else NULL
+    list(vset = v[set %in% c("null", "causal"), .(variant_id, set)], truth = .rp_truth_tests(te, "beta_eff", v, s, K), dtruth = .rp_truth_tests(tr, "beta", v, s, K),
+         pattern = pat, basis = basis, K = K)
 }
 
 # --- reduce one chunk of a result table to additive counts -------------------------------------------------------------------
@@ -211,9 +287,18 @@ rp_block_context <- function(data_dir) {
     if (!nrow(d)) return(NULL)
     d[, c(list(n = .N), setNames(lapply(SS_ALPHAS, function(a) sum(p <= a)), .rp_xn)), by = by]
 }
+# level-1 (parent) test of the hierarchical claim "variant, then which background" (Yekutieli 2008): the Cauchy
+# combination for the version that has it, else the K-df joint test
+.rp_parent_test <- function(id) ifelse(rp_feature(sub("#.*$", "", id)) %in% "acat", "acat", "joint")
+# the parent rows a chunk's per-background claims are gated on: mode B rows of the level-1 test with p <= max(SS_ALPHAS)
+.rp_parents <- function(d) { x <- d[analysis == "la" & test == .rp_parent_test(method_id) & p <= max(SS_ALPHAS)]
+    x[, .(method_id, trait, rep, stratum, variant_id, ptest = test, pp = p)] }
+.rp_xr <- paste0("r", seq_along(SS_ALPHAS)); .rp_xw <- paste0("w", seq_along(SS_ALPHAS))
+.rp_xl <- paste0("l", seq_along(SS_ALPHAS)); .rp_xc <- paste0("c", seq_along(SS_ALPHAS)); .rp_xf <- paste0("f", seq_along(SS_ALPHAS)); .rp_xs <- paste0("s", seq_along(SS_ALPHAS))
 # d: rows of RP_READ_COLS; ctx: rp_block_context(); ref: the base-version rows to pair with (or NULL: take them from d);
-# returns a list of small tables (cnt, hist, eff, rules, cut, paired)
-rp_reduce_chunk <- function(d, ctx, sweeps, R, ref = NULL) {
+# parents: the level-1 rows for the claims (or NULL: take them from d);
+# returns a list of small tables (cnt, hist, eff, rules, cut, paired, dir, pat, clm)
+rp_reduce_chunk <- function(d, ctx, sweeps, R, ref = NULL, parents = NULL) {
     d <- d[status == "ok" & variant_id != "*" & !is.na(p)]
     d[ctx$vset, set := i.set, on = "variant_id"]
     d <- d[!is.na(set)]
@@ -232,6 +317,60 @@ rp_reduce_chunk <- function(d, ctx, sweeps, R, ref = NULL) {
             if (nrow(e)) out$eff <- e[, .(n_est = .N, s_truth = sum(truth), s_err = sum(beta - truth), s_err2 = sum((beta - truth)^2), s_se = sum(se),
                                           n_cover = sum(abs(beta - truth) <= stats::qnorm(0.975) * se)), by = RP_KEYS]
         }
+    }
+    # direction (Cao 2024): causal tests with a nonzero planted effect and an estimate; a rejection counts as right-signed
+    # when sign(beta) = sign(truth), wrong-signed when they are opposite
+    if (!is.null(ctx$dtruth)) {
+        e <- d[set == "causal" & is.finite(beta)]
+        if (nrow(e)) {
+            e[ctx$dtruth, dt := i.truth, on = c("trait", "stratum", "variant_id", "test")]
+            e <- e[!is.na(dt) & dt != 0]
+            if (nrow(e)) out$dir <- e[, c(list(n = .N), setNames(lapply(SS_ALPHAS, function(a) sum(p <= a)), .rp_xn),
+                                          setNames(lapply(SS_ALPHAS, function(a) sum(p <= a & sign(beta) == sign(dt))), .rp_xr),
+                                          setNames(lapply(SS_ALPHAS, function(a) sum(p <= a & sign(beta) == -sign(dt))), .rp_xw)), by = RP_KEYS]
+        }
+    }
+    # power by planted effect pattern (Gablenz 2026: "global" vs "local" power): scope 'variant' for every test that is not
+    # per background; for anc<k>: 'background_effect' where background k carries an effect, 'background_null' where it does not
+    if (!is.null(ctx$pattern)) {
+        e <- d[set == "causal"]
+        e[ctx$pattern, pattern := i.pattern, on = c("trait", "variant_id")]
+        e <- e[!is.na(pattern)]
+        if (nrow(e)) {
+            e[, scope := "variant"]
+            if (!is.null(ctx$dtruth) && any(grepl("^anc[0-9]+$", e$test))) {
+                e[ctx$dtruth, dt := i.truth, on = c("trait", "stratum", "variant_id", "test")]
+                e[grepl("^anc[0-9]+$", test), scope := ifelse(is.na(dt), NA_character_, ifelse(dt != 0, "background_effect", "background_null"))]
+                e <- e[!is.na(scope)]
+            }
+            if (nrow(e)) out$pat <- .rp_count(e, c(RP_KEYS, "pattern", "scope"))
+        }
+    }
+    # claims (Yekutieli 2008): level 1 = the variant's parent test at each alpha; level 2, only where level 1 passed = each
+    # background k whose anc<k> p is at most claims.level2_alpha / K. A claim is false when background k carries no
+    # planted effect (every claim at a null variant is false); s = right claim with the wrong sign.
+    la <- d[analysis == "la"]
+    if (nrow(la)) {
+        par_here <- la[test == .rp_parent_test(method_id)]
+        cl <- list()
+        if (nrow(par_here)) cl[[1]] <- par_here[, c(list(n_parent = .N), setNames(lapply(SS_ALPHAS, function(a) sum(p <= a)), .rp_xl)), by = c(RP_KEYS, "set")]
+        ch <- la[grepl("^anc[0-9]+$", test)]
+        if (nrow(ch)) {
+            if (is.null(parents)) parents <- .rp_parents(d)
+            ch <- ch[parents, on = c("method_id", "trait", "rep", "stratum", "variant_id"), nomatch = NULL]
+            if (nrow(ch)) {
+                if (!is.null(ctx$dtruth)) ch[ctx$dtruth, dt := i.truth, on = c("trait", "stratum", "variant_id", "test")] else ch[, dt := NA_real_]
+                a2 <- R$claims.level2_alpha / ctx$K
+                ch[, `:=`(claim = p <= a2, false = set == "null" | (!is.na(dt) & dt == 0), swrong = set == "causal" & !is.na(dt) & dt != 0 & is.finite(beta) & sign(beta) == -sign(dt))]
+                ch[, test := ptest]
+                cl[[2]] <- ch[, c(setNames(lapply(SS_ALPHAS, function(a) sum(pp <= a & claim)), .rp_xc), setNames(lapply(SS_ALPHAS, function(a) sum(pp <= a & claim & false)), .rp_xf),
+                                  setNames(lapply(SS_ALPHAS, function(a) sum(pp <= a & claim & swrong)), .rp_xs)), by = c(RP_KEYS, "set")]
+            }
+        }
+        cl <- cl[!vapply(cl, is.null, NA)]
+        if (length(cl)) { x <- data.table::rbindlist(cl, use.names = TRUE, fill = TRUE)
+            for (cc in setdiff(c("n_parent", .rp_xl, .rp_xc, .rp_xf, .rp_xs), RP_KEYS)) { if (!cc %in% names(x)) x[, (cc) := 0L]; data.table::set(x, which(is.na(x[[cc]])), cc, 0L) }
+            out$clm <- x }
     }
     nl <- d[set == "null"]
     # rules: fired / not fired, and the band just below / just above each rule's cutoff (by the quantity the rule reads)
@@ -293,7 +432,7 @@ rp_addup <- function(lst, by, maxcols = character(0), first = character(0)) {
 .rp_parts <- list(cnt = list(by = c(RP_KEYS, "set", "rep")), hist = list(by = c(RP_KEYS, "set", "bin")), eff = list(by = RP_KEYS),
                   rules = list(by = c(RP_KEYS, "rule", "band")), cut = list(by = c(RP_KEYS, "rule"), first = "cutoff"),
                   paired = list(by = c(RP_KEYS, "ref_method_id", "set"), maxcols = "max_ad"),
-                  clu = list(by = c(RP_KEYS, "set")))
+                  clu = list(by = c(RP_KEYS, "set")), dir = list(by = RP_KEYS), pat = list(by = c(RP_KEYS, "pattern", "scope")), clm = list(by = c(RP_KEYS, "set")))
 .rp_merge_parts <- function(a, b, parts = names(.rp_parts)) {
     for (nm in parts) if (!is.null(b[[nm]])) a[[nm]] <- rp_addup(list(a[[nm]], b[[nm]]), .rp_parts[[nm]]$by, .rp_parts[[nm]]$maxcols %||% character(0), .rp_parts[[nm]]$first %||% character(0))
     a
@@ -323,11 +462,12 @@ rp_reduce_file <- function(file, ctx, sweeps, R, chunk_rows = 2e6) {
     nchunk <- rp_stream(file, chunk_rows, function(d) if (is.null(first)) first <<- d else first <<- FALSE)
     if (nchunk == 0L) return(list())
     if (nchunk == 1L) return(rp_reduce_chunk(first, ctx, sweeps, R))
-    first <- NULL; refs <- list()
+    first <- NULL; refs <- list(); pars <- list()
     rp_stream(file, chunk_rows, function(d) { x <- d[status == "ok" & rp_is_reference(method_id) & !is.na(p), .(method_id, trait, rep, stratum, variant_id, test, lp = -log10(pmax(p, 1e-300)))]
-        refs[[length(refs) + 1L]] <<- x[variant_id %in% ctx$vset$variant_id] })
-    ref <- data.table::rbindlist(refs)
-    rp_stream(file, chunk_rows, function(d) acc <<- .rp_merge_parts(acc, rp_reduce_chunk(d, ctx, sweeps, R, ref = ref)))
+        refs[[length(refs) + 1L]] <<- x[variant_id %in% ctx$vset$variant_id]
+        y <- d[status == "ok" & variant_id %in% ctx$vset$variant_id & !is.na(p)]; pars[[length(pars) + 1L]] <<- .rp_parents(y) })
+    ref <- data.table::rbindlist(refs); par <- data.table::rbindlist(pars)
+    rp_stream(file, chunk_rows, function(d) acc <<- .rp_merge_parts(acc, rp_reduce_chunk(d, ctx, sweeps, R, ref = ref, parents = par)))
     acc
 }
 # per-replicate counts of a block -> sums over its replicates (clusters)
@@ -355,7 +495,7 @@ rp_summarise_cell <- function(run_dir, cell_id, R = rp_read_rules(), sweeps = ss
     out_dir <- file.path(run_dir, "summary", "cells", cell_id)
     dir.create(out_dir, recursive = TRUE, showWarnings = FALSE); unlink(file.path(out_dir, "_DONE"))
     bdirs <- sort(Sys.glob(file.path(run_dir, "results", cell_id, "b*")))
-    acc <- list(); calls <- list(); notes <- list(); n_blocks <- 0L
+    acc <- list(); calls <- list(); notes <- list(); bases <- list(); n_blocks <- 0L
     note <- function(block, file, problem) { notes[[length(notes) + 1L]] <<- data.table::data.table(cell_id = cell_id, block = block, file = file, problem = problem); ss_warn(cell_id, " ", block, " ", file, ": ", problem) }
     for (bd in bdirs) {
         btag <- basename(bd)
@@ -366,6 +506,7 @@ rp_summarise_cell <- function(run_dir, cell_id, R = rp_read_rules(), sweeps = ss
         if (!length(rf)) { note(btag, "", "no result table in this block"); next }
         ctx <- rp_block_context(file.path(run_dir, "data", cell_id, btag))
         if (!is.null(ctx$problem)) { note(btag, "", ctx$problem); next }
+        bases[[length(bases) + 1L]] <- data.table::as.data.table(c(list(cell_id = cell_id, block = btag), ctx$basis))
         blk <- list(); nread <- 0L
         for (f in rf) {
             r <- tryCatch(rp_reduce_file(f, ctx, sweeps, R, chunk_rows), error = function(e) { note(btag, basename(f), paste("result table unreadable:", conditionMessage(e))); NULL })
@@ -378,7 +519,7 @@ rp_summarise_cell <- function(run_dir, cell_id, R = rp_read_rules(), sweeps = ss
         acc <- .rp_merge_parts(acc, blk)
     }
     calls <- if (length(calls)) data.table::rbindlist(calls[!vapply(calls, is.null, NA)]) else NULL
-    W <- function(name, d, cols) { if (is.null(d) || !nrow(d)) d <- .rp_empty(cols) else { d <- data.table::copy(d); if (!"cell_id" %in% names(d)) d[, cell_id := cell_id]; d <- d[, cols, with = FALSE]; data.table::setorderv(d, intersect(c(SS_SUMMARY_KEYS, "alpha"), cols)) }
+    W <- function(name, d, cols) { if (is.null(d) || !nrow(d)) d <- .rp_empty(cols) else { d <- data.table::copy(d); if (!"cell_id" %in% names(d)) d[, cell_id := cell_id]; d <- d[, cols, with = FALSE]; data.table::setorderv(d, intersect(c(SS_SUMMARY_KEYS, "set", "pattern", "scope", "alpha"), cols)) }
         ss_fwrite(d, file.path(out_dir, name)) }
     # type I error (null) and power (causal)
     la <- .rp_long_alpha(acc$clu)
@@ -416,6 +557,26 @@ rp_summarise_cell <- function(run_dir, cell_id, R = rp_read_rules(), sweeps = ss
                                    emp_sd = ifelse(n_est > 1, sqrt(pmax(0, s_err2 - s_err^2 / n_est) / (n_est - 1)), NA_real_), mean_se = s_se / n_est,
                                    coverage95 = n_cover / n_est, rmse = sqrt(s_err2 / n_est))][, se_ratio := mean_se / emp_sd]
     W("effect.tsv", ef, SS_SUMMARY_SPECS$effect)
+    W("effect_truth.tsv", if (length(bases)) data.table::rbindlist(bases) else NULL, RP_EXTRA_SPECS$effect_truth)
+    # direction, power by pattern, claims: long over alpha
+    dr <- NULL
+    if (!is.null(acc$dir)) { w <- acc$dir
+        dr <- data.table::rbindlist(lapply(seq_along(SS_ALPHAS), function(i) w[, c(mget(RP_KEYS), list(alpha = SS_ALPHAS[i], n_tests = n, n_reject = get(.rp_xn[i]), n_right_sign = get(.rp_xr[i]), n_wrong_sign = get(.rp_xw[i])))]))
+        a <- rp_ci(dr$n_right_sign, dr$n_tests); b <- rp_ci(dr$n_wrong_sign, dr$n_reject)
+        dr[, `:=`(power = n_reject / n_tests, dir_power = n_right_sign / n_tests, dir_power_lo = a$lo, dir_power_hi = a$hi,
+                  sign_error = ifelse(n_reject > 0, n_wrong_sign / n_reject, NA_real_), sign_error_lo = b$lo, sign_error_hi = b$hi)] }
+    W("direction.tsv", dr, RP_EXTRA_SPECS$direction)
+    pp <- NULL
+    if (!is.null(acc$pat)) { w <- acc$pat
+        pp <- data.table::rbindlist(lapply(seq_along(SS_ALPHAS), function(i) w[, c(mget(c(RP_KEYS, "pattern", "scope")), list(alpha = SS_ALPHAS[i], n_tests = n, n_reject = get(.rp_xn[i])))]))
+        ci <- rp_ci(pp$n_reject, pp$n_tests); pp[, `:=`(power = n_reject / n_tests, ci_lo = ci$lo, ci_hi = ci$hi)] }
+    W("power_pattern.tsv", pp, RP_EXTRA_SPECS$power_pattern)
+    cm <- NULL
+    if (!is.null(acc$clm)) { w <- acc$clm
+        cm <- data.table::rbindlist(lapply(seq_along(SS_ALPHAS), function(i) w[, c(mget(c(RP_KEYS, "set")), list(alpha = SS_ALPHAS[i], level2_alpha = R$claims.level2_alpha, n_parent = n_parent, n_level1 = get(.rp_xl[i]),
+                                                                                   n_claims = get(.rp_xc[i]), n_false_claims = get(.rp_xf[i]), n_sign_wrong = get(.rp_xs[i])))]))
+        cm[, false_claim_rate := ifelse(n_claims > 0, n_false_claims / n_claims, NA_real_)] }
+    W("claims.tsv", cm, RP_EXTRA_SPECS$claims)
     rl <- NULL
     if (!is.null(acc$rules)) { rl <- .rp_long_alpha(data.table::setnames(data.table::copy(acc$rules), "n", "n_tests")); ci <- rp_ci(rl$n_reject, rl$n_tests); rl[, `:=`(rate = n_reject / n_tests, ci_lo = ci$lo, ci_hi = ci$hi)] }
     if (!is.null(rl)) data.table::setorderv(rl, intersect(c("method_id", "trait", "mode", "analysis", "stratum", "test", "rule", "band", "alpha"), names(rl)))   # same order whatever the chunking
@@ -457,7 +618,10 @@ rp_summarise_cell <- function(run_dir, cell_id, R = rp_read_rules(), sweeps = ss
 # rp_judge(d, by, R): pass rule 1 on pooled counts. d: by-columns + alpha, n_tests, n_reject, n_clusters, sx2, sxn, sn2.
 # One row per by-group: the level read, observed / expected with its interval, and the verdict
 # (pass / fail_inflated / fail_conservative / not_resolvable); `provisional` = 1 when read above type1.alpha_main.
-rp_judge <- function(d, by, R) {
+# fail_min_expected (scoreboard): a would-be fail is kept only when the level it was read at expects at least this many
+# null rejections (n_tests x alpha) and the interval excludes observed / expected = 1; otherwise the verdict is
+# too_few_nulls. NULL = no such condition (pass rule 1 itself).
+rp_judge <- function(d, by, R, fail_min_expected = NULL) {
     cols <- c(by, "alpha_read", "provisional", "n_tests", "n_reject", "ratio", "ci_lo", "ci_hi", "ratio_tail", "ci_lo_tail", "verdict")
     if (is.null(d) || !nrow(d)) return(.rp_empty(cols))
     d <- data.table::copy(d)
@@ -472,7 +636,15 @@ rp_judge <- function(d, by, R) {
     tl <- d[.rp_aeq(alpha, R$type1.alpha_tail) & n_tests * alpha >= R$min_expected, c(by, "ratio", "ci_lo"), with = FALSE]
     data.table::setnames(tl, c("ratio", "ci_lo"), c("ratio_tail", "ci_lo_tail"))
     m <- merge(m, tl, by = by, all.x = TRUE)
-    m[!is.na(ci_lo_tail) & ci_lo_tail > R$type1.inflated_lo_tail & verdict == "pass", verdict := "fail_inflated"]
+    m[, tail_fail := !is.na(ci_lo_tail) & ci_lo_tail > R$type1.inflated_lo_tail & verdict == "pass"]
+    if (!is.null(fail_min_expected)) {
+        main_ok <- m$n_tests * m$alpha >= fail_min_expected & (m$ci_lo > 1 | m$ci_hi < 1)
+        m[grepl("^fail", verdict) & !main_ok, verdict := "too_few_nulls"]
+        nt <- d[.rp_aeq(alpha, R$type1.alpha_tail), c(by, "n_tests"), with = FALSE]; data.table::setnames(nt, "n_tests", "n_tail")
+        m <- merge(m, nt, by = by, all.x = TRUE)
+        m[tail_fail == TRUE & !(n_tail * R$type1.alpha_tail >= fail_min_expected & ci_lo_tail > 1), `:=`(tail_fail = FALSE, verdict = "too_few_nulls")]
+    }
+    m[tail_fail == TRUE, verdict := "fail_inflated"]
     nr <- unique(d[is.na(alpha_read), by, with = FALSE])
     if (nrow(nr)) { nr[, `:=`(alpha_read = NA_real_, provisional = NA_integer_, n_tests = NA_real_, n_reject = NA_real_, ratio = NA_real_, ci_lo = NA_real_, ci_hi = NA_real_,
                               ratio_tail = NA_real_, ci_lo_tail = NA_real_, verdict = "not_resolvable")]; m <- rbind(m[, cols, with = FALSE], nr[, cols, with = FALSE]) }
@@ -502,11 +674,11 @@ rp_merge <- function(run_dir, R = rp_read_rules(), controls = rp_read_controls()
     tmp <- setNames(file.path(sdir, paste0(".merge", Sys.getpid(), ".", names(specs), ".tsv")), names(specs))
     on.exit(unlink(tmp[file.exists(tmp)]), add = TRUE)
     for (nm in names(specs)) data.table::fwrite(.rp_empty(specs[[nm]]), tmp[[nm]], sep = "\t", quote = FALSE)
-    keep <- list(cal = list(), pw = list(), paired = list(), rules = list(), cut = list(), eff = list(), status = list(), heads = list())
+    keep <- list(cal = list(), pw = list(), paired = list(), rules = list(), cut = list(), eff = list(), status = list(), heads = list(), dir = list(), pat = list(), clm = list(), basis = list())
     K5 <- c("method_id", "trait", "mode", "analysis", "test")
     for (cd in cdirs) for (nm in names(specs)) {
         f <- file.path(cd, fname(nm)); if (!file.exists(f)) ss_stop("cell summary incomplete: ", f, " is missing (rerun summarise.R --cell_id ", basename(cd), ")")
-        d <- data.table::fread(f, sep = "\t", header = TRUE, na.strings = "NA", quote = "", colClasses = list(character = intersect(c("cell_id", "method_id", "trait", "mode", "analysis", "stratum", "test", "status", "rule", "band", "set", "ref_method_id", "block", "file", "problem"), specs[[nm]])))
+        d <- data.table::fread(f, sep = "\t", header = TRUE, na.strings = "NA", quote = "", colClasses = list(character = intersect(c("cell_id", "method_id", "trait", "mode", "analysis", "stratum", "test", "status", "rule", "band", "set", "ref_method_id", "block", "file", "problem", "pattern", "scope", "truth_column"), specs[[nm]])))
         if (!identical(names(d), specs[[nm]])) ss_stop(f, ": columns differ from the summary contract")
         if (!nrow(d)) next
         data.table::fwrite(d, tmp[[nm]], sep = "\t", quote = FALSE, na = "NA", append = TRUE)
@@ -519,6 +691,11 @@ rp_merge <- function(run_dir, R = rp_read_rules(), controls = rp_read_controls()
         if (nm == "cutoff") keep$cut[[cd]] <- d[, c(list(cutoff = cutoff[1]), lapply(.SD, function(v) sum(as.numeric(v)))), by = c(K5, "rule"), .SDcols = setdiff(RP_EXTRA_SPECS$cutoff, c(SS_SUMMARY_KEYS, "rule", "cutoff"))]
         if (nm == "effect") keep$eff[[cd]] <- d[!rp_is_sweep(method_id) & !is.na(coverage95), .(n_est = sum(n_est), n_cover = sum(coverage95 * n_est)), by = K5]
         if (nm == "status") keep$status[[cd]] <- d
+        ra <- function(x) x[!rp_is_sweep(method_id) & .rp_aeq(alpha, R$readout.alpha)]
+        if (nm == "direction") keep$dir[[cd]] <- ra(d)[, .(n_tests = sum(n_tests), n_reject = sum(n_reject), n_right = sum(n_right_sign), n_wrong = sum(n_wrong_sign)), by = c("cell_id", K5)]
+        if (nm == "power_pattern") keep$pat[[cd]] <- ra(d)[, .(n_tests = sum(n_tests), n_reject = sum(n_reject)), by = c("cell_id", K5, "pattern", "scope")]
+        if (nm == "claims") keep$clm[[cd]] <- ra(d)[, .(n_claims = sum(n_claims), n_false = sum(n_false_claims)), by = c("cell_id", K5)]
+        if (nm == "effect_truth") keep$basis[[cd]] <- d
     }
     for (nm in names(specs)) { dest <- file.path(sdir, fname(nm))
         if (grepl("\\.gz$", dest)) .rp_gzip_to(tmp[[nm]], dest) else if (!file.rename(tmp[[nm]], dest)) ss_stop("could not write ", dest) }
@@ -553,22 +730,48 @@ rp_merge <- function(run_dir, R = rp_read_rules(), controls = rp_read_controls()
     sb <- NULL
     if (!is.null(cal) && !is.null(heads)) {
         h <- cal[heads, on = c("method_id", "trait", "analysis", "test"), nomatch = NULL]
-        sb <- rp_judge(.rp_sum_cal(h, c(K5, "block", "alpha")), c(K5, "block"), R)
+        # a tile FAILs only when its interval excludes the nominal rate AND n_null x alpha >= type1.fail_min_expected;
+        # a would-be fail on fewer expected rejections is 'too_few_nulls' (tiny runs gave noise-level fails)
+        sb <- rp_judge(.rp_sum_cal(h, c(K5, "block", "alpha")), c(K5, "block"), R, fail_min_expected = R$type1.fail_min_expected)
         sb <- merge(sb, h[, .(n_cells = data.table::uniqueN(cell_id)), by = c(K5, "block")], by = c(K5, "block"))
         data.table::setnames(sb, c("verdict", "alpha_read"), c("state", "alpha"))
-        sb <- sb[, c(K5, "block", "state", "alpha", "provisional", "ratio", "ci_lo", "ci_hi", "n_cells"), with = FALSE]
+        sb[, n_null_x_alpha := n_tests * alpha]
+        sb <- sb[, c(K5, "block", "state", "alpha", "provisional", "ratio", "ci_lo", "ci_hi", "n_cells", "n_null_x_alpha"), with = FALSE]
+    }
+    # read-outs beside each tile, at readout.alpha, pooled over the block's cells: nominal power and directional power /
+    # sign-error rate of the headline test that has estimates, power on shared vs focal (ancestry-specific) effects, and
+    # the level-2 false-claim rate of the per-background claims
+    if (!is.null(sb) && nrow(sb)) {
+        dirk <- bind(keep$dir); patk <- bind(keep$pat); clmk <- bind(keep$clm)
+        ro <- list()
+        if (!is.null(pw) && !is.null(heads)) { x <- addg(pw[heads, on = c("method_id", "trait", "analysis", "test"), nomatch = NULL][.rp_aeq(alpha, R$readout.alpha)])
+            ro$pw <- x[, .(power = if (sum(n_tests) > 0) sum(n_reject) / sum(n_tests) else NA_real_), by = c(K5, "block")] }
+        if (!is.null(dirk) && nrow(dirk)) { h <- rp_headline(unique(dirk[, .(method_id, trait, analysis, test)])); x <- addg(dirk[h, on = c("method_id", "trait", "analysis", "test"), nomatch = NULL])
+            ro$dir <- x[, .(dir_test = test[1], dir_power = if (sum(n_tests) > 0) sum(n_right) / sum(n_tests) else NA_real_, sign_error = if (sum(n_reject) > 0) sum(n_wrong) / sum(n_reject) else NA_real_), by = .(method_id, trait, mode, analysis, block)] }
+        if (!is.null(patk) && nrow(patk) && !is.null(heads)) { x <- addg(patk[scope == "variant"][heads, on = c("method_id", "trait", "analysis", "test"), nomatch = NULL])
+            ro$pat <- x[, .(power_shared = if (sum(n_tests[pattern == "shared"]) > 0) sum(n_reject[pattern == "shared"]) / sum(n_tests[pattern == "shared"]) else NA_real_,
+                            power_specific = if (sum(n_tests[pattern == "focal"]) > 0) sum(n_reject[pattern == "focal"]) / sum(n_tests[pattern == "focal"]) else NA_real_), by = c(K5, "block")] }
+        if (!is.null(clmk) && nrow(clmk)) { x <- addg(clmk)
+            ro$clm <- x[, .(n_claims = sum(n_claims), level2_false_claim = if (sum(n_claims) > 0) sum(n_false) / sum(n_claims) else NA_real_), by = .(method_id, trait, mode, analysis, block)] }
+        for (cc in c("power", "dir_test", "dir_power", "sign_error", "power_shared", "power_specific", "n_claims", "level2_false_claim")) sb[, (cc) := if (cc == "dir_test") NA_character_ else NA_real_]
+        if (!is.null(ro$pw)) sb[ro$pw, power := i.power, on = c(K5, "block")]
+        if (!is.null(ro$dir)) sb[ro$dir, `:=`(dir_test = i.dir_test, dir_power = i.dir_power, sign_error = i.sign_error), on = c("method_id", "trait", "mode", "analysis", "block")]
+        if (!is.null(ro$pat)) sb[ro$pat, `:=`(power_shared = i.power_shared, power_specific = i.power_specific), on = c(K5, "block")]
+        if (!is.null(ro$clm)) sb[ro$clm, `:=`(n_claims = i.n_claims, level2_false_claim = i.level2_false_claim), on = c("method_id", "trait", "mode", "analysis", "block")]
     }
     if (!is.null(status)) {
         st <- addg(data.table::copy(status))
         st[, kind := ifelse(status == "ok", "ok", ifelse(status %in% c("not_applicable", "not_installed"), status, "failed"))]
         s2 <- st[, .(state = if (any(kind == "ok")) "ok" else if (any(kind == "not_installed")) "not_installed" else if (any(kind == "failed")) "failed" else "not_applicable", n_cells = data.table::uniqueN(cell_id)), by = .(method_id, trait, mode, analysis, block)]
         s2 <- s2[state != "ok" & !rp_is_sweep(method_id)]
-        if (nrow(s2)) sb <- rbind(sb, s2[, .(method_id, trait, mode, analysis, test = "*", block, state, alpha = NA_real_, provisional = NA_integer_, ratio = NA_real_, ci_lo = NA_real_, ci_hi = NA_real_, n_cells)])
+        if (nrow(s2)) sb <- rbind(sb, s2[, .(method_id, trait, mode, analysis, test = "*", block, state, alpha = NA_real_, provisional = NA_integer_, ratio = NA_real_, ci_lo = NA_real_, ci_hi = NA_real_, n_cells, n_null_x_alpha = NA_real_)], fill = TRUE)
     }
     seen <- unique(c(if (!is.null(sb)) ss_base_method(sub("^[^@]*@", "", sb$method_id)), if (!is.null(sb)) ss_base_method(sb$method_id)))
     nr <- registry[!method_id %in% seen]
-    if (nrow(nr)) sb <- rbind(sb, nr[, .(method_id, trait = "*", mode, analysis, test = "*", block = "*", state = "not_run", alpha = NA_real_, provisional = NA_integer_, ratio = NA_real_, ci_lo = NA_real_, ci_hi = NA_real_, n_cells = 0L)])
-    ss_fwrite(if (is.null(sb)) .rp_empty(c(K5, "block", "state", "alpha", "provisional", "ratio", "ci_lo", "ci_hi", "n_cells")) else sb[order(method_id, trait, block)], file.path(sdir, "scoreboard.tsv"))
+    if (nrow(nr)) sb <- rbind(sb, nr[, .(method_id, trait = "*", mode, analysis, test = "*", block = "*", state = "not_run", alpha = NA_real_, provisional = NA_integer_, ratio = NA_real_, ci_lo = NA_real_, ci_hi = NA_real_, n_cells = 0L, n_null_x_alpha = NA_real_)], fill = TRUE)
+    sbc <- c(K5, "block", "state", "alpha", "provisional", "ratio", "ci_lo", "ci_hi", "n_cells", "n_null_x_alpha", "power", "dir_test", "dir_power", "sign_error", "power_shared", "power_specific", "n_claims", "level2_false_claim")
+    if (!is.null(sb)) for (cc in setdiff(sbc, names(sb))) sb[, (cc) := NA]
+    ss_fwrite(if (is.null(sb)) .rp_empty(sbc) else sb[order(method_id, trait, block), sbc, with = FALSE], file.path(sdir, "scoreboard.tsv"))
     # ---- pass rule 2: clean controls (reduction) and planted faults
     red <- list(); flt <- list()
     pa <- R$control.power_alpha
@@ -700,7 +903,9 @@ rp_merge <- function(run_dir, R = rp_read_rules(), controls = rp_read_controls()
                      first_result_mtime = if (is.na(first)) "none" else format(first, "%F %T"),
                      pass_rules_before_results = if (is.na(first)) "no results yet" else if (rm <= first) "yes" else "no",
                      grid = if (is.null(grid)) "missing" else paste(nrow(grid), "cells"), cells_summarised = length(cdirs), result_tables = length(rf),
-                     interval = R$type1.interval, bin_width_log10p = RP_BIN_W), file.path(sdir, "summary_info.tsv"))
+                     interval = R$type1.interval, bin_width_log10p = RP_BIN_W,
+                     effect_truth = { b <- bind(keep$basis); if (is.null(b) || !nrow(b)) "no truth read" else paste(sort(unique(b$truth_column)), collapse = "; ") },
+                     readout_alpha = R$readout.alpha, claims_level2_alpha = R$claims.level2_alpha), file.path(sdir, "summary_info.tsv"))
     ss_fwrite(attr(R, "table"), file.path(sdir, "pass_rules.used.tsv")); ss_fwrite(controls, file.path(sdir, "controls.used.tsv"))
     sdir
 }

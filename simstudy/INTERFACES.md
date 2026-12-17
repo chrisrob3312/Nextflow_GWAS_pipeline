@@ -311,7 +311,7 @@ are counted in `status.tsv`.
 | `type1.tsv` | `alpha` (0.05, 0.01, 1e-3, 1e-4, 1e-5, 1e-6, 5e-8), `n_tests`, `n_reject`, `rate`, `ci_lo`, `ci_hi` (exact binomial 95 %, `ss_binom_ci()`), `ratio` (= rate / alpha), `resolvable` (1 when `n_tests * alpha >= 5`) | `null` variants |
 | `lambda.tsv` | `quantile` (0.5, 0.1, 0.01, 0.001), `n_tests`, `lambda` (`ss_lambda()`) | `null` variants |
 | `power.tsv` | `alpha` (same levels), `n_tests`, `n_reject`, `power`, `ci_lo`, `ci_hi` | `causal` variants |
-| `effect.tsv` | `n_est`, `truth_mean`, `bias`, `rel_bias`, `emp_sd`, `mean_se`, `se_ratio` (mean SE / empirical SD), `coverage95`, `rmse` | `causal` variants with `beta`; truth of `anc<k>` = `truth.tsv`; of `total` / `shared` / `fe` = the ALT-count-weighted mean over backgrounds; `mrd` and tests without a single truth: `NA` |
+| `effect.tsv` | `n_est`, `truth_mean`, `bias`, `rel_bias`, `emp_sd`, `mean_se`, `se_ratio` (mean SE / empirical SD), `coverage95`, `rmse` | `causal` variants with `beta`; truth of `anc<k>` = `truth.tsv` column `beta_marginal` when the file has it (a row without one: `beta`), else `beta`; of `total` / `shared` / `fe` = the ALT-count-weighted mean over backgrounds; `mrd` and tests without a single truth: `NA`. The column used is recorded per block in the extra table `effect_truth.tsv` |
 | `rules.tsv` | `rule` (`rule_spa`, `rule_firth`, `rule_refit`), `band` (`not_fired`, `fired`, `just_below`, `just_above` the cutoff), `alpha`, `n_tests`, `n_reject`, `rate`, `ci_lo`, `ci_hi` | `null` variants; sweep ids `<id>#<tag>` are ordinary method ids here |
 | `runtime.tsv` | keys without `stratum`, `test`; `n_calls`, `n_ok`, `n_not_applicable`, `n_not_installed`, `n_failed`, `sec_total`, `sec_median`, `sec_per_1k_tests` | `*.calls.tsv` |
 | `status.tsv` | `cell_id`, `method_id`, `trait`, `mode`, `analysis`, `status`, `n_calls` | `*.calls.tsv` |
@@ -323,6 +323,10 @@ Plots, `<run>/plots/`, each as `.pdf` and `.png`; `<factor>` is a grid factor, t
   resolvable alpha, with intervals)
 - `qq__<cell_id>__<trait>__<mode>.png` (the centre cell and every `special` cell)
 - `feature_ladder__<trait>__<mode>`: base -> each single feature -> melded -> double, with and without the situation
+- `ladder__<trait>__<mode>__<factor>`: the correction ladder, one figure per factor a situation selector names, plus `n`;
+  false positives (observed / expected) and power against the factor's steps, one coloured line per rung, add-ons dashed;
+  legend labels from `lib/rungs.tsv` (`feature_set`, `label`, `order`, `kind` = `rung` | `addon`) when present, else the
+  method-id words (`plots.R --rungs`)
 - `rule_sweep__<rule>__<trait>`: type I error ratio and power against the cutoff
 - `meta_layer__<trait>`: fixed effect, RE2, MR-MEGA, mega, mega + heterogeneity joint, RE2 on mega
 - `runtime__<trait>`
