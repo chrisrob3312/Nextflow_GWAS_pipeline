@@ -293,8 +293,8 @@ if (section("rules")) {
     sw <- run_gwas(dsR, "binary", 1, "local", "spamixlocal", spa_cutoff = "0")
     check("arguments given as text (the sweeps file) are read as numbers", identical(sw$p, s0$p))
     js9 <- s9[test == "joint" & status == "ok"]; bj <- b[test == "joint" & status == "ok"][match(js9$variant_id, variant_id)]
-    check("the joint test of a genotype-side saddlepoint is the sum of its backgrounds' chi-squares where a saddlepoint fired (spa_cutoff 0: every row, joint=sum), base's quadratic form where none did (spa_cutoff 99: joint=model, p identical to base); p_base keeps the model K-df test",
-          all(grepl("joint=sum", s0[test == "joint"]$rule_other)) && all(!is.na(s0[test == "joint" & status == "ok"]$p_base)) &&
+    check("the joint test of a genotype-side saddlepoint is the sum of its backgrounds' chi-squares where a saddlepoint fired (spa_cutoff 0: every tested row, joint=sum), base's quadratic form where none did (spa_cutoff 99: joint=model, p identical to base); p_base keeps the model K-df test",
+          all(grepl("joint=sum", s0[test == "joint" & status == "ok"]$rule_other)) && all(is.na(s0[test == "joint" & status != "ok"]$p)) && all(!is.na(s0[test == "joint" & status == "ok"]$p_base)) &&
           nrow(js9) > 50 && all(grepl("joint=model", js9$rule_other)) && identical(js9$p, bj$p))
     fl <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0.2, firth_events = 1e6, refit_replaces = "effect"); fn <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0.2, firth_events = 0); f0 <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0)
     check("refit_p (R3): variants with a p below it are refitted (rule_refit 1) and only those; 0 switches the refit off for the run and says so (rule_refit 0)",
