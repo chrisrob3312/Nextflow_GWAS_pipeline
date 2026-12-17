@@ -181,6 +181,7 @@ if (is.null(man) || !any(man$drawn == 1L)) { P("No figure has been drawn", if (i
             P("**Figure ", fig, ".** `plots/", m$file[i], "` (also as PDF)"); B(); P("![", sub("\\.png$", "", m$file[i]), "](../plots/", m$file[i], ")"); B()
             if (k == "scoreboard") { s <- sb[state != "not_run", .N, by = state][order(-N)]
                 P("- ", paste(sprintf("%d %s", s$N, s$state), collapse = ", "), " among ", sum(s$N), " method x trait x block entries (headline test of each method).")
+                P("- A tile is FAIL only when its interval excludes the nominal rate and null tests x alpha at the level read is at least ", R$type1.fail_min_expected, "; ", sum(sb$state == "too_few_nulls"), " entr", if (sum(sb$state == "too_few_nulls") == 1) "y lies" else "ies lie", " outside nominal on fewer expected rejections and are marked `too_few_nulls`, not failed.")
                 P("- Fails are expected in the planted-fault cells for methods without the feature the cell needs; section 7 says which fails were planted.") }
             else if (k %in% c("power_vs_overview", "type1_vs_overview")) { P("- One panel per trait and mode; the per-panel figures and their readings follow below."); P("- Same axes and colours as the single-panel figures.") }
             else { r <- tryCatch(reading(k, m$file[i], m[i]), error = function(e) c(paste0("No reading: ", conditionMessage(e)), "")); P("- ", r[1]); if (nzchar(r[2])) P("- ", r[2]) }

@@ -52,6 +52,9 @@ RP_EXTRA_SPECS <- list(
     hist = c(SS_SUMMARY_KEYS, "set", "bin", "n"),
     notes = c("cell_id", "block", "file", "problem"))
 
+# optional keys of pass_rules.tsv and their defaults (the file in this folder sets them explicitly)
+RP_RULE_DEFAULTS <- list(type1.fail_min_expected = 20)
+
 # --- rules file, controls file ------------------------------------------------------------------------------------------
 # rp_read_rules(path): pass_rules.tsv (key, value, source, what) as a named list; numbers where they look like numbers.
 rp_read_rules <- function(path = file.path(RP_DIR, "pass_rules.tsv")) {
@@ -64,6 +67,8 @@ rp_read_rules <- function(path = file.path(RP_DIR, "pass_rules.tsv")) {
               "choice.power_tie", "plot.alpha_power", "plot.alpha_type1")
     if (length(setdiff(need, d$key))) ss_stop(path, ": missing rule(s): ", paste(setdiff(need, d$key), collapse = ", "))
     out <- lapply(setNames(d$value, d$key), function(v) { n <- suppressWarnings(as.numeric(v)); if (is.na(n)) v else n })
+    # keys added after the first runs: a rules file from an older code snapshot does not have them and gets these defaults
+    for (k in names(RP_RULE_DEFAULTS)) if (is.null(out[[k]])) out[[k]] <- RP_RULE_DEFAULTS[[k]]
     if (!out$type1.interval %in% c("replicate", "binomial")) ss_stop(path, ": type1.interval must be replicate or binomial")
     if (!any(abs(out$control.median_abs_dlog10p - RP_DIFF_EDGES) < 1e-12)) ss_stop(path, ": control.median_abs_dlog10p must be one of ", paste(RP_DIFF_EDGES, collapse = ", "), " (the edges the summaries count at)")
     if (!any(abs(out$cutoff.both_forms_dlog10p - RP_BF_EDGES) < 1e-12)) ss_stop(path, ": cutoff.both_forms_dlog10p must be one of ", paste(RP_BF_EDGES, collapse = ", "))
@@ -457,7 +462,10 @@ rp_summarise_cell <- function(run_dir, cell_id, R = rp_read_rules(), sweeps = ss
 # rp_judge(d, by, R): pass rule 1 on pooled counts. d: by-columns + alpha, n_tests, n_reject, n_clusters, sx2, sxn, sn2.
 # One row per by-group: the level read, observed / expected with its interval, and the verdict
 # (pass / fail_inflated / fail_conservative / not_resolvable); `provisional` = 1 when read above type1.alpha_main.
-rp_judge <- function(d, by, R) {
+# fail_min_expected (scoreboard): a would-be fail is kept only when the level it was read at expects at least this many
+# null rejections (n_tests x alpha) and the interval excludes observed / expected = 1; otherwise the verdict is
+# too_few_nulls. NULL = no such condition (pass rule 1 itself).
+rp_judge <- function(d, by, R, fail_min_expected = NULL) {
     cols <- c(by, "alpha_read", "provisional", "n_tests", "n_reject", "ratio", "ci_lo", "ci_hi", "ratio_tail", "ci_lo_tail", "verdict")
     if (is.null(d) || !nrow(d)) return(.rp_empty(cols))
     d <- data.table::copy(d)
@@ -472,7 +480,15 @@ rp_judge <- function(d, by, R) {
     tl <- d[.rp_aeq(alpha, R$type1.alpha_tail) & n_tests * alpha >= R$min_expected, c(by, "ratio", "ci_lo"), with = FALSE]
     data.table::setnames(tl, c("ratio", "ci_lo"), c("ratio_tail", "ci_lo_tail"))
     m <- merge(m, tl, by = by, all.x = TRUE)
-    m[!is.na(ci_lo_tail) & ci_lo_tail > R$type1.inflated_lo_tail & verdict == "pass", verdict := "fail_inflated"]
+    m[, tail_fail := !is.na(ci_lo_tail) & ci_lo_tail > R$type1.inflated_lo_tail & verdict == "pass"]
+    if (!is.null(fail_min_expected)) {
+        main_ok <- m$n_tests * m$alpha >= fail_min_expected & (m$ci_lo > 1 | m$ci_hi < 1)
+        m[grepl("^fail", verdict) & !main_ok, verdict := "too_few_nulls"]
+        nt <- d[.rp_aeq(alpha, R$type1.alpha_tail), c(by, "n_tests"), with = FALSE]; data.table::setnames(nt, "n_tests", "n_tail")
+        m <- merge(m, nt, by = by, all.x = TRUE)
+        m[tail_fail == TRUE & !(n_tail * R$type1.alpha_tail >= fail_min_expected & ci_lo_tail > 1), `:=`(tail_fail = FALSE, verdict = "too_few_nulls")]
+    }
+    m[tail_fail == TRUE, verdict := "fail_inflated"]
     nr <- unique(d[is.na(alpha_read), by, with = FALSE])
     if (nrow(nr)) { nr[, `:=`(alpha_read = NA_real_, provisional = NA_integer_, n_tests = NA_real_, n_reject = NA_real_, ratio = NA_real_, ci_lo = NA_real_, ci_hi = NA_real_,
                               ratio_tail = NA_real_, ci_lo_tail = NA_real_, verdict = "not_resolvable")]; m <- rbind(m[, cols, with = FALSE], nr[, cols, with = FALSE]) }
@@ -553,22 +569,25 @@ rp_merge <- function(run_dir, R = rp_read_rules(), controls = rp_read_controls()
     sb <- NULL
     if (!is.null(cal) && !is.null(heads)) {
         h <- cal[heads, on = c("method_id", "trait", "analysis", "test"), nomatch = NULL]
-        sb <- rp_judge(.rp_sum_cal(h, c(K5, "block", "alpha")), c(K5, "block"), R)
+        # a tile FAILs only when its interval excludes the nominal rate AND n_null x alpha >= type1.fail_min_expected;
+        # a would-be fail on fewer expected rejections is 'too_few_nulls' (tiny runs gave noise-level fails)
+        sb <- rp_judge(.rp_sum_cal(h, c(K5, "block", "alpha")), c(K5, "block"), R, fail_min_expected = R$type1.fail_min_expected)
         sb <- merge(sb, h[, .(n_cells = data.table::uniqueN(cell_id)), by = c(K5, "block")], by = c(K5, "block"))
         data.table::setnames(sb, c("verdict", "alpha_read"), c("state", "alpha"))
-        sb <- sb[, c(K5, "block", "state", "alpha", "provisional", "ratio", "ci_lo", "ci_hi", "n_cells"), with = FALSE]
+        sb[, n_null_x_alpha := n_tests * alpha]
+        sb <- sb[, c(K5, "block", "state", "alpha", "provisional", "ratio", "ci_lo", "ci_hi", "n_cells", "n_null_x_alpha"), with = FALSE]
     }
     if (!is.null(status)) {
         st <- addg(data.table::copy(status))
         st[, kind := ifelse(status == "ok", "ok", ifelse(status %in% c("not_applicable", "not_installed"), status, "failed"))]
         s2 <- st[, .(state = if (any(kind == "ok")) "ok" else if (any(kind == "not_installed")) "not_installed" else if (any(kind == "failed")) "failed" else "not_applicable", n_cells = data.table::uniqueN(cell_id)), by = .(method_id, trait, mode, analysis, block)]
         s2 <- s2[state != "ok" & !rp_is_sweep(method_id)]
-        if (nrow(s2)) sb <- rbind(sb, s2[, .(method_id, trait, mode, analysis, test = "*", block, state, alpha = NA_real_, provisional = NA_integer_, ratio = NA_real_, ci_lo = NA_real_, ci_hi = NA_real_, n_cells)])
+        if (nrow(s2)) sb <- rbind(sb, s2[, .(method_id, trait, mode, analysis, test = "*", block, state, alpha = NA_real_, provisional = NA_integer_, ratio = NA_real_, ci_lo = NA_real_, ci_hi = NA_real_, n_cells, n_null_x_alpha = NA_real_)])
     }
     seen <- unique(c(if (!is.null(sb)) ss_base_method(sub("^[^@]*@", "", sb$method_id)), if (!is.null(sb)) ss_base_method(sb$method_id)))
     nr <- registry[!method_id %in% seen]
-    if (nrow(nr)) sb <- rbind(sb, nr[, .(method_id, trait = "*", mode, analysis, test = "*", block = "*", state = "not_run", alpha = NA_real_, provisional = NA_integer_, ratio = NA_real_, ci_lo = NA_real_, ci_hi = NA_real_, n_cells = 0L)])
-    ss_fwrite(if (is.null(sb)) .rp_empty(c(K5, "block", "state", "alpha", "provisional", "ratio", "ci_lo", "ci_hi", "n_cells")) else sb[order(method_id, trait, block)], file.path(sdir, "scoreboard.tsv"))
+    if (nrow(nr)) sb <- rbind(sb, nr[, .(method_id, trait = "*", mode, analysis, test = "*", block = "*", state = "not_run", alpha = NA_real_, provisional = NA_integer_, ratio = NA_real_, ci_lo = NA_real_, ci_hi = NA_real_, n_cells = 0L, n_null_x_alpha = NA_real_)])
+    ss_fwrite(if (is.null(sb)) .rp_empty(c(K5, "block", "state", "alpha", "provisional", "ratio", "ci_lo", "ci_hi", "n_cells", "n_null_x_alpha")) else sb[order(method_id, trait, block)], file.path(sdir, "scoreboard.tsv"))
     # ---- pass rule 2: clean controls (reduction) and planted faults
     red <- list(); flt <- list()
     pa <- R$control.power_alpha

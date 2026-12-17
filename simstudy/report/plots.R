@@ -316,8 +316,8 @@ if ("scoreboard" %in% kinds) { sb <- data.table::fread(file.path(sdir, "scoreboa
     sb_traits <- if (nzchar(opt$traits)) traits else intersect(names(SS_TRAITS), sb$trait)       # also traits whose every call failed or was not installed
     d <- sb[state != "not_run" & trait %in% sb_traits]
     if (!nrow(d)) skip_plot("scoreboard", "scoreboard", "no method was called") else {
-        ST <- c(pass = "pass", fail_inflated = "FAIL: inflated", fail_conservative = "FAIL: conservative", not_resolvable = "too few tests to judge", failed = "run failed", not_applicable = "not applicable", not_installed = "not installed")
-        SC <- c("#0aac23", "#dc3c3d", "#f18a59", "#d9d9d9", "#6a4ce2", "#f4f4f4", "#9a9a9a"); SY <- c("ok", "F+", "F-", "?", "X", "n/a", "--")
+        ST <- c(pass = "pass", fail_inflated = "FAIL: inflated", fail_conservative = "FAIL: conservative", too_few_nulls = "outside nominal, too few nulls to call a FAIL", not_resolvable = "too few tests to judge", failed = "run failed", not_applicable = "not applicable", not_installed = "not installed")
+        SC <- c("#0aac23", "#dc3c3d", "#f18a59", "#f2d99c", "#d9d9d9", "#6a4ce2", "#f4f4f4", "#9a9a9a"); SY <- c("ok", "F+", "F-", "?n", "?", "X", "n/a", "--")
         d[, `:=`(st = factor(ST[state], levels = ST), sym = SY[match(state, names(ST))], trait = factor(TRAIT_NAME[trait], levels = TRAIT_NAME))]
         # methods never run in any cell or trait (only "not installed" / "not applicable") get no row: they are named
         # in the caption instead, so the rows that carry a verdict stay readable
@@ -334,7 +334,7 @@ if ("scoreboard" %in% kinds) { sb <- data.table::fread(file.path(sdir, "scoreboa
         nb <- data.table::uniqueN(d$block); nt <- data.table::uniqueN(d$trait); nc <- if (nb * nt > 40) 1L else if (nb * nt > 16) 2L else nt
         p <- ggplot(d, aes(block, method_id, fill = st)) + geom_tile(colour = "white", linewidth = 0.8) + geom_text(aes(label = sym), size = 2.6, colour = "#191919") + facet_wrap(~trait, ncol = nc) +
             scale_fill_manual(values = setNames(SC, ST), drop = FALSE) + labs(x = "Block: the factor stepped (or the centre / special cells)", y = NULL, title = "Scoreboard: false-positive control by method and block",
-                subtitle = sprintf("Pass rule 1 on each method's headline test, pooled over the block's cells, read at %s where the tests allow it (else the smallest level they resolve). Planted-fault cells are included: naive methods are meant to fail there.", fmt_a(R$type1.alpha_main)),
+                subtitle = sprintf("Pass rule 1 on each method's headline test, pooled over the block's cells, read at %s where the tests allow it (else the smallest level they resolve). FAIL only when the interval excludes nominal AND null tests x alpha >= %g; else 'too few nulls'. Planted-fault cells are included: naive methods are meant to fail there.", fmt_a(R$type1.alpha_main), R$type1.fail_min_expected),
             caption = paste0(if (nzchar(key)) paste0("Blocks: ", key, ". ") else "", if (length(idle)) paste0("Not run in any cell (not installed or not applicable), so no row, with or without a meta layer on top: ", paste(sort(unique(sub("^[^@]*@", "", idle))), collapse = ", "), ".") else "")) +
             th + theme(axis.text.x = element_text(angle = 40, hjust = 1, size = 9, lineheight = 0.85), panel.grid = element_blank()) + guides(fill = guide_legend(nrow = 2))
         save_plot(p, "scoreboard", "scoreboard", n_series = data.table::uniqueN(d$method_id), w = min(40, max(opt$width, 3.5 + 0.55 * nb * nc)), h = min(48, max(5, 3 + (0.5 + 0.24 * data.table::uniqueN(d$method_id)) * ceiling(nt / nc)))) } }
