@@ -5,7 +5,8 @@
 #   quant, mrd  --fastGWA-mlm. Among people with no related pair GCTA v1.94.1 stops ("the Hi matrix is not
 #               invertible": seen here), so the wrapper then runs the same program's linear regression
 #               (--fastGWA-lr) and says so in rule_other (model=lr). With relatives but a genetic variance that is
-#               not significant, GCTA itself switches to linear regression (its log says so).
+#               not significant, GCTA itself switches to linear regression (its log says so). When it keeps the
+#               genetic variance it tunes on 2,000 variants; in a smaller dataset that stop is not_applicable.
 #   binary      --fastGWA-mlm-binary (fastGWA-GLMM), always with the sparse GRM. It tunes its saddlepoint on 2,000
 #               variants of the genotype file ("can't read 2000 SNPs" otherwise: seen here), so the genotype file is
 #               the whole dataset (all variant sets) and the result is cut back to the tested variants; a dataset
@@ -55,7 +56,14 @@ ss_cmp_fastgwa <- function(ds, trait, mode, args) {
         argv <- c("--bfile", bfile, if (model != "--fastGWA-lr") c("--grm-sparse", grm), model, if (type == "binary") "--joint-covar",
                   "--pheno", fp, if (length(cov)) c("--qcovar", fq), "--keep", cmp_keep_file(ds, keep, paste0(pre, ".keep")), "--maf", 0,
                   "--thread-num", as.integer(args$threads %||% 1L), "--out", pre)
-        cmp_exec(gcta, argv, paste0(pre, ".stdout"), paste("gcta64", model))
+        # --fastGWA-mlm tunes on 2,000 variants of the genotype file when the genetic variance is kept (v1.94.1 stops
+        # with "can't read 2000 SNPs", seen in the integration run); that one stop is not_applicable, any other fails
+        ex <- tryCatch({ cmp_exec(gcta, argv, paste0(pre, ".stdout"), paste("gcta64", model)); NULL }, error = function(e) e)
+        if (!is.null(ex)) {
+            if (ds$m < 2000L && grepl("can't read 2000 SNPs", conditionMessage(ex), fixed = TRUE))
+                return(ss_status("not_applicable", "fastGWA-mlm tunes on 2,000 variants of the genotype file; the dataset has fewer"))
+            stop(ex)
+        }
         r <- cmp_parse_fastgwa(cmp_need_file(paste0(pre, ".fastGWA"), "gcta64"))[variant_id %in% tested]
         lr <- any(grepl("will use linear regression", readLines(paste0(pre, ".stdout"), warn = FALSE), fixed = TRUE))
         r[, rule_other := cmp_kv(model = if (lr) "mlm_to_lr" else sub("^--fastGWA-", "", model), relatives = as.integer(rel), input = "hardcall")]
