@@ -26,7 +26,8 @@ cell <- function(i = 1L, ...) {                                    # a grid row:
     f <- file.path(tmp, sprintf("grid_%d.tsv", i)); g <- g[rep(1L, i)]; g[, cell_id := ss_cell_id(seq_len(i))]; ss_fwrite(g, f); ss_read_grid(f)[i]
 }
 sim <- function(.name, ..., .i = 1L, .block = 1L, .args = list()) {     # dotted names: R would match n = to a formal called name
-    d <- file.path(tmp, .name); suppressMessages(do.call(ss_simulate_block, c(list(cell(.i, ...), .block, d), .args)))
+    d <- file.path(tmp, .name); .args <- utils::modifyList(list(marginal_n = 3000), .args)       # a small marginal-truth draw unless a test asks for more
+    suppressMessages(do.call(ss_simulate_block, c(list(cell(.i, ...), .block, d), .args)))
     list(dir = d, ds = ss_open_dataset(d), valid = ss_validate_dataset(d))
 }
 md5 <- function(d) { f <- setdiff(list.files(d), "_DONE"); setNames(unname(tools::md5sum(file.path(d, f))), f) }
@@ -136,6 +137,34 @@ ok(!length(C$valid) && nrow(ds$truth) == 0 && all(s$fid[i1] == s$fid[i1 + 1]) &&
 pv <- sapply(1:2, function(r) residuals(lm(ss_pheno(ds, "quant", r)$y ~ s$x1 + s$x2))); ok(abs(cor(pv[, 1], pv[, 2])) < 0.06 && abs(var(pv[, 1]) - 1) < 0.08, "replicates have independent polygenic and residual parts; trait variance near 1")
 unlink(C$dir, recursive = TRUE)
 
+# --- marginal truth (S8 / verifier S9): binary and tte effects are not collapsible ---
+Mg <- sim("mg", n = 20000, m_bg = 300, m_null = 20, n_causal = 20, maf = 0.2, maf_pattern = "similar", fam_share = 0, h2_bg = 0.5, effect_binary = 0.55, effect_tte = 0.5,
+          effect_pattern = "focal", reps_per_block = 1, .args = list(marginal_n = 50000)); ds <- Mg$ds; tr <- ds$truth; s <- ds$samples
+mk <- function(t) tr[trait == t & k == 3]
+ok(!length(Mg$valid) && all(c("beta_marginal", "beta_marginal_se") %in% names(tr)) && all(tr[trait %in% c("quant", "mrd"), beta_marginal == beta & beta_marginal_se == 0]) &&
+   all(tr[beta == 0, beta_marginal == 0]) && all(mk("binary")$beta_marginal < 0.55 - 4 * mk("binary")$beta_marginal_se) && all(mk("tte")$beta_marginal < 0.5 - 4 * mk("tte")$beta_marginal_se) &&
+   uniqueN(mk("tte")$beta_marginal) == 1L,
+   sprintf("truth.tsv: beta_marginal = beta for quant / mrd and 0 where beta is 0; attenuated for binary %.3f (conditional 0.55) and tte %.3f (0.5), one value per background", mk("binary")$beta_marginal[1], mk("tte")$beta_marginal[1]))
+hc <- ss_read_hap(ds, ds$idx$causal, "true"); A3 <- ss_anc_dose(hc, 3); Z <- cbind(s$x1, s$x2, s$sex, s$q_2, s$q_3)
+e <- ss_pheno(ds, "tte", 1); yb <- ss_pheno(ds, "binary", 1)$y; Dk <- ss_anc_dose(hc, 3)
+one <- function(t) { r <- t(sapply(seq_along(ds$idx$causal), function(j) { D <- sapply(1:3, function(k) Dk[[k]][, j])
+    cf <- if (t == "binary") summary(glm(yb ~ D + Z, family = binomial()))$coefficients["D3", 1:2] else summary(coxph(Surv(e$time, e$event) ~ D + Z))$coefficients["D3", c(1, 3)]; cf }))
+    c(b = sum(r[, 1] / r[, 2]^2) / sum(1 / r[, 2]^2), se = 1 / sqrt(sum(1 / r[, 2]^2))) }
+ob <- one("binary"); ot <- one("tte")
+okm <- function(o, m, cond) abs(o[["b"]] - m$beta_marginal[1]) < 3 * sqrt(o[["se"]]^2 + m$beta_marginal_se[1]^2) && cond - o[["b"]] > 3 * o[["se"]]
+ok(okm(ob, mk("binary"), 0.55) && okm(ot, mk("tte"), 0.5),
+   sprintf("one-variant fits on a simulated dataset (n 20,000) estimate the marginal truth, not the conditional: binary %.3f (marginal %.3f, conditional 0.55), tte %.3f (marginal %.3f, conditional 0.5)", ob[["b"]], mk("binary")$beta_marginal[1], ot[["b"]], mk("tte")$beta_marginal[1]))
+cf_ <- list.files(tmp, "^truth_marginal_.*\\.tsv$"); km <- ss_read_kv(file.path(Mg$dir, "dataset.meta.tsv"))
+ok(length(cf_) >= 1L && any(grepl(km$sim.marginal_key, cf_, fixed = TRUE)) && km$sim.marginal_n == "50000", "the marginal truth is cached beside the block folders under the key recorded in dataset.meta.tsv")
+mt0 <- file.mtime(file.path(tmp, paste0("truth_marginal_", km$sim.marginal_key, ".tsv")))
+Mg2 <- sim("mg2", .block = 2L, n = 20000, m_bg = 300, m_null = 20, n_causal = 20, maf = 0.2, maf_pattern = "similar", fam_share = 0, h2_bg = 0.5, effect_binary = 0.55, effect_tte = 0.5,
+           effect_pattern = "focal", reps_per_block = 1, .args = list(marginal_n = 50000))
+ok(isTRUE(all.equal(Mg2$ds$truth, tr, check.attributes = FALSE)) && identical(file.mtime(file.path(tmp, paste0("truth_marginal_", km$sim.marginal_key, ".tsv"))), mt0), "another block of the same cell reads the cached marginal truth: the same truth.tsv, computed once")
+rm(hc, A3, Dk); unlink(c(Mg$dir, Mg2$dir), recursive = TRUE)
+nph <- cell(1, nonph = "late", n_causal = 4, maf = 0.2); tn <- ss_sim_effects(sprintf("v%d", 1:4), 3, "shared", 0.004, 0.3, 0.5, 0.2)
+ml <- ss_sim_marginal_truth(nph, tn, 20000)
+ok(nrow(ml) == 6 && all(ml[trait == "tte", beta_marginal > 0.05 & beta_marginal < 0.45]) && all(ml$n_variants == 4L), sprintf("nonph late: the tte marginal truth is the event-weighted average log HR, between 0 and the late-side 0.5 (%.3f)", mean(ml[trait == "tte", beta_marginal])))
+
 # --- null variants are null given global ancestry, and confounded without it (the planted problem is there) ---
 N <- sim("n", n = 3000, m_bg = 300, m_null = 1500, n_causal = 6, fam_share = 0, baseline_anc = 1.5, af_gap_local = 0.2, fst = 0.1, maf = 0.2, reps_per_block = 1); ds <- N$ds; s <- ds$samples
 chi <- function(y, G, X) { X <- cbind(1, X); ry <- y - X %*% qr.solve(X, y); RG <- G - X %*% qr.solve(X, G); r <- as.numeric(crossprod(RG, ry)) / sqrt(colSums(RG^2) * sum(ry^2)); (ds$n - ncol(X) - 1) * r^2 / (1 - r^2) }
@@ -183,6 +212,17 @@ cal <- tapply(as.vector(ht$al1[, bgv]), cut(as.vector(hd$d1[, bgv]), c(-0.01, 0.
 ok(max(abs(cal - mid)) < 0.03, "the dosage is calibrated: P(ALT | dosage) = dosage")
 qh <- as.matrix(ds$samples[, paste0("qhat_", 1:3), with = FALSE]); ok(max(abs(qh[, 3] - rowMeans((ho$an1 == 3) + (ho$an2 == 3)) / 2)) < 1e-9, "qhat uses the observed (erroneous) calls")
 rm(ht, ho, hd); unlink(O$dir, recursive = TRUE)
+# F13a: the dosage is Berkson-like (calibrated), not classical "truth + noise": E[true dose | observed dose] = observed dose,
+# so regressing the truth on the dosage gives slope 1 (classical error would give slope 1 on the other regression)
+O2 <- sim("o2", dosage_noise = 0.20, maf = 0.2, fam_share = 0.3); ds <- O2$ds; ix <- c(ds$idx$null, ds$idx$causal, ds$idx$bg)
+gt <- as.vector(ss_dose(ss_read_hap(ds, ix, "true"))); hd2 <- ss_read_hapdose(ds, ix); gd <- as.vector(hd2$d1 + hd2$d2); rm(hd2)
+bins <- cut(gd, seq(-0.001, 2.001, length.out = 9)); calg <- tapply(gt, bins, mean); midg <- tapply(gd, bins, mean); nb <- tabulate(bins, 8)
+sl <- coef(lm(gt ~ gd)); sr <- coef(lm(gd ~ gt))
+ok(!length(O2$valid) && max(abs(calg - midg)[nb > 500], na.rm = TRUE) < 0.03 && abs(sl[2] - 1) < 0.02 && abs(sl[1]) < 0.01 && sr[2] < 0.9,
+   sprintf("dosage_noise 0.20 (F13a): calibrated, Berkson-like: mean true dose given the dosage = the dosage (largest bin gap %.3f), slope of truth on dosage %.3f, while the dosage on the truth is attenuated (%.3f)", max(abs(calg - midg)[nb > 500], na.rm = TRUE), sl[2], sr[2]))
+fo <- ds$samples$pid != "0"; kids <- rep(fo, length(ix)); slk <- coef(lm(gt[kids] ~ gd[kids]))[2]
+ok(abs(slk - 1) < 0.04, sprintf("the calibration holds for children of parents in the dataset too (slope %.3f): the dosage is drawn from the haplotype's own background frequency", slk))
+unlink(O2$dir, recursive = TRUE)
 
 # --- time to event: censoring patterns, non-proportional hazards, competing events, delayed entry ---
 for (cz in c("admin", "anc_dependent")) { T1 <- sim(paste0("t_", cz), censoring = cz, m_bg = 30, m_null = 30, event_rate = 0.3); e <- ss_pheno(T1$ds, "tte", 1)
@@ -198,6 +238,53 @@ for (np in c("early", "late")) { T3 <- sim(paste0("t_", np), n = 6000, nonph = n
     be <- coef(coxph(Surv(pmin(e$time, ts), e$event * (e$time <= ts)) ~ g + X))[1]; late <- e$time > ts; bl <- coef(coxph(Surv(e$time[late], e$event[late]) ~ g[late] + X[late, ]))[1]
     ok(!length(T3$valid) && abs(mean(e$time[e$event == 1] <= ts) - 0.5) < 0.1 && if (np == "early") be > 0.4 && abs(bl) < 0.1 else abs(be) < 0.1 && bl > 0.4, sprintf("nonph %s: log hazard ratio %.2f before and %.2f after the change point (truth 0.5 on the %s side, 0 on the other)", np, be, bl, np))
     unlink(T3$dir, recursive = TRUE) }
+# F16 shapes: the per-allele log hazard ratio in the three windows cut at the recorded t25 and t75
+for (np in c("delayed_converging", "smooth")) { T3 <- sim(paste0("t_", np), n = 6000, nonph = np, n_causal = 10, maf = 0.2, maf_pattern = "similar", effect_tte = 0.5, event_rate = 0.6, h2_bg = 0, fam_share = 0, m_bg = 10, m_null = 10, reps_per_block = 1)
+    ds <- T3$ds; e <- ss_pheno(ds, "tte", 1); g <- rowSums(ss_dose(ss_read_hap(ds, ds$idx$causal, "true"))); cp <- ss_read_kv(file.path(ds$dir, "dataset.meta.tsv"))$sim.tte_change_point
+    ts <- as.numeric(strsplit(cp, "/", fixed = TRUE)[[1]]); d <- data.frame(time = e$time, event = e$event, g = g, q3 = ds$samples$q_3, x1 = ds$samples$x1, x2 = ds$samples$x2)
+    sp <- survSplit(Surv(time, event) ~ ., data = d, cut = ts, episode = "ep"); bw <- coef(coxph(Surv(tstart, time, event) ~ g:factor(ep) + q3 + x1 + x2, data = sp))[paste0("g:factor(ep)", 1:3)]
+    want <- if (np == "delayed_converging") c(0, 0.5, -0.125) else c(0.5, NA, 0)
+    okw <- if (np == "delayed_converging") all(abs(bw - want) < 0.1) else abs(bw[1] - 0.5) < 0.1 && abs(bw[3]) < 0.1 && bw[2] > 0.08 && bw[2] < 0.42
+    ok(!length(T3$valid) && length(ts) == 2L && ts[1] < ts[2] && okw && abs(mean(e$event) - 0.6) <= 1.5 / ds$n,
+       sprintf("nonph %s: log hazard ratio %.2f / %.2f / %.2f before t25, between, after t75 (truth %s); t25/t75 recorded; event rate as asked", np, bw[1], bw[2], bw[3],
+               if (np == "smooth") "0.5 / fading / 0" else "0 / 0.5 / -0.125"))
+    unlink(T3$dir, recursive = TRUE) }
+pw <- .ss_tte_piecewise(rep(2, 5), c(-1, -0.5, 0, 0.5, 1), rep(0, 5), c(0.1, 0.5, 1, 2, 4), 1.2, c(0.3, 1), c(1, 1, 1), c(0, 0, 0))
+ok(isTRUE(all.equal(pw, (c(0.1, 0.5, 1, 2, 4) / (2 * exp(c(-1, -0.5, 0, 0.5, 1))))^(1 / 1.2))), "the piecewise inversion with a constant weight is the Weibull inversion")
+sm <- .ss_tte_piecewise(rep(1, 3), c(1.5, 1.5, 1.5), rep(0, 3), c(0.2, 1, 3), 1.2, c(0.5, 2), c(1, 1 + log(0.5) / log(4), 0), c(0, -1 / log(4), 0))
+Hn <- function(t) integrate(function(s) exp(1.5 * pmin(1, pmax(0, 1 - log(s / 0.5) / log(4)))) * 1.2 * s^0.2, 0, t)$value
+ok(max(abs(sapply(sm, Hn) - c(0.2, 1, 3))) < 1e-5, "the smooth shape's closed-form inversion agrees with numerical integration of its hazard")
+# F08c frailty misfit: the law changes, the variance and the rank order (so the kinship dependence) do not
+set.seed(11); u0 <- rnorm(20000); V <- 0.3 / 0.7 * pi^2 / 6
+fm <- lapply(setNames(nm = c("gamma", "positive_stable", "two_point", "heavy")), function(ty) .ss_frailty_misfit(u0, V, ty))
+sk <- function(x) mean((x - mean(x))^3) / sd(x)^3; ku <- function(x) mean((x - mean(x))^4) / var(x)^2
+ok(all(vapply(fm, function(x) abs(var(x) - V) < 1e-8 && abs(mean(x)) < 1e-10 && all(diff(x[order(u0)]) >= 0), NA)) && identical(.ss_frailty_misfit(u0, V, "none"), u0),
+   "frailty_misfit: every law keeps the Gaussian part's variance, mean 0 and rank order; none returns it unchanged")
+ok(sk(fm$gamma) < -0.3 && length(unique(fm$two_point)) == 2L && abs(mean(fm$two_point > 0) - 0.2) < 1e-9 && ku(fm$heavy) > 5 && sk(fm$positive_stable) > 0.3,
+   sprintf("frailty_misfit: log gamma left-skewed (%.2f), two-point 20 %% high, heavy kurtosis %.1f, log positive stable right-skewed (%.2f)", sk(fm$gamma), ku(fm$heavy), sk(fm$positive_stable)))
+ps <- .ss_rposstable(2e5, 0.7); ok(max(abs(sapply(c(0.5, 1, 2), function(s) mean(exp(-s * ps)) - exp(-s^0.7)))) < 0.005 && abs(var(log(ps)) - (1 / 0.49 - 1) * pi^2 / 6) < 0.08,
+   "positive stable draw: Laplace transform exp(-s^alpha) and Var(log S) = (1 / alpha^2 - 1) pi^2 / 6")
+T6 <- sim("t_frail", n = 3000, fam_share = 0.5, fam_structure = "sibpair", h2_bg = 0.5, frailty_misfit = "two_point", m_bg = 400, m_null = 20, n_causal = 0, reps_per_block = 1)
+e <- ss_pheno(T6$ds, "tte", 1); i1 <- seq(1, 1500, 2)
+ok(!length(T6$valid) && abs(mean(e$event) - 0.18) <= 1.5 / 3000 && T6$ds$samples$fid[1] == T6$ds$samples$fid[2] && cor(e$event[i1], e$event[i1 + 1]) > 0.04,
+   sprintf("frailty_misfit two_point in a cell with sibs: valid, event rate as asked, sibs' events still correlated (%.3f)", cor(e$event[i1], e$event[i1 + 1])))
+unlink(T6$dir, recursive = TRUE)
+# visit_detection: the same cell with exact times and with visits (no jitter draws nothing, so the exact times are the same)
+V0 <- sim("t_v0", m_bg = 30, m_null = 30, event_rate = 0.3); V3 <- sim("t_v3", m_bg = 30, m_null = 30, event_rate = 0.3, visit_detection = "3mo")
+V6 <- sim("t_v6", m_bg = 30, m_null = 30, event_rate = 0.3, visit_detection = "6mo", .args = list(delayed_entry = 0.3)); Vj <- sim("t_vj", m_bg = 30, m_null = 30, event_rate = 0.3, visit_detection = "3mo_jitter")
+p0 <- fread(file.path(V0$dir, "pheno.tsv.gz")); p3 <- fread(file.path(V3$dir, "pheno.tsv.gz")); p6 <- fread(file.path(V6$dir, "pheno.tsv.gz")); pj <- fread(file.path(Vj$dir, "pheno.tsv.gz"))
+ev <- p0$tte_event__r001 == 1; D3 <- 3 / 48; gap <- p3$tte_time__r001 - p3$tte_left__r001; k3 <- p3$tte_time__r001[ev] / D3
+ok(!length(V3$valid) && !"tte_left__r001" %in% names(p0) && all(c("tte_left__r001", "tte_left__r002") %in% names(p3)) && identical(p0$tte_event__r001, p3$tte_event__r001) &&
+   all(p3$tte_left__r001[ev] < p0$tte_time__r001[ev] + 1e-6 & p0$tte_time__r001[ev] <= p3$tte_time__r001[ev] + 1e-6) && identical(p3$tte_time__r001[!ev], p0$tte_time__r001[!ev]) && all(gap[!ev] == 0),
+   "visit_detection 3mo: same events; each exact event time lies in (tte_left, tte_time]; censored times unchanged with tte_left = tte_time")
+ok(mean(abs(k3 - round(k3)) < 1e-4) > 0.9 && all(gap[ev] <= D3 + 1e-6) && mean(abs(gap[ev] - D3) < 1e-4) > 0.9 && ss_read_kv(file.path(V3$dir, "dataset.meta.tsv"))$sim.pheno_extra_columns == "tte_left",
+   sprintf("visit_detection 3mo: %.0f %% of events found on a 3-month visit (the rest at the last contact), the interval is one visit apart; recorded in the meta", 100 * mean(abs(k3 - round(k3)) < 1e-4)))
+e6 <- p6$tte_event__r001 == 1; g6 <- (p6$tte_time__r001 - p6$tte_left__r001)[e6]
+ok(!length(V6$valid) && all(p6$tte_left__r001 >= p6$tte_entry__r001) && all(p6$tte_time__r001 > p6$tte_entry__r001) && mean(abs(g6 - 6 / 48) < 1e-4) > 0.85 && all(g6 <= 6 / 48 + 1e-6) &&
+   ss_read_kv(file.path(V6$dir, "dataset.meta.tsv"))$sim.pheno_extra_columns == "tte_entry,tte_left", "visit_detection 6mo with delayed entry: visits counted from entry, 6-month intervals, both extra columns recorded")
+gj <- (pj$tte_time__r001 - pj$tte_left__r001)[pj$tte_event__r001 == 1]
+ok(!length(Vj$valid) && all(gj > 0) && all(gj <= 1.5 * D3 + 1e-6) && sd(gj) > 0.1 * D3 && abs(median(gj) - D3) < 0.25 * D3, sprintf("visit_detection 3mo_jitter: intervals vary (SD %.3f of a 3-month step), at most 1.5 steps", sd(gj) / D3))
+unlink(c(V0$dir, V3$dir, V6$dir, Vj$dir), recursive = TRUE)
 T4 <- sim("t_entry", m_bg = 30, m_null = 30, event_rate = 0.3, .args = list(delayed_entry = 0.4)); p4 <- fread(file.path(T4$dir, "pheno.tsv.gz"))
 ok(!length(T4$valid) && all(c("tte_entry__r001", "tte_entry__r002") %in% names(p4)) && all(p4$tte_time__r001 > p4$tte_entry__r001) && abs(mean(p4$tte_entry__r001 > 0) - 0.4) < 0.04 && abs(mean(p4$tte_event__r001) - 0.3) <= 1.5 / nrow(p4),
    "delayed_entry 0.4: tte_entry columns, entry before the exit time for everyone, event rate as asked; still a valid dataset")
@@ -219,7 +306,7 @@ ok(m1[["hap_true.bin"]] != md5(R4$dir)[["hap_true.bin"]] && m1[["hap_true.bin"]]
 ok(R1$ds$seed == ss_seed(20261216, 1, 1, 1) && as.integer(ss_read_kv(file.path(R1$dir, "dataset.meta.tsv"))$sim.seed_pheno) == ss_seed(20261216, 1, 1, 2), "seeds are ss_seed(run seed, cell number, block, stream 1 / 2)")
 t_before <- file.mtime(file.path(R1$dir, "hap_true.bin")); Sys.sleep(1.1); suppressMessages(ss_simulate_block(cell(1, la_error = 0.02, dosage_noise = 0.05, m_bg = 200, m_null = 150), 1L, R1$dir))
 ok(identical(file.mtime(file.path(R1$dir, "hap_true.bin")), t_before), "a finished dataset is not simulated again")
-suppressMessages(ss_simulate_block(cell(1, la_error = 0.02, dosage_noise = 0.05, m_bg = 200, m_null = 150), 1L, R1$dir, force = TRUE)); ok(file.mtime(file.path(R1$dir, "hap_true.bin")) > t_before && identical(unname(md5(R1$dir)), unname(m1)), "force = TRUE simulates it again, to the same bytes")
+suppressMessages(ss_simulate_block(cell(1, la_error = 0.02, dosage_noise = 0.05, m_bg = 200, m_null = 150), 1L, R1$dir, marginal_n = 3000, force = TRUE)); ok(file.mtime(file.path(R1$dir, "hap_true.bin")) > t_before && identical(unname(md5(R1$dir)), unname(m1)), "force = TRUE simulates it again, to the same bytes")
 ok(throws(ss_simulate_block(cell(1), 4L, file.path(tmp, "x1"))) && throws(ss_simulate_block(cell(1, h2_bg = 0.3, m_bg = 0), 1L, file.path(tmp, "x2"))) && throws(ss_simulate_block(list(cell_id = "c00001"), 1L, file.path(tmp, "x3"))),
    "stops on a block beyond n_blocks, on h2_bg > 0 without background variants, on a cell without the grid columns")
 unlink(c(R2$dir, R3$dir, R4$dir, R5$dir), recursive = TRUE)
@@ -232,8 +319,8 @@ ok(run(cli, "--help") == 0 && run(cli2, "--help") == 0, "--help exits 0 (simulat
 ok(run(cli, c("--grid", gf, "--cell_id", "c00001")) != 0 && run(cli, c("--grid", gf, "--cell_id", "c00009", "--block", "1", "--out_dir", file.path(tmp, "z"))) != 0 &&
    run(cli, c("--grid", gf, "--cell_id", "c00001", "--block", "1", "--out_dir", file.path(tmp, "z"), "--nonsense", "1")) != 0 && run(cli, c("--grid", gf, "--cell_id", "c00001", "--block", "1")) != 0 && !dir.exists(file.path(tmp, "z")),
    "the command line fails on a missing option, an unknown cell, an unknown option, no output folder")
-ok(run(cli2, c("--grid", gf, "--cell", "c00001", "--rep-block", "1", "--out", file.path(tmp, "cli"))) == 0 && identical(unname(md5(file.path(tmp, "cli"))), unname(m1)), "simulate_cell.R --cell --rep-block --out writes the same bytes as the function")
-ok(run(cli, c("--grid", gf, "--cell_id", "c00001", "--block", "2", "--run_dir", file.path(tmp, "run"))) == 0 && file.exists(file.path(ss_data_dir(file.path(tmp, "run"), "c00001", 2), "_DONE")), "--run_dir writes to <run>/data/<cell_id>/b<BBB>")
+ok(run(cli2, c("--grid", gf, "--cell", "c00001", "--rep-block", "1", "--out", file.path(tmp, "cli"), "--marginal_n", "3000")) == 0 && identical(unname(md5(file.path(tmp, "cli"))), unname(m1)), "simulate_cell.R --cell --rep-block --out writes the same bytes as the function")
+ok(run(cli, c("--grid", gf, "--cell_id", "c00001", "--block", "2", "--run_dir", file.path(tmp, "run"), "--marginal_n", "3000")) == 0 && file.exists(file.path(ss_data_dir(file.path(tmp, "run"), "c00001", 2), "_DONE")), "--run_dir writes to <run>/data/<cell_id>/b<BBB>")
 ct <- system2(rs, c(file.path(SS_ROOT, "tests", "contract_test.R"), "--dataset", paste(file.path(tmp, "cli"), ss_data_dir(file.path(tmp, "run"), "c00001", 2), sep = ",")), stdout = TRUE, stderr = FALSE)
 ok(any(grepl("^2 passed, 0 failed", ct)), "tests/contract_test.R --dataset passes on the simulator's datasets")
 

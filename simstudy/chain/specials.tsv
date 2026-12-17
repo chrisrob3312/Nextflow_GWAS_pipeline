@@ -8,5 +8,9 @@ small_minority_relatives	stage1	minority_share=0.02;fam_share=0.30;fam_minority_
 felix_design	stage1	n=10000;fam_share=0.50	the FELIX paper's design: N 10,000, half in families (quantitative and binary 10 % come from this one dataset)
 felix_design_rare	stage1	n=10000;fam_share=0.50;prevalence=0.01	the FELIX paper's design at 1 % prevalence, where it reports Tractor-Mix inflated
 realistic	stage1	dosage_noise=0.20;la_error=0.05	every data-quality problem at once (imputation noise, local-ancestry call error): what to expect on real data; not part of any curve
+frailty_gamma	stage1	frailty_misfit=gamma	F08c frailty misfit: gamma frailty at the centre variance and kinship rank order; the engine still fits its Gaussian (GRM) frailty. Null calibration of the score tests is the point
+frailty_stable	stage1	frailty_misfit=positive_stable	F08c frailty misfit: positive stable frailty (the marginal HR stays proportional); Hsu et al. 2007 report the largest coefficient bias with it
+frailty_two_point	stage1	frailty_misfit=two_point	F08c frailty misfit: a discrete two-point mixture (20 % high-risk class) at the centre variance
+frailty_heavy	stage1	frailty_misfit=heavy	F08c frailty misfit: heavy-tailed log frailty (t, 3 df) at the centre variance
 fault_group_variance	stage2	var_anc_ratio=4;minority_share=0.05	planted fault: residual variance four times larger on a 5 % background; a single residual variance must fail here
 k5_common	test	k_anc=5;n=600;frac_admixed=0.3;minority_share=0.20;maf=0.20	test cell, picked by id only (design tiny5): five backgrounds with single-background groups large enough and a variant common enough that every stratum has usable rows, so the meta layer (MR-MEGA needs four strata) runs on real rows at toy size

@@ -315,12 +315,19 @@ ss_sim_effects <- function(variant_ids, K, effect_pattern, effect_quant, effect_
 # One time-to-event replicate. Cumulative hazard of person i: a_i H0(min(t, tstar)) + b_i (H0(t) - H0(tstar))+, with
 # H0(t) = t^shape, a_i = exp(lp0 + g_i [effect on early]), b_i = exp(lp0 + g_i [effect on late]); nonph "none": a = b;
 # "early" / "late": the genetic part (centred) acts only before / only after tstar, the median event time of the
-# proportional-hazards draw, so the per-allele log hazard ratio is beta on one side and 0 on the other. The event time is drawn
+# proportional-hazards draw, so the per-allele log hazard ratio is beta on one side and 0 on the other.
+# The two smooth-or-three-piece shapes (F16) use t25 and t75, the 25 % and 75 % event-time quantiles of the
+# proportional-hazards draw, and act on the centred genetic part gc through a weight w(t) (log HR(t) = beta w(t)):
+#   "delayed_converging": w = 0 before t25, 1 from t25 to t75, -0.25 after t75 (Lin et al. 2020's delayed effect with
+#                         converging tails; their HR 0.99 -> 0.48 -> 1.2 has the same 0 / 1 / -0.25 ratio on the log scale)
+#   "smooth":             w = 1 before t25, falling linearly in log t to 0 at t75, 0 after: a continuous fading
+#                         effect with no jump, so no piecewise test gains from knowing a break point.
+# Both are drawn by exact inversion of the piecewise cumulative hazard (.ss_tte_piecewise). The event time is drawn
 # conditional on being event-free at entry (left truncation), so delayed entry needs no rejection. A competing event
 # has its own Weibull clock from entry. Censoring: uniform (entry + U(0, c)), admin (entry + c), anc_dependent
 # (entry + U(0, c) exp(-q_K): the focal background's people are followed for less time). c, and the competing clock's
 # scale, are solved so that the shares with the event and with the competing event are the requested ones.
-.ss_sim_tte <- function(lp0, g, qK, x1, event_rate, censoring, nonph, competing_rate, shape, delayed_entry) {
+.ss_sim_tte <- function(lp0, g, qK, x1, event_rate, censoring, nonph, competing_rate, shape, delayed_entry, visit = "off", visit_unit_months = 48) {
     n <- length(lp0); E <- rexp(n); U <- runif(n); E2 <- rexp(n)
     A <- numeric(n); if (delayed_entry > 0) { late <- runif(n) < delayed_entry; A[late] <- runif(sum(late)) * log(2)^(1 / shape) }
     H0 <- function(t) t^shape; H0i <- function(h) h^(1 / shape)
@@ -339,8 +346,13 @@ ss_sim_effects <- function(variant_ids, K, effect_pattern, effect_quant, effect_
         if (!is.finite(lc)) ss_stop("time to event: event_rate ", event_rate, " cannot be reached (too many competing events)")
         list(C = Cfun(lc), T2 = T2)
     }
-    a <- exp(lp0 + g); Tev <- H0i(H0(A) + E / a); tstar <- NA_real_
-    if (nonph != "none") {
+    a <- exp(lp0 + g); Tev <- H0i(H0(A) + E / a); tstar <- tstar2 <- NA_real_
+    if (nonph %in% c("delayed_converging", "smooth")) {
+        s0 <- solve(Tev); ev <- Tev <= s0$C & Tev < s0$T2; qq <- stats::quantile(Tev[ev], c(0.25, 0.75), names = FALSE); tstar <- qq[1]; tstar2 <- qq[2]
+        L <- log(tstar2 / tstar)
+        w <- if (nonph == "delayed_converging") list(a = c(0, 1, -0.25), c = c(0, 0, 0)) else list(a = c(1, 1 + log(tstar) / L, 0), c = c(0, -1 / L, 0))
+        Tev <- .ss_tte_piecewise(exp(lp0 + mean(g)), g - mean(g), A, E, shape, c(tstar, tstar2), w$a, w$c)
+    } else if (nonph != "none") {
         s0 <- solve(Tev); ev <- Tev <= s0$C & Tev < s0$T2; tstar <- stats::median(Tev[ev])
         gc <- g - mean(g)                                             # the mean genetic shift stays on throughout, so the change point stays near the median event
         a <- exp(lp0 + mean(g) + if (nonph == "early") gc else 0); b <- exp(lp0 + mean(g) + if (nonph == "late") gc else 0)
@@ -349,10 +361,83 @@ ss_sim_effects <- function(variant_ids, K, effect_pattern, effect_quant, effect_
     }
     s <- solve(Tev)
     time <- pmin(Tev, s$T2, s$C); code <- ifelse(Tev <= s$C & Tev < s$T2, 1L, ifelse(s$T2 < Tev & s$T2 <= s$C, 2L, 0L))
-    sc <- stats::median(time); time <- time / sc; A <- A / sc; tstar <- tstar / sc       # time unit: the median follow-up
+    sc <- stats::median(time); time <- time / sc; A <- A / sc; tstar <- tstar / sc; tstar2 <- tstar2 / sc       # time unit: the median follow-up
+    left <- NULL
+    if (visit != "off") { vv <- .ss_tte_visits(time, code, A, pmin(s$C, s$T2) / sc, visit, visit_unit_months); time <- vv$time; left <- vv$left }
     entry <- floor(A * 1e6) / 1e6; time <- pmax(round(time, 6), entry + 1e-6)
-    list(time = time, event = code, entry = entry, tstar = tstar)
+    if (!is.null(left)) left <- pmin(pmax(round(left, 6), entry), time)
+    list(time = time, event = code, entry = entry, tstar = tstar, tstar2 = tstar2, left = left)
 }
+# .ss_tte_visits(): interval censoring by scheduled visits (visit_detection). An event of interest is only seen at the
+# first visit at or after it; the last visit before it (event-free) is kept as `left`. Visits every 3 or 6 months from
+# entry; "_jitter": each visit moves by U(-1/4, 1/4) of the interval. The time unit (the median follow-up) is
+# visit_unit_months months. The last contact (censoring or the competing event) also counts as a visit, so the event
+# is never seen after it. Competing events and censoring stay exact (left = time).
+.ss_tte_visits <- function(time, code, A, last_contact, visit, unit_months) {
+    D <- switch(sub("_jitter$", "", visit), `3mo` = 3, `6mo` = 6, ss_stop("unknown visit_detection '", visit, "'")) / unit_months
+    left <- time; ev <- which(code == 1L); if (!length(ev)) return(list(time = time, left = left))
+    Te <- time[ev]; a <- A[ev]; j0 <- ceiling((Te - a) / D - 1e-12); j0[j0 < 1] <- 1
+    if (!grepl("_jitter$", visit)) { rt <- a + j0 * D; lt <- a + (j0 - 1) * D }
+    else {                                                     # candidate visits j0 - 2 .. j0 + 1 bracket the event whatever the jitter
+        J <- outer(j0, -2:1, "+"); U <- matrix(runif(length(ev) * 4, -D / 4, D / 4), ncol = 4)
+        Vt <- a + J * D + U; Vt[J < 1] <- NA; Vt[J == 0] <- a[row(J)[J == 0]]
+        lt <- pmax(a, apply(ifelse(!is.na(Vt) & Vt < Te, Vt, -Inf), 1, max))
+        rt <- apply(ifelse(!is.na(Vt) & Vt >= Te, Vt, Inf), 1, min)
+    }
+    time[ev] <- pmin(rt, pmax(last_contact[ev], Te)); left[ev] <- lt
+    list(time = time, left = left)
+}
+# .ss_tte_piecewise(): event times under a cumulative hazard whose genetic log hazard ratio changes with time, by exact
+# inversion. Three segments [0, b1), [b1, b2), [b2, Inf); on segment j the hazard of person i is
+#   base_i exp(gc_i w_j(s)) shape s^(shape - 1),  w_j(s) = wa[j] + wc[j] log(s)
+# so its integral is a power of s and inverts in closed form (k = shape + gc wc[j]; k = 0 gives a logarithm). wc[1]
+# must be 0 (the first segment starts at 0). The person is event-free at entry A and needs E (Exp(1)) more hazard.
+.ss_tte_piecewise <- function(base, gc, A, E, shape, brk, wa, wc) {
+    if (wc[1] != 0 || length(brk) != 2L || !(brk[1] < brk[2])) ss_stop("internal: .ss_tte_piecewise needs wc[1] = 0 and two increasing break points")
+    lo <- c(0, brk); hi <- c(brk, Inf); n <- length(base)
+    seg <- function(j, u, v) {                                     # integral of the hazard over [u, v] within segment j
+        r <- base * exp(gc * wa[j]) * shape; k <- shape + gc * wc[j]
+        out <- ifelse(abs(k) > 1e-10, r * (v^k - u^k) / ifelse(abs(k) > 1e-10, k, 1), r * log(v / u)); out[v <= u] <- 0; out }
+    inv <- function(j, u, h, idx) {                                # t in segment j with integral h from u
+        r <- (base * exp(gc * wa[j]) * shape)[idx]; k <- (shape + gc * wc[j])[idx]
+        ifelse(abs(k) > 1e-10, pmax(u^k + h * k / r, 0)^(1 / ifelse(abs(k) > 1e-10, k, 1)), u * exp(h / r)) }
+    HA <- numeric(n); for (j in 1:3) { v <- pmin(A, hi[j]); HA <- HA + ifelse(A > lo[j], seg(j, rep(lo[j], n), v), 0) }
+    rem <- HA + E; Tt <- rep(NA_real_, n)                          # walk the segments from time 0 on the total hazard
+    for (j in 1:3) {
+        cap <- if (j < 3) seg(j, rep(lo[j], n), rep(hi[j], n)) else rep(Inf, n)
+        here <- is.na(Tt) & rem <= cap
+        if (any(here)) Tt[here] <- inv(j, lo[j], rem[here], here)
+        rem[is.na(Tt)] <- rem[is.na(Tt)] - cap[is.na(Tt)]
+    }
+    pmax(Tt, A)
+}
+# --- frailty distribution (F08c) -------------------------------------------------------------------------------------------
+# The time-to-event polygenic part is the log frailty: Gaussian, following kinship, which is what the engine's GRM
+# (coxme-type) model assumes. frailty_misfit replaces its DISTRIBUTION and keeps its dependence: n values are drawn from
+# the other law, set to the same mean (0) and variance V as the Gaussian part, and handed out in the Gaussian part's
+# rank order (a Gaussian copula), so relatives stay alike but the frailty is not log-normal.
+#   gamma            frailty Gamma(1/theta, 1/theta), theta solved from trigamma(1 / theta) = V (Hsu et al. 2007's
+#                    fitted family; also what a coxph gamma frailty assumes)
+#   positive_stable  frailty positive stable with index alpha = 1 / sqrt(1 + 6 V / pi^2), since Var(log S) =
+#                    (1 / alpha^2 - 1) pi^2 / 6 (Hougaard); the only frailty under which the marginal HR stays proportional
+#   two_point        a discrete mixture: the top 20 % (by the Gaussian part's rank) carry a higher log frailty
+#   heavy            log frailty t with 3 degrees of freedom (heavy tails on the log scale)
+.ss_rposstable <- function(n, alpha) {                         # Laplace transform exp(-s^alpha) (Kanter / Chambers-Mallows-Stuck)
+    U <- runif(n, 0, pi); E <- rexp(n)
+    sin(alpha * U) / sin(U)^(1 / alpha) * (sin((1 - alpha) * U) / E)^((1 - alpha) / alpha)
+}
+.ss_frailty_misfit <- function(u, V, type) {
+    n <- length(u); if (type == "none" || V <= 0 || n < 2) return(u)
+    x <- switch(type,
+        gamma = { th <- stats::uniroot(function(t) trigamma(1 / t) - V, c(1e-6, 1e6), tol = 1e-12)$root; log(rgamma(n, shape = 1 / th, rate = 1 / th)) },
+        positive_stable = log(.ss_rposstable(n, 1 / sqrt(1 + 6 * V / pi^2))),
+        two_point = { hi <- rank(u, ties.method = "first") > n - round(0.2 * n); as.numeric(hi) },
+        heavy = rt(n, 3),
+        ss_stop("unknown frailty_misfit '", type, "'"))
+    x <- (x - mean(x)) / stats::sd(x) * sqrt(V)
+    out <- numeric(n); out[order(u)] <- sort(x); out
+}
+
 # ss_sim_phenotypes(): all four traits for every replicate. Linear predictor shared by the traits (each on its scale):
 #     baseline_anc * q_K + 0.2 x1 + 0.3 x2 + polygenic + sum over causal variants and backgrounds of beta * dose
 #   polygenic = sd * standardised polygenic score (its own effects per trait and replicate), sd chosen so that the
@@ -365,12 +450,14 @@ ss_sim_effects <- function(variant_ids, K, effect_pattern, effect_quant, effect_
 #     score: 0.01 + a normal(1, 0.3) shape truncated at 0, and mrd_tail_share of them carry an extra 4-6 SD.
 #   binary: 1 when linear predictor + logistic noise exceeds the threshold that gives exactly `prevalence` cases
 #     (a liability-threshold model whose conditional log odds ratio per allele is beta).
-#   tte: .ss_sim_tte().
+#   tte: .ss_sim_tte(); visit_detection other than "off" adds tte_left__r<NNN> (.ss_tte_visits); its polygenic part is the log frailty, whose distribution frailty_misfit can change (F08c,
+#     .ss_frailty_misfit; "none" keeps it Gaussian and draws no extra random numbers).
 # X: data.table(x1, x2); qK: true global proportion of the focal background; G: named list of n-vectors (causal part
 # per trait); prs: n x (4 * reps) or NULL, columns ordered trait within replicate.
 ss_sim_phenotypes <- function(iid, X, qK, G, prs, reps, baseline_anc = 0.5, h2_bg = 0.3, var_anc_ratio = 1, quant_shape = "normal",
                               mrd_zero_share = 0.75, prevalence = 0.1, event_rate = 0.18, censoring = "uniform", nonph = "none",
-                              competing_rate = 0, tte_shape = 1.2, delayed_entry = 0, mrd_exact_zero = 0.5, mrd_tail_share = 0.02) {
+                              competing_rate = 0, tte_shape = 1.2, delayed_entry = 0, mrd_exact_zero = 0.5, mrd_tail_share = 0.02, frailty_misfit = "none",
+                              visit_detection = "off", visit_unit_months = 48) {
     n <- length(iid); tr <- names(SS_TRAITS)
     if (h2_bg < 0 || h2_bg >= 1) ss_stop("h2_bg must be in [0, 1)")
     if (h2_bg > 0 && is.null(prs)) ss_stop("h2_bg > 0 needs background variants (m_bg > 0) to carry the polygenic part")
@@ -390,14 +477,102 @@ ss_sim_phenotypes <- function(iid, X, qK, G, prs, reps, baseline_anc = 0.5, h2_b
         if (nneg < n) { up <- (rk[!neg] - nneg - 0.5) / (n - nneg); mrd[!neg] <- 0.01 + pmax(0, 1 + 0.3 * qnorm(up)) + ifelse(tail[!neg], 0.3 * ut[!neg], 0) }
         lb <- lp0 + poly("binary") + G$binary + rlogis(n); ncase <- as.integer(round(prevalence * n))
         binary <- as.integer(rank(-lb, ties.method = "first") <= ncase)
-        tt <- .ss_sim_tte(lp0 + poly("tte"), G$tte, qK, X$x1, event_rate, censoring, nonph, competing_rate, tte_shape, delayed_entry)
+        ft <- poly("tte"); if (frailty_misfit != "none" && h2_bg > 0) ft <- .ss_frailty_misfit(ft, psd[["tte"]]^2, frailty_misfit)
+        tt <- .ss_sim_tte(lp0 + ft, G$tte, qK, X$x1, event_rate, censoring, nonph, competing_rate, tte_shape, delayed_entry, visit_detection, visit_unit_months)
         tag <- sprintf("r%03d", r)
         o <- list(round(quant, 5), round(mrd, 6), binary, tt$time, tt$event); names(o) <- paste0(c("quant__", "mrd__", "binary__", "tte_time__", "tte_event__"), tag)
         if (delayed_entry > 0) o[[paste0("tte_entry__", tag)]] <- tt$entry
+        if (visit_detection != "off") o[[paste0("tte_left__", tag)]] <- tt$left
         out[[r]] <- o
-        stat[[r]] <- c(prevalence = mean(binary), event_rate = mean(tt$event == 1L), competing_rate = mean(tt$event == 2L), mrd_zero_share = mean(mrd < 0.01), tstar = tt$tstar)
+        stat[[r]] <- c(prevalence = mean(binary), event_rate = mean(tt$event == 1L), competing_rate = mean(tt$event == 2L), mrd_zero_share = mean(mrd < 0.01), tstar = tt$tstar, tstar2 = tt$tstar2)
     }
     list(pheno = as.data.table(c(list(iid = iid), unlist(out, recursive = FALSE))), realised = do.call(rbind, stat))
+}
+
+# --- marginal truth (binary and time to event) ----------------------------------------------------------------------------
+# truth.tsv's beta is CONDITIONAL: the effect given every other causal variant and the polygenic part. Logistic and Cox
+# effects are not collapsible, so a one-variant fit (what every method does) estimates a smaller MARGINAL effect even
+# with no bias at all. ss_sim_marginal_truth() computes that marginal target by a large draw from the same generator:
+#   n_draw unrelated people (global ancestry as the cell's singletons: frac_admixed admixed Dirichlet, the rest one
+#   background), the cell's causal-variant frequencies (ss_sim_variants with this cell's fst / af_gap_local / maf),
+#   local ancestry at each causal variant drawn from the person's global proportions (the variants are unlinked), a
+#   standard-normal polygenic score, the cell's covariates and traits (ss_sim_phenotypes with every trait setting of the
+#   cell: baseline, prevalence, event rate, censoring, nonph, competing events, frailty_misfit; exact event times).
+#   Then for each causal variant one fit with the K per-background doses and the analysis covariates (x1, x2, sex,
+#   q_2..q_K): logistic for binary, Cox (cause-specific, competing events censored) for tte. The K coefficients are
+#   pooled over the causal variants (they share one conditional effect), inverse-variance weighted; their Monte Carlo
+#   standard error is beta_marginal_se. A background with conditional effect 0 has marginal effect 0 (set exactly).
+#   Non-proportional hazards: a Cox fit under non-PH estimates an average of the time-varying log hazard ratio weighted
+#   by the event-time distribution (the event-weighted average HR of Austin et al. 2022 / Xu and O'Quigley), on the
+#   cell's own censoring and follow-up, so that is the tte target of a non-PH cell.
+# Value: data.table(trait, k, beta_marginal, beta_marginal_se, n_variants) for binary and tte, k = 1..K.
+ss_sim_marginal_truth <- function(cell, truth, n_draw = 2e5, tte_shape = 1.2, delayed_entry = 0, chr_morgans = 1.5, af_min = 1e-4) {
+    cell <- as.list(cell); K <- as.integer(cell$k_anc); nd <- as.integer(n_draw); nc <- as.integer(cell$n_causal)
+    if (nd < 100L) ss_stop("marginal_n must be >= 100")
+    out <- data.table(trait = character(0), k = integer(0), beta_marginal = numeric(0), beta_marginal_se = numeric(0), n_variants = integer(0))
+    if (!nc || !nrow(truth)) return(out)
+    old <- if (exists(".Random.seed", envir = globalenv())) get(".Random.seed", envir = globalenv()) else NULL
+    on.exit(if (!is.null(old)) assign(".Random.seed", old, envir = globalenv()), add = TRUE)
+    set.seed(ss_seed(cell$seed, as.integer(sub("^c", "", cell$cell_id)), 0L, 4L))   # block 0, stream 4: no dataset uses it
+    q_mean <- ss_admix_mean(cell$admix_mean, K, cell$minority_share)
+    adm <- runif(nd) < cell$frac_admixed; Q <- matrix(0, nd, K)
+    if (any(adm)) Q[adm, ] <- .ss_rdirichlet(sum(adm), matrix(cell$admix_spread * q_mean, sum(adm), K, byrow = TRUE))
+    if (any(!adm)) Q[cbind(which(!adm), sample.int(K, sum(!adm), replace = TRUE, prob = q_mean))] <- 1
+    vv <- ss_sim_variants(0L, 1L, nc, K, cell$fst, cell$af_gap_local, cell$maf, cell$maf_pattern, chr_morgans, af_min)
+    AF <- vv$AF[vv$variants$set == "causal", , drop = FALSE]; cid <- vv$variants$variant_id[vv$variants$set == "causal"]
+    cumQ <- t(apply(Q, 1, cumsum)); cd <- array(0L, c(nd, nc, K))
+    for (h in 1:2) {
+        U <- matrix(runif(nd * nc), nd); bg <- matrix(1L, nd, nc); for (k in seq_len(K - 1L)) bg <- bg + (U > cumQ[, k])
+        al <- matrix(runif(nd * nc) < AF[cbind(rep(seq_len(nc), each = nd), as.vector(bg))], nd)
+        for (k in seq_len(K)) cd[, , k] <- cd[, , k] + (al & bg == k)
+    }
+    rm(U, bg, al)
+    tr <- copy(truth); tr[, cpos := match(variant_id, unique(variant_id))]
+    G <- lapply(setNames(names(SS_TRAITS), names(SS_TRAITS)), function(t) { b <- matrix(tr[trait == t][order(cpos, k)]$beta, K)   # K x n_causal
+        g <- numeric(nd); for (k in seq_len(K)) g <- g + as.numeric(cd[, , k] %*% b[k, ]); g })
+    X <- data.table(x1 = round(rnorm(nd), 4), x2 = rbinom(nd, 1L, 0.4)); sex <- sample(1:2, nd, replace = TRUE)
+    prs <- if (cell$h2_bg > 0) matrix(rnorm(nd * 4L), nd) else NULL
+    ph <- ss_sim_phenotypes(sprintf("m%07d", seq_len(nd)), X, Q[, K], G, prs, 1L, cell$baseline_anc, cell$h2_bg, cell$var_anc_ratio, cell$quant_shape,
+                            cell$mrd_zero_share, cell$prevalence, cell$event_rate, cell$censoring, cell$nonph, cell$competing_rate, tte_shape, delayed_entry,
+                            frailty_misfit = cell$frailty_misfit)$pheno
+    Z <- cbind(x1 = X$x1, x2 = X$x2, sex = sex, Q[, -1, drop = FALSE])
+    yb <- ph$binary__r001; tt <- ph$tte_time__r001; ee <- as.integer(ph$tte_event__r001 == 1L); en <- if (delayed_entry > 0) ph$tte_entry__r001 else NULL
+    fits <- list()
+    for (t in c("binary", "tte")) {
+        bt <- matrix(tr[trait == t][order(cpos, k)]$beta, K)
+        for (j in which(colSums(bt != 0) > 0)) {
+            D <- cd[, j, ]; colnames(D) <- paste0("d", seq_len(K)); keep <- colSums(D) > 0
+            M <- cbind(D[, keep, drop = FALSE], Z)
+            cf <- if (t == "binary") summary(stats::glm(yb ~ M, family = stats::binomial()))$coefficients
+                  else summary(if (is.null(en)) survival::coxph(survival::Surv(tt, ee) ~ M) else survival::coxph(survival::Surv(en, tt, ee) ~ M))$coefficients
+            for (k in which(keep & bt[, j] != 0)) { r <- paste0("Md", k); if (r %in% rownames(cf) && is.finite(cf[r, 1]))
+                fits[[length(fits) + 1L]] <- data.table(trait = t, k = k, b = cf[r, 1], se = cf[r, if (t == "binary") 2 else 3]) }
+        }
+    }
+    if (!length(fits)) return(out)
+    f <- rbindlist(fits)[is.finite(se) & se > 0]
+    f[, .(beta_marginal = signif(sum(b / se^2) / sum(1 / se^2), 6), beta_marginal_se = signif(1 / sqrt(sum(1 / se^2)), 4), n_variants = .N), by = .(trait, k)][]
+}
+# ss_sim_add_marginal(): truth.tsv with beta_marginal and beta_marginal_se. quant and mrd: = beta (linear, collapsible),
+# SE 0; binary and tte: ss_sim_marginal_truth(), computed once per cell and cached beside the cell's block folders
+# (<cache_dir>/truth_marginal_<key>.tsv; the key covers every grid setting but the sizes, the cell number and the
+# arguments). The draw is a pure function of the cell, so two blocks writing the cache at once write the same bytes.
+ss_sim_add_marginal <- function(truth, cell, cache_dir, n_draw = 2e5, tte_shape = 1.2, delayed_entry = 0, chr_morgans = 1.5, af_min = 1e-4) {
+    tr <- copy(truth); tr[, `:=`(beta_marginal = beta, beta_marginal_se = 0)]
+    if (!nrow(tr) || !any(tr$trait %in% c("binary", "tte") & tr$beta != 0)) return(list(truth = tr, key = "none"))
+    f <- ss_grid_factors()$factor; fk <- setdiff(f, c("n", "m_null", "m_bg", "reps_per_block", "n_blocks"))
+    sig <- paste(c(SS_SIM_GENERATOR, "marginal v1", cell$cell_id, paste(fk, unlist(cell[fk]), sep = "=", collapse = ";"), n_draw, tte_shape, delayed_entry, chr_morgans, af_min), collapse = "|")
+    tf <- tempfile(); writeLines(sig, tf); key <- substr(unname(tools::md5sum(tf)), 1, 12); unlink(tf)
+    path <- file.path(cache_dir, paste0("truth_marginal_", key, ".tsv"))
+    m <- if (file.exists(path)) ss_fread(path, colClasses = list(character = "trait")) else {
+        t0 <- proc.time()[["elapsed"]]
+        m <- ss_sim_marginal_truth(cell, truth, n_draw, tte_shape, delayed_entry, chr_morgans, af_min)
+        ss_fwrite(m, path); ss_log(sprintf("%s: marginal truth from %d people in %.1f s, cached as %s", cell$cell_id, as.integer(n_draw), proc.time()[["elapsed"]] - t0, basename(path))); m }
+    for (i in seq_len(nrow(m))) tr[trait == m$trait[i] & k == m$k[i] & beta != 0, `:=`(beta_marginal = m$beta_marginal[i], beta_marginal_se = m$beta_marginal_se[i])]
+    tr[trait %in% c("binary", "tte") & beta == 0, `:=`(beta_marginal = 0, beta_marginal_se = 0)]
+    miss <- tr[trait %in% c("binary", "tte") & beta != 0 & beta_marginal == beta & beta_marginal_se == 0]
+    if (nrow(miss)) ss_stop(cell$cell_id, ": no marginal truth for ", nrow(miss), " binary / tte rows (", path, ")")
+    list(truth = tr, key = key)
 }
 
 # --- optional: kinship estimated from the genotypes ------------------------------------------------------------------------
@@ -433,13 +608,16 @@ ss_sim_estimate_kinship <- function(bg_dose, qhat, bg_alt, bg_cnt, min_kinship =
 #   kinship_est_min  smallest estimated kinship kept (0.04)
 #   chr_morgans (1.5), tte_shape (1.2), mrd_exact_zero (0.5), mrd_tail_share (0.02), af_min (1e-4)
 #   chunk_variants   variants drawn and written at a time (256); part of the dataset's definition, see ss_sim_genotypes()
+#   visit_unit_months  the time unit (the median follow-up) in months, which places the visits of visit_detection (48)
+#   marginal_n       people in the large draw behind truth.tsv's beta_marginal (200,000; ss_sim_add_marginal), cached
+#                    per cell in the folder above out_dir
 #   force            simulate again even when the folder is already finished
 # Seeds: ss_seed(cell$seed, cell number, block, 1) for people, variants and genotypes, stream 2 for the phenotypes: the
 # dataset is a pure function of (grid row, block, the arguments above), on any machine.
 # Value (invisible): the dataset folder.
 ss_simulate_block <- function(cell, block, out_dir, gen_admix = 10, delayed_entry = 0, estimate_kinship = FALSE, kinship_est_min = 0.04,
                               chr_morgans = 1.5, tte_shape = 1.2, mrd_exact_zero = 0.5, mrd_tail_share = 0.02, af_min = 1e-4,
-                              chunk_variants = 256L, force = FALSE) {
+                              chunk_variants = 256L, visit_unit_months = 48, marginal_n = 2e5, force = FALSE) {
     cell <- as.list(cell); block <- as.integer(block); t0 <- proc.time()[["elapsed"]]
     miss <- setdiff(ss_grid_cols(), names(cell)); if (length(miss)) ss_stop("the cell lacks grid column(s): ", paste(miss, collapse = ", "))
     if (any(lengths(cell[ss_grid_cols()]) != 1L)) ss_stop("ss_simulate_block takes exactly one grid row")
@@ -489,13 +667,15 @@ ss_simulate_block <- function(cell, block, out_dir, gen_admix = 10, delayed_entr
     # stream 2, second part: the phenotypes
     assign(".Random.seed", rng2, envir = globalenv())
     ph <- ss_sim_phenotypes(iid, X, Q[, K], G, gg$prs, reps, cell$baseline_anc, cell$h2_bg, cell$var_anc_ratio, cell$quant_shape, cell$mrd_zero_share,
-                            cell$prevalence, cell$event_rate, cell$censoring, cell$nonph, cell$competing_rate, tte_shape, delayed_entry, mrd_exact_zero, mrd_tail_share)
+                            cell$prevalence, cell$event_rate, cell$censoring, cell$nonph, cell$competing_rate, tte_shape, delayed_entry, mrd_exact_zero, mrd_tail_share,
+                            cell$frailty_misfit, cell$visit_detection, visit_unit_months)
+    mt <- ss_sim_add_marginal(truth, cell, dirname(normalizePath(out_dir)), marginal_n, tte_shape, delayed_entry, chr_morgans, af_min); truth <- mt$truth
     gcol <- cell[ss_grid_cols()]; names(gcol) <- paste0("grid.", names(gcol))
     rl <- colMeans(ph$realised, na.rm = TRUE)
     meta <- c(list(cell_id = cell$cell_id, block = block, seed = seed1, n = n, m = m, K = K, anc_labels = paste0("anc", seq_len(K), collapse = ","),
                    groups = paste(sort(unique(group)), collapse = ","), reps = reps, traits = paste(tr, collapse = ","), covariates = "x1,x2,sex",
                    dosage_noise = cell$dosage_noise, la_error = cell$la_error, generator = SS_SIM_GENERATOR), gcol,
-              list(sim.seed_pheno = seed2, sim.gen_admix = gen_admix, sim.delayed_entry = delayed_entry, sim.chr_morgans = chr_morgans, sim.tte_shape = tte_shape,
+              list(sim.seed_pheno = seed2, sim.gen_admix = gen_admix, sim.delayed_entry = delayed_entry, sim.chr_morgans = chr_morgans, sim.tte_shape = tte_shape, sim.visit_unit_months = visit_unit_months, sim.marginal_n = marginal_n, sim.marginal_key = mt$key,
                    sim.mrd_exact_zero = mrd_exact_zero, sim.mrd_tail_share = mrd_tail_share, sim.af_min = af_min, sim.chunk_variants = chunk_variants, sim.estimate_kinship = as.integer(estimate_kinship),
                    sim.q_mean = paste(signif(q_mean, 8), collapse = ","), sim.q_mean_family = paste(signif(pp$q_mean_family, 8), collapse = ","),
                    sim.q_mean_single = paste(signif(pp$q_mean_single, 8), collapse = ","), sim.fam_templates = paste(names(pp$mix), collapse = ","),
@@ -504,8 +684,9 @@ ss_simulate_block <- function(cell, block, out_dir, gen_admix = 10, delayed_entr
                    sim.la_error_realised = signif(gg$la_error_realised, 6), sim.dosage_r2_realised = signif(gg$dosage_r2_realised, 6),
                    sim.prevalence_realised = signif(rl[["prevalence"]], 6), sim.event_rate_realised = signif(rl[["event_rate"]], 6),
                    sim.competing_rate_realised = signif(rl[["competing_rate"]], 6), sim.mrd_zero_share_realised = signif(rl[["mrd_zero_share"]], 6),
-                   sim.pheno_extra_columns = if (delayed_entry > 0) "tte_entry" else "none",
-                   sim.tte_change_point = if (cell$nonph == "none") "none" else paste(signif(ph$realised[, "tstar"], 6), collapse = ",")))
+                   sim.pheno_extra_columns = if (delayed_entry > 0 || cell$visit_detection != "off") paste(c(if (delayed_entry > 0) "tte_entry", if (cell$visit_detection != "off") "tte_left"), collapse = ",") else "none",
+                   sim.tte_change_point = if (cell$nonph == "none") "none" else if (cell$nonph %in% c("early", "late")) paste(signif(ph$realised[, "tstar"], 6), collapse = ",")
+                                           else paste(signif(ph$realised[, "tstar"], 6), signif(ph$realised[, "tstar2"], 6), sep = "/", collapse = ",")))
     ss_write_dataset_tables(out_dir, meta, samples, variants, truth, pp$kinship, ph$pheno)
     if (estimate_kinship) ss_fwrite(ss_sim_estimate_kinship(gg$bg_dose, gg$qhat, gg$bg_alt, gg$bg_cnt, kinship_est_min), file.path(out_dir, "kinship_est.tsv"))
     ss_finish_dataset(out_dir)

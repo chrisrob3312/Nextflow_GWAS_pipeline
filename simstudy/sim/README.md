@@ -6,7 +6,7 @@ One call makes one dataset (`INTERFACES.md` section 1) for one grid cell and one
 Rscript simstudy/sim/simulate_block.R --grid <run>/grid.tsv --cell_id c00012 --block 3 --out_dir <run>/data/c00012/b003
 Rscript simstudy/sim/simulate_block.R --grid <run>/grid.tsv --cell_id c00012 --block 3 --run_dir <run>
 Rscript simstudy/sim/simulate_cell.R  --grid <run>/grid.tsv --cell c00012 --rep-block 3 --out <dataset folder>
-Rscript simstudy/tests/sim/test_sim.R                       # 89 checks, about a minute
+Rscript simstudy/tests/sim/test_sim.R                       # 108 checks, about a minute
 ```
 
 - `--out_dir` is the dataset folder. `--run_dir` derives it. `simulate_cell.R` is the same program under other option names.
@@ -53,7 +53,10 @@ Rscript simstudy/tests/sim/test_sim.R                       # 89 checks, about a
   Local ancestry is inherited with the allele.
 - `la_error`: that share of haplotype-sites gets another background, independently per site.
 - `dosage_noise` = 1 - r2: the haplotype dosage is a Beta draw with squared correlation r2 with the true allele and
-  `P(ALT | dosage) = dosage`. The hard call is dosage >= 0.5.
+  `P(ALT | dosage) = dosage`. The hard call is dosage >= 0.5. This is Berkson-like (calibrated) error, as a real
+  imputed dosage (a posterior mean) has, not classical "truth + noise": the mean true dose given the observed dose
+  is the observed dose (Beta mean `p + r2 (a - p)`, concentration `1 / r2`, p = the background's frequency, gives
+  exactly that), so a one-variant effect estimate is not attenuated by r2; it only loses precision.
 - `qhat` = share of the called local ancestry over all variants.
 - Variants are drawn and written `chunk_variants` (256) at a time, so memory does not grow with the number of
   variants.
@@ -69,6 +72,13 @@ Rscript simstudy/tests/sim/test_sim.R                       # 89 checks, about a
   `opposite` (+ on K, - on background 1). ALT is the effect allele.
   - `effect_quant` is the variance explained at the base frequency under a shared effect; `effect_binary` a log odds
     ratio; `effect_tte` a log hazard ratio.
+  - `beta` is the conditional effect (given the other causal variants and the polygenic part). `beta_marginal` is
+    what a one-variant fit targets: equal for `quant` and `mrd`, smaller for `binary` and `tte` (non-collapsible).
+    It comes from one draw of `--marginal_n` (200,000) unrelated people from the same generator, a fit per causal
+    variant with the K background doses and the analysis covariates (logistic; Cox, competing events censored),
+    pooled over the variants; `beta_marginal_se` is its Monte Carlo error. Under non-PH the Cox fit gives the
+    event-weighted average log HR on the cell's own follow-up. Computed once per cell (about 40 s at K = 3) and cached
+    as `truth_marginal_<key>.tsv` in the folder above the block folders; `sim.marginal_key` names it.
 - `quant`: residual normal, skewed (gamma) or heavy-tailed (t, 4 df); variance x `var_anc_ratio` for the focal
   background's people (linear in the focal proportion).
 - `mrd` (a quantitative trait): a latent score like `quant`. The lowest `mrd_zero_share` of the sample is negative:
@@ -80,6 +90,21 @@ Rscript simstudy/tests/sim/test_sim.R                       # 89 checks, about a
     ancestry). The scale is solved so that exactly `event_rate` of the people have the event.
   - `nonph` `early` / `late`: the genetic effect acts only before / only after the change point (the median event
     time), recorded as `sim.tte_change_point`.
+  - `nonph` `delayed_converging` (F16): no genetic effect before the 25 % event-time quantile, the full effect up to
+    the 75 % quantile, then -0.25 x the effect (the survival curves converge again; Lin et al.'s delayed effect with
+    converging tails). `smooth`: the full effect before the 25 % quantile, fading linearly in log time to none at the
+    75 % quantile, nothing after: no jump for a piecewise test to find. Both quantiles come from the proportional-
+    hazards draw and are recorded as `t25/t75` in `sim.tte_change_point`. Drawn by exact inversion of the piecewise
+    cumulative hazard.
+  - `frailty_misfit` (F08c; special cells): the polygenic part is the log frailty, Gaussian and following kinship,
+    as the engine's GRM frailty model assumes. `gamma`, `positive_stable`, `two_point` (a 20 % high-risk class) and
+    `heavy` (log frailty t with 3 df) replace its distribution at the same variance and hand the values out in the
+    Gaussian part's rank order (a Gaussian copula), so relatives stay alike. `none` draws nothing extra.
+  - `visit_detection` (interval censoring): `3mo` / `6mo` = visits every 3 / 6 months from entry; an event is seen
+    at the first visit at or after it (or at the last contact, if that comes first), and the last event-free visit is
+    written as `tte_left__r<NNN>`. `3mo_jitter` moves each visit by up to a quarter of the interval. Censoring and
+    competing events stay exact (`tte_left = tte_time`). The time unit (the median follow-up) is
+    `--visit_unit_months` months (48).
   - `competing_rate`: a second Weibull clock; its scale is solved for that share of event code 2.
   - `--delayed_entry` (argument): that share of people enter late; their event time is drawn given event-free at
     entry. Adds the columns `tte_entry__r<NNN>` to `pheno.tsv.gz`.
