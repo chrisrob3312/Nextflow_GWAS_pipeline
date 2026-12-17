@@ -116,6 +116,13 @@ if want cli; then
     bash "${CHAIN}/stage.sh" cook "${W}" 1 > "${W}/o" 2>&1; [[ $? == 2 ]]; ok $? "stage.sh: an unknown stage is exit 2"
     bash "${CHAIN}/stage.sh" simulate "${W}/nohome" 1 > "${W}/o" 2>&1; [[ $? == 1 ]] && has 'not a run directory' "${W}/o"; ok $? "stage.sh on a folder that is not a run: exit 1"
     bash "${CHAIN}/status.sh" "${W}/nohome" > "${W}/o" 2>&1; [[ $? == 1 ]]; ok $? "status.sh on a folder that is not a run: exit 1"
+    # O7: README "Run it" step 1 loads the conda module only when GWAS_CONDA_MODULE is not empty (submit.sh allows empty)
+    ML="$(grep -E 'module load "\$GWAS_CONDA_MODULE"' "${SSDIR}/README.md")"
+    [[ -n "${ML}" ]] && ! grep -E 'module load "\$GWAS_CONDA_MODULE"' "${SSDIR}/README.md" | grep -vq 'GWAS_CONDA_MODULE:-'; ok $? "README step 1: every 'module load \$GWAS_CONDA_MODULE' is guarded by a test for an empty value"
+    env GWAS_CONDA_MODULE= bash -euc "module() { echo CALLED; exit 9; }; ${ML}" > "${W}/o" 2>&1; rc=$?
+    [[ "${rc}" == 0 ]] && ! has CALLED "${W}/o"; ok $? "README step 1 with GWAS_CONDA_MODULE empty: module load is skipped, no error (set -eu)"
+    env GWAS_CONDA_MODULE=conda/x bash -euc "module() { echo \"CALLED \$*\"; }; ${ML}" > "${W}/o" 2>&1; rc=$?
+    [[ "${rc}" == 0 ]] && has 'CALLED load conda/x' "${W}/o"; ok $? "README step 1 with GWAS_CONDA_MODULE set: module load runs"
 fi
 
 # ----------------------------------------------------------------------------------------------------------------------
