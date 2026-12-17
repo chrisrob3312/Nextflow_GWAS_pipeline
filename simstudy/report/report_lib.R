@@ -482,6 +482,14 @@ rp_judge <- function(d, by, R) {
                                      sxn = sum(as.numeric(sxn)), sn2 = sum(as.numeric(sn2))), by = by]
 .rp_cells_txt <- function(x) { x <- sort(unique(x)); if (length(x) > 6) paste0(paste(x[1:6], collapse = ","), ",... (", length(x), ")") else paste(x, collapse = ",") }
 
+# .rp_gzip_to(src, dest): compress a text file to dest in blocks (one gzip member), atomically; src is removed
+.rp_gzip_to <- function(src, dest) {
+    part <- paste0(dest, ".part", Sys.getpid()); on.exit(unlink(part), add = TRUE)
+    inp <- file(src, "rb"); out <- gzfile(part, "wb")
+    ok <- tryCatch({ repeat { b <- readBin(inp, raw(), 4194304L); if (!length(b)) break; writeBin(b, out) }; TRUE }, finally = { close(inp); close(out) })
+    if (!isTRUE(ok) || !file.rename(part, dest)) ss_stop("could not write ", dest)
+    unlink(src); invisible(dest)
+}
 # rp_merge(run_dir, ...): concatenate the cells' tables into summary/<table>.tsv (one cell in memory at a time), then
 # the study-level tables. Returns the summary folder.
 rp_merge <- function(run_dir, R = rp_read_rules(), controls = rp_read_controls(), grid = rp_grid(run_dir), registry = ss_registry()) {
@@ -489,7 +497,9 @@ rp_merge <- function(run_dir, R = rp_read_rules(), controls = rp_read_controls()
     cdirs <- sort(dirname(Sys.glob(file.path(sdir, "cells", "*", "_DONE"))))
     specs <- c(SS_SUMMARY_SPECS, RP_EXTRA_SPECS)
     fname <- function(nm) if (nm == "hist") "hist.tsv.gz" else paste0(nm, ".tsv")
-    tmp <- setNames(file.path(sdir, paste0(".merge", Sys.getpid(), ".", vapply(names(specs), fname, ""))), names(specs))
+    # the merge files are plain text while they grow: appending to a .gz with fwrite() gives a file gzip refuses under
+    # data.table 1.18 (it is fine under 1.14); hist is compressed once, at the end (.rp_gzip_to)
+    tmp <- setNames(file.path(sdir, paste0(".merge", Sys.getpid(), ".", names(specs), ".tsv")), names(specs))
     on.exit(unlink(tmp[file.exists(tmp)]), add = TRUE)
     for (nm in names(specs)) data.table::fwrite(.rp_empty(specs[[nm]]), tmp[[nm]], sep = "\t", quote = FALSE)
     keep <- list(cal = list(), pw = list(), paired = list(), rules = list(), cut = list(), eff = list(), status = list(), heads = list())
@@ -510,7 +520,8 @@ rp_merge <- function(run_dir, R = rp_read_rules(), controls = rp_read_controls()
         if (nm == "effect") keep$eff[[cd]] <- d[!rp_is_sweep(method_id) & !is.na(coverage95), .(n_est = sum(n_est), n_cover = sum(coverage95 * n_est)), by = K5]
         if (nm == "status") keep$status[[cd]] <- d
     }
-    for (nm in names(specs)) { if (!file.rename(tmp[[nm]], file.path(sdir, fname(nm)))) ss_stop("could not write ", file.path(sdir, fname(nm))) }
+    for (nm in names(specs)) { dest <- file.path(sdir, fname(nm))
+        if (grepl("\\.gz$", dest)) .rp_gzip_to(tmp[[nm]], dest) else if (!file.rename(tmp[[nm]], dest)) ss_stop("could not write ", dest) }
     bind <- function(l) if (length(l)) data.table::rbindlist(l) else NULL
     cal <- bind(keep$cal); pw <- bind(keep$pw); paired <- bind(keep$paired); status <- bind(keep$status)
     heads <- if (length(keep$heads)) rp_headline(unique(data.table::rbindlist(keep$heads))) else NULL
