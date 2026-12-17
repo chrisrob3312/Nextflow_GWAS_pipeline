@@ -125,6 +125,12 @@ ok(nrow(rte) == 8 && !anyDuplicated(rte$label) && rte[feature_set == "base", col
    grepl("gatevar", rte[feature_set == "gatevar", label]) && all(rte[feature_set %in% c("robust", "double", "lagakos"), kind] == "addon") &&
    all(rte[feature_set %in% c("robust", "double", "lagakos"), linetype] == "22") && identical(rte[kind == "rung", feature_set], c("base", "spa", "gatevar", "firth", "melded")),
    "lib/rungs.tsv (engine layout): rung colour by rung number (R5 features share one, told apart by symbol and label), R6 melded the 7th colour, test / control rows dashed add-ons")
+# ladder faults seen on the tiny5 run: a dashed add-on drew in a rung's colour (negative control = R1 orange); the tte
+# subtitle named robust, whose situation rows are quant / mrd only
+ok(!length(intersect(RP_ADDON_PAL, RP_RUNG_PAL)) && !any(rte[kind == "addon", colour] %in% rte[kind == "rung", colour]), "ladder: add-on colours share none with the rung colours")
+sft <- rp_situation_factors(rp_read_controls(), "tte"); sfq <- rp_situation_factors(rp_read_controls(), "quant")
+ok(!grepl("robust", sft[factor == "fam_share", features]) && grepl("gatevar", sft[factor == "fam_share", features]) && grepl("robust", sfq[factor == "fam_share", features]) && !grepl("gatevar", sfq[factor == "fam_share", features]),
+   "ladder subtitle: the situation list is the trait's own (tte: gatevar, no robust; quant: robust, no gatevar)")
 # every engine feature of the registry has a situation row in controls.tsv and a figure name in plots.R
 efeat <- setdiff(unique(rp_feature(grep("^eng\\.", ss_registry()$method_id, value = TRUE))), c("base", "double", "acat")); ctl <- rp_read_controls()
 fn <- paste(readLines(file.path(RP, "plots.R")), collapse = "\n")

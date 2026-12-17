@@ -150,7 +150,8 @@ rp_feature <- function(id) ifelse(grepl("eng\\.(strat|mega|la)\\.", id), sub("^.
 # figure and the features of one rung share it (told apart by symbol and a label that names the feature); add-ons are
 # dashed and take the palette again (without black) in their own order.
 RP_RUNG_PAL <- c("#000000", "#E69F00", "#56B4E9", "#009E73", "#0072B2", "#D55E00", "#CC79A7")
-RP_ADDON_PAL <- c("#D55E00", "#0072B2", "#009E73", "#E69F00", "#CC79A7", "#56B4E9")
+# add-on colours share none with the rungs (a dashed add-on must not read as a rung of the same colour)
+RP_ADDON_PAL <- c("#7F7F7F", "#8C510A", "#01665E", "#762A83", "#B2182B", "#2166AC")
 RP_RUNG_SHAPE <- c(16, 17, 15, 18, 4, 8, 7, 3, 9, 10, 12, 13)
 RP_ADDON_SHAPE <- c(1, 2, 0, 5, 6, 14)
 RP_RUNGS_DEFAULT <- file.path(SS_ROOT, "lib", "rungs.tsv")
@@ -190,8 +191,10 @@ rp_rung_table <- function(features, rungs = NULL) {
     full[feature_set %in% features, .(feature_set, label, order, kind, source, colour, shape, linetype)]
 }
 # the grid factors named in the 'situation' selectors of controls.tsv (fam_share>=0.3|fst>=0.1;... -> fam_share, fst)
-rp_situation_factors <- function(controls) {
+# trait: keep only the situation rows whose traits column names it (NULL: all rows)
+rp_situation_factors <- function(controls, trait = NULL) {
     x <- controls[kind == "situation"]
+    if (!is.null(trait) && "traits" %in% names(x)) x <- x[vapply(strsplit(as.character(traits), ","), function(t) !length(t) || all(is.na(t)) || trait %in% trimws(t), NA)]
     if (!nrow(x)) return(data.table::data.table(factor = character(0), features = character(0)))
     f <- lapply(x$cells, function(sel) unique(regmatches(sel, gregexpr("[A-Za-z_0-9]+(?=(>=|<=|!=|=|>|<))", sel, perl = TRUE))[[1]]))
     d <- data.table::data.table(factor = unlist(f), feature = rep(x$feature, lengths(f)))

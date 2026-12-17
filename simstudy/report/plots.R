@@ -283,7 +283,7 @@ if ("ladder" %in% kinds) {
         raw <- data.table::copy(d); d <- clamp(d)
         d[, label := factor(label, levels = rt$label)]; d[, panel := factor(panel, levels = unique(panel[order(!grepl("^False", panel))]))]
         bandd <- data.table::data.table(panel = factor(grep("^False", levels(d$panel), value = TRUE), levels = levels(d$panel))); if (nrow(bandd)) bandd[, `:=`(ymin = R$type1.conservative_hi_main, ymax = R$type1.inflated_lo_main)]
-        sit <- sf$features[sf$factor == fac]; what <- gf$what[gf$factor == fac]
+        sft <- rp_situation_factors(controls, tr); sit <- sft$features[sft$factor == fac]; what <- gf$what[gf$factor == fac]
         p <- ggplot(d, aes(x, y, colour = label, shape = label, linetype = label, group = label)) + (if (nrow(bandd)) geom_rect(data = bandd, aes(xmin = -Inf, xmax = Inf, ymin = ymin, ymax = ymax), inherit.aes = FALSE, fill = "#0aac23", alpha = 0.10)) +
             geom_line(linewidth = 0.8, position = dodge) + geom_linerange(aes(ymin = lo, ymax = hi), linewidth = 0.4, alpha = 0.6, linetype = "solid", position = dodge, show.legend = FALSE) +
             geom_point(size = 2.8, stroke = 1, fill = "white", position = dodge) + geom_text(aes(label = lab), position = dodge, hjust = -0.35, size = 3.3, colour = "#191919", show.legend = FALSE) +
