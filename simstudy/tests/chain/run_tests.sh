@@ -209,6 +209,13 @@ if want dry; then
     # a task of 4 replicates (--target_min 600) does not fit 3 hours (2 x 4 x 1500 s + 10 min); 3 replicates do -> 2 datasets
     slurm_env "${S}" SS_STUB_MAXTIME=3:00:00 bash "${SUBMIT}" --preset tiny --dry_run --method_groups engine_A --timing "${W}/timing.tsv" --target_min 600 --min_blocks 1 --out "${W}/run_dry" > "${D}" 2>&1; rc=$?
     [[ "${rc}" == 0 ]] && has 'split into more datasets with fewer replicates each .*c00002 4 -> 3 per dataset' "${D}" && [[ "$(maxtime)" -le 180 ]]; ok $? "O1: a cell whose task would exceed the limit is split: 4 replicates per dataset -> 3 (2 datasets), same replicates in all"
+    # the smoke design: estimates from the reference timing; its n 10,000 cells against a 2-day and a 4-hour limit
+    slurm_env "${S}" bash "${SUBMIT}" --preset smoke --dry_run --out "${W}/run_dry" > "${D}" 2>&1; rc=$?
+    [[ "${rc}" == 0 ]] && has 'about [0-9]+ CPU-hours, slowest task c0000[36].b001.engine_[AB] about [0-9.]+ h \(scaled from the reference timing chain/timing_reference.tsv' "${D}" && ! has 'DEFAULT times' "${D}"; ok $? "smoke --dry_run: the CPU-hour estimate is scaled from the reference timing, not the default times"
+    slurm_env "${S}" SS_STUB_MAXTIME=2-00:00:00 bash "${SUBMIT}" --preset smoke --dry_run --out "${W}/run_dry" > "${D}" 2>&1; rc=$?
+    [[ "${rc}" == 0 ]] && has 'c00003 2 -> 1 per dataset, c00006 2 -> 1 per dataset' "${D}" && has 'grid: 6 cells, 8 datasets' "${D}" && [[ "$(maxtime)" -le 2880 ]]; ok $? "O1: smoke under a 2-day limit: the two n 10,000 cells become 2 datasets of 1 replicate; no job asks for more than 2 days"
+    slurm_env "${S}" SS_STUB_MAXTIME=4:00:00 bash "${SUBMIT}" --preset smoke --dry_run --out "${W}/run_dry" > "${D}" 2>&1; rc=$?
+    [[ "${rc}" != 0 ]] && has 'c00003 \(n 10000, K 3\) engine_A: about [0-9.]+ h' "${D}" && has 'c00006 \(n 10000' "${D}" && ! has '^\[DRY-RUN\] sbatch' "${D}"; ok $? "O1: smoke under a 4-hour limit: STOP before any sbatch, naming the n 10,000 cells and their estimate"
     [[ ! -e "${S}/sbatch.log" && ! -e "${W}/run_dry" ]]; ok $? "after every dry run: still nothing submitted, nothing created"
 fi
 

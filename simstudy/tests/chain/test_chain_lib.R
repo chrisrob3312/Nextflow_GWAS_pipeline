@@ -122,6 +122,13 @@ fl0 <- ch_fit_limits(c(1000, 1e6), c(1, 1e6), reps = c(10, 3))
 ok(identical(fl0$reps, c(10L, 3L)) && !any(fl0$time_bad) && !any(fl0$mem_bad), "ch_fit_limits without limits changes nothing")
 ok(is.na(ch_estimate(tt, "analyse", "cmp_r", 4000, 3, 1020, 2)$sec), "ch_estimate: NA for a method group that was not measured (the planner then uses the default)")
 ok(suppressWarnings(fails(ch_read_timing(file.path(tmp, "grid.tsv")))), "a file that is not a timing table is refused")
+# the smoke design plans with the reference timing and keeps its own block size
+ds <- ch_read_design(ch_design_path("smoke")); dt <- ch_read_design(ch_design_path("tiny"))
+ok(ds$timing == "timing_reference.tsv" && ds$size_blocks == "no" && dt$timing == "none" && dt$size_blocks == "yes" && nrow(ch_read_timing(file.path(CH_DIR, ds$timing))) > 0,
+   "designs: smoke has timing = timing_reference.tsv (a valid timing table) and size_blocks = no; the default is none / yes")
+bd <- file.path(tmp, "bad_timing.tsv"); writeLines(c("key\tvalue", "what\tx", "timing\tno_such_file.tsv"), bd)
+bs2 <- file.path(tmp, "bad_size.tsv"); writeLines(c("key\tvalue", "what\tx", "size_blocks\tmaybe"), bs2)
+ok(fails(ch_read_design(bd)) && fails(ch_read_design(bs2)), "designs: a timing file that is not in chain/, or size_blocks other than yes / no, is refused")
 reg0 <- ss_registry(); sw0 <- ss_sweeps(); ea <- reg0$method_id[reg0$method_group == "engine_A" & reg0$needs == ""]
 ok(isTRUE(all.equal(ch_sweep_factor(reg0, sw0, "engine_A"), 1 + sum(vapply(sw0$methods, function(p) sum(grepl(p, ea)), 0L)) / length(ea))) && ch_sweep_factor(reg0, sw0, "engine_A") > 1,
    "ch_sweep_factor: (method calls + sweep calls) / method calls of the group")

@@ -15,8 +15,9 @@
 # n_blocks follows so that the cell keeps at least as many replicates as the design asked for. --min_blocks keeps
 # several independent genotype draws per cell. A cell that also runs the rule-cutoff sweeps is counted longer by
 # (method calls + sweep calls) / method calls of each method group: the timing run measures cells without sweeps. Without
-# --timing the design's own block size and the default times of chain/resources.tsv are used. The cost model is
-# ch_estimate() of chain_lib.R.
+# --timing the estimates come from the design's reference timing (the design key timing, e.g. the smoke design's
+# chain/timing_reference.tsv), else from the default times of chain/resources.tsv; the design's block size is kept
+# (a design with size_blocks no keeps it with --timing too). The cost model is ch_estimate() of chain_lib.R.
 #
 # Partition limits (--max_time_min, --max_mem_mb; submit.sh reads them from sinfo / scontrol or the site file): no task
 # asks for more. At init a cell whose tasks would be longer than the limit gets fewer replicates per dataset (and more
@@ -86,13 +87,13 @@ if (opt$action == "init") {
     sweep_designs <- setdiff(sp(design$sweeps), "none")
     sweep_fac <- vapply(setNames(nm = groups), function(gr) ch_sweep_factor(reg, ss_sweeps(), gr, opt$methods), 0)
     cell_fac <- function(gr, ci) ifelse(g$design[ci] %in% sweep_designs, sweep_fac[[gr]], 1)
-    # block size from measured times
-    tsrc <- opt$timing
-    tlabel <- if (nzchar(tsrc)) paste("scaled from", tsrc) else "DEFAULT times of chain/resources.tsv, not measured"
+    # block size from measured times; estimates from them, or from the design's reference timing
+    tsrc <- if (nzchar(opt$timing)) opt$timing else if (design$timing != "none") file.path(CH_DIR, design$timing) else ""
+    tlabel <- if (nzchar(opt$timing)) paste("scaled from", opt$timing) else if (nzchar(tsrc)) paste("scaled from the reference timing chain/", design$timing, " (not this site's: pass --timing to use your own)", sep = "") else "DEFAULT times of chain/resources.tsv, not measured"
     timing <- if (nzchar(tsrc)) ch_read_timing(tsrc) else NULL
     if (opt$max_time_min < 0 || opt$max_mem_mb < 0) ss_stop("--max_time_min and --max_mem_mb must be >= 0")
     sizing <- NULL
-    if (!is.null(timing) && is.na(opt$grid)) {
+    if (nzchar(opt$timing) && design$size_blocks == "yes" && is.na(opt$grid)) {
         if (opt$target_min <= 0 || opt$min_blocks < 1) ss_stop("--target_min must be > 0 and --min_blocks >= 1")
         total <- num("n_blocks") * num("reps_per_block")
         per_rep <- vapply(seq_len(nrow(g)), function(i) { e <- vapply(groups, function(gr) ch_estimate(timing, "analyse", gr, num("n")[i], num("k_anc")[i], m_tested[i], 1)$sec * cell_fac(gr, i), 0)
@@ -194,7 +195,7 @@ if (opt$action == "init") {
     stubs <- if (any(grepl("^TEST STUBS", ver))) "yes" else "no"
     cfg <- list(run_dir = normalizePath(run), preset = if (!is.na(opt$preset)) opt$preset else "custom", design = design$path, design_what = design$what, backend = opt$backend,
                 method_groups = paste(groups, collapse = ","), methods = opt$methods, traits = paste(traits, collapse = ","), sweeps = design$sweeps, keep_data = keep_data,
-                smoke_tiny = design$smoke_tiny, seed = gt$seed[1], timing = tsrc,
+                smoke_tiny = design$smoke_tiny, seed = gt$seed[1], timing = tsrc, timing_source = if (nzchar(opt$timing)) "given" else if (nzchar(tsrc)) "design reference" else "none",
                 target_min = opt$target_min, min_blocks = opt$min_blocks, max_time_min = opt$max_time_min, max_mem_mb = opt$max_mem_mb,
                 cells = nrow(gt), blocks = nrow(blocks), tasks_simulate = nrow(t_sim), tasks_analyse = nrow(t_an), tasks_meta = nrow(t_meta))
     ss_write_kv(cfg, file.path(run, "config.tsv"))

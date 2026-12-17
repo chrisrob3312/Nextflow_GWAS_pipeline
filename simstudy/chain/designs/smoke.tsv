@@ -9,3 +9,5 @@ specials	felix_design	N 10,000 with half in families: the most expensive cell
 sweeps	none	
 keep_data	yes	
 smoke_tiny	yes	the smoke job also runs the tiny design end to end
+size_blocks	no	the smoke run measures as it is: one dataset of two replicates per cell, never resized by --timing
+timing	timing_reference.tsv	the time, memory and CPU-hour estimates before this site has measured anything: chain/timing_reference.tsv (see chain/README.md)

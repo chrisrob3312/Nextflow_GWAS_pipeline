@@ -83,6 +83,8 @@ scientific factor (those are in `lib/grid_factors.tsv`).
 | `sweeps` | `none`, or the cell kinds (`centre`, `special`, ...) that also run the rule-cutoff sweeps |
 | `keep_data` | `yes` or `no` (`no`: a block's haplotype files are deleted once it is analysed) |
 | `smoke_tiny` | `yes` or `no`: whether the smoke job also runs the `tiny` design end to end |
+| `size_blocks` | `yes` (default) or `no`: whether `--timing` may reset replicates per dataset to `--target_min` (`smoke`: `no`) |
+| `timing` | `none` (default) or a timing table in `chain/` for the estimates when no `--timing` is given (`smoke`: `timing_reference.tsv`) |
 
 Cell counts (`Rscript simstudy/chain/make_grid.R --preset <name> --list`):
 
@@ -111,8 +113,9 @@ With `--timing <record/timing.tsv>`:
   longer: (method calls + sweep calls) / method calls of its method group, about 4.4 for the engine groups.
   This assumes a sweep call costs what the method's own call costs; the timing run has no sweeps.
 - The choice per cell is written to `record/block_sizing.tsv`.
-- Without `--timing`, the design's block size and the defaults of `resources.tsv` are used, and the log says
-  the times are defaults, not measurements.
+- Without `--timing`, the design's block size is kept. The estimates then come from the design's reference
+  timing (`timing` key; the `smoke` design has one) or else from the defaults of `resources.tsv`, and the log
+  says which: "scaled from the reference timing ..." or "DEFAULT times of chain/resources.tsv, not measured".
 
 ### The cost model (`ch_estimate()` in `chain_lib.R`)
 
@@ -129,8 +132,8 @@ From the measured task of the same stage and method group nearest in people and 
   Otherwise they, and always `m_exp`, are the stage's columns of `resources.tsv`.
 - A cell of 1,000 people or more is scaled from a measurement of 1,000 or more when the table has one: small
   runs are dominated by start-up.
-- `resources.tsv` defaults: engines `n_exp` 1.85 (chosen so that a measured n 1,200 task of two replicates
-  scales to the 35 to 43 h measured for one n 10,000 smoke task of two replicates), `m_exp` 0.5;
+- `resources.tsv` defaults: engines `n_exp` 1.85 (chosen so that the n 1,200 measurement of the reference
+  timing scales to the 35 to 43 h measured for one n 10,000 smoke task of two replicates), `m_exp` 0.5;
   `cmp_r` 1.5, `cmp_ext` 1.2; `simulate` and `meta` 1 and 1. They are rough: a site's own smoke run
   (`--timing <smoke run>/record/timing.tsv`) replaces them.
 
@@ -149,6 +152,14 @@ From the measured task of the same stage and method group nearest in people and 
 - At submission each array's request is lowered to the limit when its estimate fits with that margin. A fixed
   `SS_TIME_<STAGE>` / `SS_MEM_<STAGE>` above the limit stops it; a default time or memory (nothing measured) is
   lowered to the limit with a NOTE.
+
+### The reference timing (`timing_reference.tsv`)
+
+The `smoke` design plans with it, so its CPU-hour estimate and its requests are scaled from measurements and
+not from the defaults. It holds the record/timing.tsv rows of a `tiny`-like run (n 300 and 600) and of one
+probe dataset at n 1,200 (150 tested variants, two replicates), measured at commit 5b2a0c8 on a single
+machine, before the engines cached their null-model fits. It is not your site's: replace it with a newer
+`record/timing.tsv`, or plan with `--timing`.
 
 ## Checkpoints and resume
 

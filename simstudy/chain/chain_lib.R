@@ -37,6 +37,10 @@ ch_md5_file <- function(path) if (file.exists(path)) unname(tools::md5sum(path))
 #   sweeps          none | centre,special,...   the designs (grid column "design") whose cells also run lib/sweeps.tsv
 #   keep_data       yes | no     no: a block's haplotype files are deleted once it is analysed
 #   smoke_tiny      yes | no     yes: the smoke job also runs the tiny design end to end
+#   size_blocks     yes | no     yes (default): --timing resets replicates per dataset to --target_min; no: the design's
+#                                block size is kept (a partition limit can still split it)
+#   timing          none | <file of chain/>   a timing table (record/timing.tsv format) for the time / memory / CPU-hour
+#                                estimates when no --timing is given (the smoke design: chain/timing_reference.tsv)
 # "stage1" picks the rows tagged stage1; "all" picks stage1 and stage2; "only:stage2" the rows tagged stage2 alone.
 # A row tagged "test" belongs to no stage: it is picked by its id only.
 ch_design_path <- function(preset) file.path(CH_DIR, "designs", paste0(preset, ".tsv"))
@@ -47,16 +51,17 @@ ch_read_design <- function(path) {
     if (!identical(names(d)[1:2], c("key", "value"))) ss_stop(path, ": the first two columns must be key and value")
     if (anyDuplicated(d$key)) ss_stop(path, ": duplicated key ", paste(unique(d$key[duplicated(d$key)]), collapse = ", "))
     kv <- as.list(setNames(trimws(d$value), d$key))
-    known <- c("what", "oat", "interactions", "specials", "sweeps", "keep_data", "smoke_tiny")
+    known <- c("what", "oat", "interactions", "specials", "sweeps", "keep_data", "smoke_tiny", "size_blocks", "timing")
     bad <- setdiff(names(kv)[!grepl("^set\\.", names(kv))], known)
     if (length(bad)) ss_stop(path, ": unknown key(s) ", paste(bad, collapse = ", "), " (known: ", paste(known, collapse = ", "), ", set.<factor>)")
     set <- kv[grepl("^set\\.", names(kv))]; names(set) <- sub("^set\\.", "", names(set))
     bad <- setdiff(names(set), CH_SCALE_FACTORS)
     if (length(bad)) ss_stop(path, ": set.", bad[1], " is not allowed: a design may only rescale ", paste(CH_SCALE_FACTORS, collapse = ", "),
                              " (INTERFACES.md section 2); put other settings in chain/specials.tsv")
-    def <- list(what = "", oat = "none", interactions = "none", specials = "none", sweeps = "none", keep_data = "yes", smoke_tiny = "yes")
+    def <- list(what = "", oat = "none", interactions = "none", specials = "none", sweeps = "none", keep_data = "yes", smoke_tiny = "yes", size_blocks = "yes", timing = "none")
     kv <- utils::modifyList(def, kv[names(kv) %in% known])
-    for (k in c("keep_data", "smoke_tiny")) if (!kv[[k]] %in% c("yes", "no")) ss_stop(path, ": ", k, " must be yes or no")
+    for (k in c("keep_data", "smoke_tiny", "size_blocks")) if (!kv[[k]] %in% c("yes", "no")) ss_stop(path, ": ", k, " must be yes or no")
+    if (kv$timing != "none" && !file.exists(file.path(CH_DIR, kv$timing))) ss_stop(path, ": timing names ", kv$timing, ", which is not a file of chain/")
     sw <- setdiff(strsplit(kv$sweeps, ",", fixed = TRUE)[[1]], "none")
     if (!all(sw %in% SS_GRID_DESIGNS)) ss_stop(path, ": sweeps must be none or a list of ", paste(SS_GRID_DESIGNS, collapse = ", "))
     c(kv, list(set = set, path = path))
