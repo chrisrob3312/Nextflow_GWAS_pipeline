@@ -157,6 +157,13 @@ reading <- function(kind, file, row) {
                          names_list(w$feature[w$lo > R$type1.inflated_lo_main | w$hi < R$type1.conservative_hi_main])),
                  sprintf("Without it, every version should sit on base (%s): melded %s; outside the band: %s. Power, with / without: base %s / %s, melded %s / %s.", g(wo, "base"), g(wo, "melded"),
                          names_list(wo$feature[wo$lo > R$type1.inflated_lo_main | wo$hi < R$type1.conservative_hi_main]), g(pw[grepl("WITH the", cells)], "base"), g(pw[grepl("WITHOUT", cells)], "base"), g(pw[grepl("WITH the", cells)], "melded"), g(pw[grepl("WITHOUT", cells)], "melded")))) }
+    if (kind == "ladder") { f <- d[grepl("^False", panel)]; pw <- d[grepl("^Power", panel)]
+        # the step read: where the lowest rung (base) has the most false positives, i.e. where the situation bites
+        b0 <- f[order == min(order)]; top <- if (nrow(b0)) b0$x[which.max(b0$y)] else if (nrow(pw)) pw$x[1] else NA
+        fl <- f[x == top][order(order)]; pl <- pw[x == top][order(order)]; out_b <- f[lo > R$type1.inflated_lo_main | hi < R$type1.conservative_hi_main]
+        return(c(if (nrow(fl)) sprintf("Where the lowest rung has the most false positives (%s = %s), observed / expected (%s): %s. Points wholly outside the band: %s.", row$factor, fl$x[1], sub("^False positives: observed / expected ", "", unique(fl$panel)[1]), paste(sprintf("%s %s", fl$label, num(fl$y)), collapse = "; "),
+                                       if (nrow(out_b)) names_list(paste0(out_b$label, " at ", out_b$x), 6) else "none") else "No false-positive rate is resolvable on this ladder.",
+                 if (nrow(pl)) sprintf("Power at %s = %s (%s): %s. Labels from %s.", row$factor, pl$x[1], sub("^Power at ", "", unique(pl$panel)[1]), paste(sprintf("%s %s", pl$label, pct(pl$y)), collapse = "; "), unique(d$source)[1]) else "No power rows on this ladder.")) }
     if (kind == "rule_sweep") { f <- d[grepl("^False", panel)]; pw <- d[grepl("^Power", panel)]
         return(c(if (nrow(f)) sprintf("Observed / expected false positives move between %s and %s as the cutoff moves (%s). Cutoffs wholly outside the band: %s.", num(min(f$y)), num(max(f$y)), unique(f$panel)[1], names_list(paste(f$base, f$cutoff)[f$lo > R$type1.inflated_lo_main | f$hi < R$type1.conservative_hi_main], 4)) else "No false-positive rate is resolvable for the sweep.",
                  if (nrow(pw)) sprintf("Power moves between %s and %s across the cutoffs.", pct(min(pw$y)), pct(max(pw$y))) else "No power rows for the sweep.")) }
@@ -172,7 +179,7 @@ reading <- function(kind, file, row) {
 }
 KIND_TITLE <- c(scoreboard = "Scoreboard", power_vs_overview = "Power against each stepped factor: every trait and mode", type1_vs_overview = "False positives against each stepped factor: every trait and mode",
                 power_vs = "Power against each stepped factor, per trait and mode (comparators on the same axes)", type1_vs = "False positives against each stepped factor, per trait and mode",
-                qq = "QQ plots of the null variants", feature_ladder = "Feature ladder: one correction at a time, then melded, then stacked", rule_sweep = "Rule cutoff sweeps", meta_layer = "Meta-analysis layer", runtime = "Runtime")
+                qq = "QQ plots of the null variants", feature_ladder = "Feature ladder: one correction at a time, then melded, then stacked", ladder = "Correction ladder: every rung against the factor that creates its situation", rule_sweep = "Rule cutoff sweeps", meta_layer = "Meta-analysis layer", runtime = "Runtime")
 if (is.null(man) || !any(man$drawn == 1L)) { P("No figure has been drawn", if (is.null(man)) " (`plots.R` has not run for this run directory)" else "", ". See section 12 for the reasons."); B() } else {
     fig <- 0L
     for (k in names(KIND_TITLE)) { m <- man[kind == k & drawn == 1L]; if (!nrow(m)) next

@@ -1,0 +1,9 @@
+feature_set	label	order	kind
+base	R0 base	0	rung
+spa	R1 +spa	1	rung
+spamix	R2 +spamix	2	rung
+spamixlocal	R3 +spamixlocal	3	rung
+spagrm	R4 +spagrm	4	rung
+smallsample	R5 +small-sample fixes	5	rung
+melded	R6 melded	6	rung
+double	X stacked twice (negative control)	7	addon

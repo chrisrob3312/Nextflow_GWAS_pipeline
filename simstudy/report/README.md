@@ -8,6 +8,9 @@ Rscript simstudy/report/plots.R     --run_dir <run>                   # summary 
 Rscript simstudy/report/report.R    --run_dir <run>                   # -> <run>/report/REPORT.md (+ .html with pandoc)
 ```
 
+- `plots.R --kinds ladder` draws the correction ladder (`ladder__<trait>__<mode>__<factor>`): every rung as a coloured line
+  against the factor that creates its situation. Labels come from `lib/rungs.tsv` when it exists (`--rungs none` uses the
+  method-id words; `--rungs <file>` another table, e.g. `tests/rungs_fixture.tsv`); colours are fixed in rung order, add-ons dashed.
 - `summarise.R --cell_id c00012` summarises one cell (an array task); `--merge_only` then builds the study tables.
   A cell is summarised again only when its result tables or the rules file are newer than its summary.
 - Memory: one chunk of one result table at a time (`--chunk_rows`); a cell is kept as counts and a histogram of

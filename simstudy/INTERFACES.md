@@ -301,6 +301,10 @@ Plots, `<run>/plots/`, each as `.pdf` and `.png`; `<factor>` is a grid factor, t
   resolvable alpha, with intervals)
 - `qq__<cell_id>__<trait>__<mode>.png` (the centre cell and every `special` cell)
 - `feature_ladder__<trait>__<mode>`: base -> each single feature -> melded -> double, with and without the situation
+- `ladder__<trait>__<mode>__<factor>`: the correction ladder, one figure per factor a situation selector names, plus `n`;
+  false positives (observed / expected) and power against the factor's steps, one coloured line per rung, add-ons dashed;
+  legend labels from `lib/rungs.tsv` (`feature_set`, `label`, `order`, `kind` = `rung` | `addon`) when present, else the
+  method-id words (`plots.R --rungs`)
 - `rule_sweep__<rule>__<trait>`: type I error ratio and power against the cutoff
 - `meta_layer__<trait>`: fixed effect, RE2, MR-MEGA, mega, mega + heterogeneity joint, RE2 on mega
 - `runtime__<trait>`

@@ -131,13 +131,55 @@ rp_cell_block <- function(grid) ifelse(grid$design == "centre", "centre", ifelse
 # the base version an id is compared with: eng.la.melded -> eng.la.base, eng.mega.spa#c1 -> eng.mega.base,
 # meta.fe@eng.strat.melded -> meta.fe@eng.strat.base; NA when the id has no engine part or is the base itself.
 rp_reference_id <- function(id) {
-    ref <- sub("eng\\.(strat|mega|la)\\.[a-z]+(#[^@]*)?", "eng.\\1.base", id)
+    ref <- sub("eng\\.(strat|mega|la)\\.[A-Za-z0-9_+-]+(#[^@]*)?", "eng.\\1.base", id)
     ifelse(ref == id | !grepl("eng\\.(strat|mega|la)\\.", id), NA_character_, ref)
 }
 rp_is_reference <- function(id) grepl("eng\\.(strat|mega|la)\\.base$", id)
 rp_is_sweep <- function(id) grepl("#", id, fixed = TRUE)
 rp_tag <- function(id) ifelse(rp_is_sweep(id), sub("^[^#]*#([^@]*).*$", "\\1", id), NA_character_)
-rp_feature <- function(id) ifelse(grepl("eng\\.(strat|mega|la)\\.", id), sub("^.*eng\\.(strat|mega|la)\\.([a-z]+).*$", "\\2", id), NA_character_)
+# feature-set word of an engine id (letters, digits, _ + -: the engine's rung ids may be more than one lower-case word)
+rp_feature <- function(id) ifelse(grepl("eng\\.(strat|mega|la)\\.", id), sub("^.*eng\\.(strat|mega|la)\\.([A-Za-z0-9_+-]+).*$", "\\2", id), NA_character_)
+
+# --- correction rungs (ladder figure) --------------------------------------------------------------------------------------
+# Labels and order of the engine's feature sets: simstudy/lib/rungs.tsv when present (feature_set, label, order, kind with
+# kind rung | addon), else the method-id words (order of SS_FEATURE_SETS; base, spa, spamix, spamixlocal, spagrm and melded
+# are rungs, the rest add-ons). Colours: a fixed colour-blind-safe palette (Okabe-Ito) in rung order, so a rung keeps its
+# colour in every figure; add-ons are dashed and take the palette again (without black) in their own order.
+RP_RUNG_PAL <- c("#000000", "#E69F00", "#56B4E9", "#009E73", "#0072B2", "#D55E00", "#CC79A7")
+RP_ADDON_PAL <- c("#D55E00", "#0072B2", "#009E73", "#E69F00", "#CC79A7", "#56B4E9")
+RP_RUNG_SHAPE <- c(16, 17, 15, 18, 4, 8, 7, 3, 9, 10, 12, 13)
+RP_ADDON_SHAPE <- c(1, 2, 0, 5, 6, 14)
+RP_RUNGS_DEFAULT <- file.path(SS_ROOT, "lib", "rungs.tsv")
+rp_read_rungs <- function(path) {
+    d <- data.table::fread(path, sep = "\t", header = TRUE, quote = "", colClasses = c(feature_set = "character", label = "character", order = "numeric", kind = "character"), na.strings = NULL)
+    if (!all(c("feature_set", "label", "order", "kind") %in% names(d))) ss_stop(path, ": columns must include feature_set label order kind")
+    if (anyDuplicated(d$feature_set) || !all(d$kind %in% c("rung", "addon")) || anyNA(d$order)) ss_stop(path, ": feature_set must be unique, order a number, kind rung or addon")
+    d[, .(feature_set, label, order, kind)]
+}
+# rp_rung_table(features, rungs): one row per feature that ran, with label, kind, colour, linetype, shape, source.
+# rungs = a rp_read_rungs() table or NULL (labels from the method ids). A feature that ran but is not in rungs.tsv is
+# an add-on labelled by its id word.
+rp_rung_table <- function(features, rungs = NULL) {
+    features <- unique(features[!is.na(features)])
+    fb <- data.table::data.table(feature_set = SS_FEATURE_SETS, label = SS_FEATURE_SETS, order = seq_along(SS_FEATURE_SETS),
+                                 kind = ifelse(SS_FEATURE_SETS %in% c("base", "spa", "spamix", "spamixlocal", "spagrm", "melded"), "rung", "addon"), source = "method id")
+    full <- if (is.null(rungs)) fb else data.table::copy(rungs)[, source := "rungs.tsv"]
+    extra <- setdiff(features, full$feature_set)
+    if (length(extra)) full <- rbind(full, data.table::data.table(feature_set = extra, label = extra, order = max(full$order) + seq_along(extra), kind = "addon",
+                                                                 source = if (is.null(rungs)) "method id" else "method id (not in rungs.tsv)"))
+    full <- full[order(kind != "rung", order)]
+    full[kind == "rung", `:=`(colour = RP_RUNG_PAL[(seq_len(.N) - 1L) %% length(RP_RUNG_PAL) + 1L], shape = RP_RUNG_SHAPE[(seq_len(.N) - 1L) %% length(RP_RUNG_SHAPE) + 1L], linetype = "solid")]
+    full[kind == "addon", `:=`(colour = RP_ADDON_PAL[(seq_len(.N) - 1L) %% length(RP_ADDON_PAL) + 1L], shape = RP_ADDON_SHAPE[(seq_len(.N) - 1L) %% length(RP_ADDON_SHAPE) + 1L], linetype = "22")]
+    full[feature_set %in% features]
+}
+# the grid factors named in the 'situation' selectors of controls.tsv (fam_share>=0.3|fst>=0.1;... -> fam_share, fst)
+rp_situation_factors <- function(controls) {
+    x <- controls[kind == "situation"]
+    if (!nrow(x)) return(data.table::data.table(factor = character(0), features = character(0)))
+    f <- lapply(x$cells, function(sel) unique(regmatches(sel, gregexpr("[A-Za-z_0-9]+(?=(>=|<=|!=|=|>|<))", sel, perl = TRUE))[[1]]))
+    d <- data.table::data.table(factor = unlist(f), feature = rep(x$feature, lengths(f)))
+    d[, .(features = paste(unique(feature), collapse = ", ")), by = factor]
+}
 # cutoffs in force for each id: data.table(method_id, spa_cutoff, firth_events, refit_p)
 rp_cutoffs <- function(ids, sweeps = ss_sweeps()) {
     out <- data.table::data.table(method_id = ids, spa_cutoff = RP_CUT_DEFAULT[["spa_cutoff"]], firth_events = RP_CUT_DEFAULT[["firth_events"]], refit_p = RP_CUT_DEFAULT[["refit_p"]])

@@ -93,14 +93,33 @@ r <- rs("plots.R", "--run_dir", shQuote(run), "--alpha_power", "1e-3"); ok(r$sta
 pl <- if (file.exists(file.path(run, "plots", "plots.tsv"))) fread(file.path(run, "plots", "plots.tsv"), sep = "\t", quote = "") else data.table(file = character(0), drawn = integer(0), note = character(0))
 dr <- pl[drawn == 1]
 ok(nrow(dr) >= 30 && all(file.exists(file.path(run, "plots", dr$file))) && all(file.exists(file.path(run, "plots", sub("\\.png$", ".pdf", dr$file)))) && all(file.size(file.path(run, "plots", dr$file)) > 5000), sprintf("every figure listed as drawn exists as PNG and PDF (%d figures)", nrow(dr)))
-kinds <- c("scoreboard", "power_vs", "type1_vs", "qq", "feature_ladder", "rule_sweep", "meta_layer", "runtime")
-ok(all(vapply(kinds, function(k) any(grepl(paste0("^", k), dr$file)), TRUE)), "all eight kinds of figure are drawn")
+kinds <- c("scoreboard", "power_vs", "type1_vs", "qq", "feature_ladder", "ladder__", "rule_sweep", "meta_layer", "runtime")
+ok(all(vapply(kinds, function(k) any(grepl(paste0("^", k), dr$file)), TRUE)), "all nine kinds of figure are drawn")
 ok(nrow(pl[drawn == 0]) > 0 && all(nzchar(pl[drawn == 0, note])), "figures that could not be drawn are listed with the reason")
 r <- rs("report.R", "--run_dir", shQuote(run)); ok(r$status == 0 && file.exists(file.path(run, "report", "REPORT.md")), "report.R writes REPORT.md"); if (r$status != 0) cat(r$out, "\n")
 md <- if (file.exists(file.path(run, "report", "REPORT.md"))) readLines(file.path(run, "report", "REPORT.md")) else ""
 ok(sum(grepl("^## ", md)) >= 10 && any(grepl("not shown", md, ignore.case = TRUE)) && any(grepl("fault_detected", md)) && any(grepl("not_installed", md)), "REPORT.md has its sections, the verdicts, the not-installed methods and 'what is not shown'")
 fg <- grep("^\\*\\*Figure", md); ok(length(fg) == nrow(dr) && all(grepl("^- ", md[fg + 4L])) && all(grepl("^- ", md[fg + 5L])), "every drawn figure is in the write-up with a two-line reading")
 ok(nzchar(Sys.which("pandoc")) == file.exists(file.path(run, "report", "REPORT.html")), "REPORT.html is written exactly when pandoc is present")
+
+# ---- 4b. the correction ladder: one coloured line per rung, labels from rungs.tsv or the method ids ------------------
+rf <- file.path(here, "rungs_fixture.tsv"); lad <- function() fread(file.path(run, "plots", "data", "ladder__quant__A__fam_share.tsv"), sep = "\t", quote = "")
+r <- rs("plots.R", "--run_dir", shQuote(run), "--kinds", "ladder", "--rungs", shQuote(rf), "--alpha_power", "1e-3"); ok(r$status == 0, "plots.R --kinds ladder --rungs <fixture> runs"); if (r$status != 0) cat(r$out, "\n")
+pl2 <- fread(file.path(run, "plots", "plots.tsv"), sep = "\t", quote = "")
+ok(all(c("ladder__quant__A__fam_share.png", "ladder__binary__B__maf.png") %in% pl2[drawn == 1, file]) && any(pl2$kind == "qq"), "ladder: one figure per trait x mode x situation factor (fam_share, maf); a partial run keeps the other figures listed")
+l1 <- unique(lad()[, .(label, kind, colour, linetype, source)])
+ok(setequal(l1$label, c("R0 base", "R6 melded", "X stacked twice (negative control)")) && l1[label == "R0 base", colour] == "#000000" && l1[label == "R6 melded", colour] == RP_RUNG_PAL[7] &&
+   l1[label == "R6 melded", linetype] == "solid" && l1[kind == "addon", label] == "X stacked twice (negative control)" && l1[kind == "addon", linetype] == "22" && all(l1$source == "rungs.tsv"),
+   "ladder with rungs.tsv: labels R0 / R6 from the file, colour fixed by rung order (R6 keeps the 7th colour though R1-R5 did not run), the add-on dashed")
+fp <- lad()[grepl("^False", panel)]; ok(nrow(fp) == 9 && all(fp[label == "R0 base", abs(y - 1) < 0.05]) && fp[label == "X stacked twice (negative control)" & x == 0.5, y] > 3, "ladder: false positives per rung and step on the same graph (base at 1, the stacked control far above where relatives exist)")
+r <- rs("plots.R", "--run_dir", shQuote(run), "--kinds", "ladder", "--rungs", "none", "--alpha_power", "1e-3"); l2 <- unique(lad()[, .(label, kind, colour, linetype, source)])
+ok(r$status == 0 && setequal(l2$label, c("base", "melded", "double")) && l2[label == "melded", kind] == "rung" && l2[label == "double", linetype] == "22" && l2[label == "base", colour] == "#000000" && all(l2$source == "method id"),
+   "ladder without rungs.tsv: labels are the method-id words, base / melded rungs, double an add-on (dashed)")
+rt0 <- rp_rung_table(c("base", "melded", "r5_small+fix"), rp_read_rungs(rf))
+ok(nrow(rt0) == 3 && rt0[feature_set == "r5_small+fix", kind] == "addon" && rt0[feature_set == "r5_small+fix", label] == "r5_small+fix" && grepl("not in rungs.tsv", rt0[feature_set == "r5_small+fix", source]) &&
+   rp_feature("eng.la.r5_small+fix") == "r5_small+fix" && rp_reference_id("meta.fe@eng.strat.r5_small+fix#c1") == "meta.fe@eng.strat.base", "rung table: a feature not in rungs.tsv is a labelled add-on; engine ids with digits, _ or + are read")
+bad <- file.path(tmp, "bad_rungs.tsv"); writeLines(c("feature_set\tlabel\torder\tkind", "base\tR0\t0\tstep"), bad)
+r <- rs("plots.R", "--run_dir", shQuote(run), "--kinds", "ladder", "--rungs", shQuote(bad)); ok(r$status != 0 && grepl("kind rung or addon", r$out), "a rungs.tsv with an unknown kind stops plots.R and says why")
 
 # ---- 5. inputs with nothing in them: no crash, and the tables say so -----------------------------------------------
 whole <- function(run, label, expect) {
