@@ -179,23 +179,24 @@ if want dry; then
     slurm_env "${S}" bash "${SUBMIT}" --preset tiny --dry_run --method_groups engine_A --timing "${W}/timing.tsv" --target_min 30 --min_blocks 1 --out "${W}/run_dry" > "${D}" 2>&1; rc=$?
     grep -E '^\[DRY-RUN\] sbatch' "${D}" > "${W}/dry.lines"
     [[ "${rc}" == 0 ]] && has 'block size from' "${D}"; ok $? "--timing: the block size is set from the measured times"
-    # 1500 s per replicate -> 1 replicate per dataset, 4 datasets per cell = 16 tasks; time = 2 x 1500 s + 10 min = 60 min; memory 1.5 x 3906 MB -> 6000
-    line 3 | grep -q -- 'ss_engine_A' && line 3 | grep -q -- '--array=1-16%50' && line 3 | grep -q -- '--time=3:49:00' && line 3 | grep -q -- '--mem=6000M'; ok $? "--timing: 1500 s per replicate -> 1 replicate per dataset (16 tasks); --time 3:49:00 = twice the slowest task (the centre cell with its sweeps, 1500 s x 83/19) + 10 min; --mem 6000M"
+    # 1500 s per replicate -> 1 replicate per dataset, 4 datasets per cell = 16 tasks; time = 2 x the slowest task + 10 min, the slowest
+    # being the centre cell with its sweeps (1500 s x the sweep factor of engine_A: 85 calls / 21 ids with the robust ids); memory 1.5 x 3906 MB -> 6000
+    line 3 | grep -q -- 'ss_engine_A' && line 3 | grep -q -- '--array=1-16%50' && line 3 | grep -q -- '--time=3:33:00' && line 3 | grep -q -- '--mem=6000M'; ok $? "--timing: 1500 s per replicate -> 1 replicate per dataset (16 tasks); --time 3:33:00 = twice the slowest task (the centre cell with its sweeps, 1500 s x 85/21) + 10 min; --mem 6000M"
     # O1: partition limits. The planner never asks for more than the partition gives; it splits replicates where that
     # makes a task fit, and stops, naming the cell, where one replicate does not fit.
     tdry() { slurm_env "${S}" "$@" bash "${SUBMIT}" --preset tiny --dry_run --method_groups engine_A --timing "${W}/timing.tsv" --target_min 30 --min_blocks 1 --out "${W}/run_dry" > "${D}" 2>&1; }
     maxtime() { grep -E '^\[DRY-RUN\] sbatch' "${D}" | grep -oE -- '--time=[0-9]+:[0-9]+:[0-9]+' | sed 's/--time=//' | awk -F: '{ m = $1 * 60 + $2; if (m > x) x = m } END { print x + 0 }'; }
     tdry SS_STUB_MAXTIME=3:00:00; rc=$?; grep -E '^\[DRY-RUN\] sbatch' "${D}" > "${W}/dry.lines"
-    [[ "${rc}" == 0 ]] && has 'Partition limits: time 3:00:00 per job \(sinfo\)' "${D}" && [[ "$(maxtime)" == 180 ]] && line 3 | grep -q -- '--time=3:00:00'; ok $? "O1: sinfo time limit 3:00:00: no job asks for more; engine_A (estimate 3:49:00, fits with the margin) asks for 3:00:00"
+    [[ "${rc}" == 0 ]] && has 'Partition limits: time 3:00:00 per job \(sinfo\)' "${D}" && [[ "$(maxtime)" == 180 ]] && line 3 | grep -q -- '--time=3:00:00'; ok $? "O1: sinfo time limit 3:00:00: no job asks for more; engine_A (estimate 3:33:00, fits with the margin) asks for 3:00:00"
     has 'NOTE: summarise: default --time 8:00:00 lowered' "${D}"; ok $? "O1: a stage without a measurement keeps its default time only up to the limit, and says so"
     tdry SS_STUB_MAXTIME=1:30:00; rc=$?
-    [[ "${rc}" != 0 ]] && has 'do not fit the partition' "${D}" && has 'c00001 \(n 300, K 3\) engine_A: about 1.8 h' "${D}" && ! has '^\[DRY-RUN\] sbatch' "${D}"; ok $? "O1: time limit 1:30:00: STOP before any sbatch, naming the cell, the method group and the estimate of one replicate"
+    [[ "${rc}" != 0 ]] && has 'do not fit the partition' "${D}" && has 'c00001 \(n 300, K 3\) engine_A: about 1.7 h' "${D}" && ! has '^\[DRY-RUN\] sbatch' "${D}"; ok $? "O1: time limit 1:30:00: STOP before any sbatch, naming the cell, the method group and the estimate of one replicate"
     tdry SS_STUB_MAXTIME=4-00:00:00 SS_STUB_MAXMEMPERNODE=4000; rc=$?
     [[ "${rc}" != 0 ]] && has 'memory 4000 MB' "${D}" && has 'engine_A: about .* and 3.8 GB for ONE replicate' "${D}" && ! has '^\[DRY-RUN\] sbatch' "${D}"; ok $? "O1: scontrol MaxMemPerNode 4000 MB < 1.1 x the 3906 MB estimate: STOP before any sbatch"
     tdry SS_STUB_MAXTIME=4-00:00:00 SS_STUB_MAXMEMPERNODE=4500; rc=$?; grep -E '^\[DRY-RUN\] sbatch' "${D}" > "${W}/dry.lines"
     [[ "${rc}" == 0 ]] && has 'memory 4500 MB per job \(scontrol MaxMemPerNode\)' "${D}" && line 3 | grep -q -- '--mem=4500M' && ! grep -qE -- '--mem=([5-9][0-9]{3}|[0-9]{5,})M' "${W}/dry.lines"; ok $? "O1: MaxMemPerNode 4500 MB: engine_A asks for 4500M, not 6000M; no job asks for more"
     tdry SS_STUB_MAXTIME=infinite SS_STUB_NODEMEM="64000 128000+"; grep -E '^\[DRY-RUN\] sbatch' "${D}" > "${W}/dry.lines"
-    has 'memory 128000 MB per job \(sinfo' "${D}" && line 3 | grep -q -- '--time=3:49:00'; ok $? "O1: no MaxMemPerNode: the largest node of sinfo %m (128000+ read as 128000); an infinite time limit changes nothing"
+    has 'memory 128000 MB per job \(sinfo' "${D}" && line 3 | grep -q -- '--time=3:33:00'; ok $? "O1: no MaxMemPerNode: the largest node of sinfo %m (128000+ read as 128000); an infinite time limit changes nothing"
     slurm_env "${S}" SS_STUB_SINFO_FAIL=1 bash "${SUBMIT}" --preset tiny --dry_run --out "${W}/run_dry" > "${D}" 2>&1; rc=$?
     [[ "${rc}" == 1 ]] && has 'STOP: sinfo could not report partition stubpart' "${D}" && ! has '^\[DRY-RUN\] sbatch' "${D}"; ok $? "O1: sinfo failing is a STOP (its limit is unknown), not a silent pass"
     cp "${W}/home/gwas_site.sh" "${W}/site_saved.sh"; printf 'export SLURM_MAX_TIME=0-03:00\nexport SLURM_MAX_MEM_MB=5000\n' >> "${W}/home/gwas_site.sh"
@@ -346,7 +347,7 @@ if want local; then
     awk -F'\t' '$1 == "test_stubs" && $2 == "yes" { f = 1 } END { exit !f }' "${R}/record/run.tsv"; ok $? "record/run.tsv says that this run used the test stand-ins"
     [[ -s "${R}/logs/analyse/c00001.b001.engine_A.out" && -s "${R}/logs/analyse/c00001.b001.engine_A.err" ]]; ok $? "one log pair per task, named by the task"
     has 'engine null cache .*/cache/c00001/b001' "${R}/logs/analyse/c00001.b001.engine_A.err" && has 'engine null cache .*/cache/c00001/b001' "${R}/logs/analyse/c00001.b001.engine_B.err"; ok $? "both engine groups of a dataset use its disk null cache <run>/cache/<cell>/b<BBB>"
-    grep -q 'null_cache=' "${R}/results/c00001/b001/engine_B.results.tsv.gz" 2> /dev/null || zcat "${R}/results/c00001/b001/engine_B.results.tsv.gz" | grep -q 'null_cache='; ok $? "engine rows say where their null came from (null_cache=fit|memory|disk)"
+    [[ "$(zcat "${R}/results/c00001/b001/engine_B.results.tsv.gz" | grep -c 'null_cache=')" -gt 0 ]]; ok $? "engine rows say where their null came from (null_cache=fit|memory|disk)"
     [[ -z "$(find "${R}/cache" -name 'engnull_*' 2> /dev/null)" ]] && has 'removed the engine null cache of c00001.b001' "${R}/logs/meta/c00001.b001.err"; ok $? "meta removes the block's engine null cache once every analysis of the block is done"
     # resume with nothing to do: fast, block stages untouched
     n1="$(stat -c %Y "${R}/results/c00001/b001/engine_A.results.tsv.gz")"
