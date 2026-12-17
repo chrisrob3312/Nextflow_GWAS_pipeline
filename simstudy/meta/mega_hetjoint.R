@@ -15,7 +15,8 @@
 #
 # Null models (one per call; no per-variant refit). The engine has no hook that hands out per-group scores, so the
 # null model is fitted here, with standard tools:
-#   quant, mrd   linear model (lm): residual r = (y - fitted) / s^2, weight W = 1 / s^2
+#   quant, mrd   linear model with one residual variance per ancestry group (weighted least squares; on by default,
+#                args$groupvar = FALSE gives the single-variance lm): residual r = (y - fitted) / s_g^2, weight W = 1 / s_g^2
 #   binary       logistic model (glm): r = y - mu, W = mu (1 - mu)
 #   tte          Cox model (survival::coxph, Breslow ties): r = martingale residual, information from the risk sets
 #   M = D'WD - D'WX (X'WX)^-1 X'WD (Cox: the Breslow information with the covariates projected out).
@@ -32,8 +33,12 @@
 if (!exists("SS_CMP_COMMON")) sys.source(file.path(SS_ROOT, "comparators", "common.R"), envir = globalenv())
 if (!exists("cmp_cauchy")) sys.source(file.path(SS_ROOT, "comparators", "tractor.R"), envir = globalenv())
 
-# hj_null(type, y | time, event, X): the null model. X = covariate matrix without intercept (may have 0 columns).
-hj_null <- function(type, X, y = NULL, time = NULL, event = NULL) {
+# hj_null(type, y | time, event, X, grp, entry): the null model. X = covariate matrix without intercept (may have 0
+# columns). grp (quantitative only): the ancestry group of each person; given, the null has one residual variance per
+# group (weighted least squares; groups of under 10 people join the largest), so a trait whose residual spread differs
+# by ancestry (var_anc_ratio > 1; the MRD-like trait) does not inflate the pooled tests (S5). entry (time to event):
+# entry times for left truncation (counting-process risk sets); NULL or all 0 = everyone from time 0.
+hj_null <- function(type, X, y = NULL, time = NULL, event = NULL, grp = NULL, entry = NULL) {
     n <- nrow(X)
     if (type == "tte") {
         fit <- if (ncol(X)) survival::coxph(survival::Surv(time, event) ~ X, ties = "breslow") else survival::coxph(survival::Surv(time, event) ~ 1, ties = "breslow")
@@ -47,7 +52,21 @@ hj_null <- function(type, X, y = NULL, time = NULL, event = NULL) {
         mu <- fit$fitted.values; return(list(type = "glm", r = y - mu, W = mu * (1 - mu), X1 = X1))
     }
     fit <- stats::lm.fit(X1, y); s2 <- sum(fit$residuals^2) / (n - fit$rank); if (!(s2 > 0)) ss_stop("the trait has no residual variance in the null model")
-    list(type = "lm", r = fit$residuals / s2, W = rep(1 / s2, n), X1 = X1)
+    if (is.null(grp) || length(unique(grp)) < 2L) return(list(type = "lm", r = fit$residuals / s2, W = rep(1 / s2, n), X1 = X1, s2 = s2))
+    # one residual variance per group (S5): weighted least squares, the group variances re-estimated from the weighted
+    # fit's residuals until they settle (each group's share of the fixed-effect degrees of freedom is its leverage sum)
+    g <- as.integer(factor(grp)); small <- tabulate(g) < 10L
+    if (any(small)) { g[g %in% which(small)] <- which.max(tabulate(g)); g <- as.integer(factor(g)) }
+    G <- max(g); s2g <- rep(s2, G); conv <- FALSE
+    for (it in seq_len(50L)) {
+        w <- 1 / s2g[g]; f <- stats::lm.wfit(X1, y, w); e <- f$residuals
+        Q <- qr.Q(f$qr); h <- rowSums(Q^2)                                                  # leverages of the weighted fit
+        new <- vapply(seq_len(G), function(k) sum(w[g == k] * e[g == k]^2) / sum(1 - h[g == k]) / w[g == k][1], 0)
+        if (any(!(new > 0))) ss_stop("a group has no residual variance in the null model")
+        d <- max(abs(new / s2g - 1)); s2g <- new; if (d < 1e-8) { conv <- TRUE; break }
+    }
+    w <- 1 / s2g[g]; e <- as.numeric(y - X1 %*% stats::lm.wfit(X1, y, w)$coefficients)
+    list(type = "lm", r = e * w, W = w, X1 = X1, s2 = s2g, groupvar = TRUE, converged = conv)
 }
 # hj_MU(nm, D): D = list of p design columns (each n x B). U (B x p) and M (B x p x p), covariates projected out.
 .hj_rs <- function(nm, A) { C <- apply(nm$w[nm$o] * A[nm$o, , drop = FALSE], 2, cumsum); if (!is.matrix(C)) C <- matrix(C, ncol = ncol(A)); C[nm$L, , drop = FALSE] }
@@ -121,8 +140,9 @@ ss_mega_hetjoint <- function(ds, trait, mode, args) {
     groups <- ds$groups; grp_all <- match(ds$samples$group, groups); G <- length(groups)
     if (length(unique(grp_all[keep])) < 2L) return(ss_status("not_applicable", "fewer than two ancestry groups among the analysed people"))
     X <- cmp_covars(ds, keep, group_dummies = TRUE)
-    nm <- if (type == "tte") hj_null("tte", X, time = ph$time[keep], event = ph$event[keep]) else hj_null(type, X, y = ph$y[keep])
     grp <- grp_all[keep]; pos <- match(seq_len(ds$n), keep)
+    gv <- type == "quantitative" && cmp_flag(args$groupvar, TRUE)
+    nm <- if (type == "tte") hj_null("tte", X, time = ph$time[keep], event = ph$event[keep]) else hj_null(type, X, y = ph$y[keep], grp = if (gv) grp)
     kin <- ss_fread(file.path(ds$dir, "kinship.tsv")); kin <- data.table::data.table(i = pos[kin$i], j = pos[kin$j], kinship = kin$kinship); kin <- kin[!is.na(kin$i) & !is.na(kin$j)]
     kv <- hj_kin(nm$r, grp, G, kin); use_kin <- cmp_flag(args$kinship_variance, TRUE) && any(kv$K != 0)
     ind <- lapply(seq_len(G), function(g) as.numeric(grp == g)); min_mac <- cmp_num(args$group_min_mac, 10)
@@ -146,7 +166,8 @@ ss_mega_hetjoint <- function(ds, trait, mode, args) {
         res[[bi]] <- tt
     }
     tt <- data.table::rbindlist(res); n <- length(keep)
-    ro <- sprintf("null=%s_kinvar;groups=%d;columns=%d;own=%d;kin_var_share=%.4f;correction=none", nm$type, G, as.integer(ifelse(is.na(tt$df_joint), 0, tt$df_joint)), as.integer(tt$cols_own), tt$kin_share)
+    ro <- sprintf("null=%s_kinvar;groups=%d;columns=%d;own=%d;kin_var_share=%.4f;correction=none%s", nm$type, G, as.integer(ifelse(is.na(tt$df_joint), 0, tt$df_joint)), as.integer(tt$cols_own), tt$kin_share,
+                  if (isTRUE(nm$groupvar)) sprintf(";groupvar=1;s2_ratio=%.3f", max(nm$s2) / min(nm$s2)) else if (type == "quantitative") ";groupvar=0" else "")
     p_main <- stats::pchisq(tt$main, 1, lower.tail = FALSE); ok2 <- !is.na(tt$df_joint) & tt$df_joint >= 2
     p_joint <- ifelse(ok2, stats::pchisq(tt$joint, pmax(tt$df_joint, 1), lower.tail = FALSE), NA_real_)
     p_het <- ifelse(ok2, stats::pchisq(tt$het, pmax(tt$df_joint - 1, 1), lower.tail = FALSE), NA_real_)

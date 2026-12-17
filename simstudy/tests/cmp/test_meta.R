@@ -124,6 +124,19 @@ set.seed(1); cq <- calib("quantitative"); cb <- calib("binary"); ct <- calib("tt
 ok(all(cq["plain", ] > 0.065) && all(abs(cq["kin", ] - 0.05) < 0.015), paste0("400 sib pairs, heritable quantitative trait, 3000 null variants: without the kinship term the tests are inflated (main joint het at 0.05: ", fmt(cq["plain", ]), "), with it ", fmt(cq["kin", ])))
 ok(all(abs(cb["kin", ] - 0.05) < 0.015) && all(cb["kin", ] <= cb["plain", ]), paste0("the same for a binary trait: plain ", fmt(cb["plain", ]), ", with the kinship term ", fmt(cb["kin", ])))
 ok(all(abs(ct["kin", ] - 0.05) < 0.02) && all(ct["kin", ] <= ct["plain", ]), paste0("the same for time to event: plain ", fmt(ct["plain", ]), ", with the kinship term ", fmt(ct["kin", ])))
+# S5: residual variance that differs by ancestry group (var_anc_ratio = 4) with allele frequencies that differ by group:
+# one pooled s^2 inflates the pooled tests; one residual variance per group (the default for quant / mrd) does not
+hv <- function(groupvar, n = 3000L, Bv = 3000L, seed = 7L) {
+    set.seed(seed); grp <- rep(1:3, length.out = n); X <- cbind(rnorm(n), grp == 2, grp == 3) * 1
+    pb <- runif(Bv, 0.1, 0.4); P <- cbind(pb, pmin(pmax(pb + rnorm(Bv, 0, 0.1), 0.03), 0.97), pmin(pmax(pb + rnorm(Bv, 0, 0.1), 0.03), 0.97))
+    G <- matrix(rbinom(n * Bv, 2, P[cbind(rep(seq_len(Bv), each = n), rep(grp, Bv))]), n, Bv); storage.mode(G) <- "double"
+    y <- 0.3 * X[, 1] + 0.5 * X[, 2] + rnorm(n) * c(1, 1, 2)[grp]
+    nm <- hj_null("quantitative", X, y = y, grp = if (groupvar) grp); mu <- hj_MU(nm, lapply(1:3, function(g) G * (grp == g))); tt <- hj_tests(mu$U, mu$M, matrix(TRUE, Bv, 3))
+    list(rate = c(main = mean(pchisq(tt$main, 1, lower.tail = FALSE) < 0.05), joint = mean(pchisq(tt$joint, 3, lower.tail = FALSE) < 0.05), het = mean(pchisq(tt$het, 2, lower.tail = FALSE) < 0.05)), s2 = nm$s2)
+}
+h0 <- hv(FALSE); h1 <- hv(TRUE); lim05 <- qbinom(c(0.005, 0.995), 3000, 0.05) / 3000; fmt3 <- function(x) paste(sprintf("%.3f", x), collapse = " ")
+ok(any(h0$rate > lim05[2]) && all(h1$rate >= lim05[1] & h1$rate <= lim05[2]) && abs(max(h1$s2) / min(h1$s2) - 4) < 0.6,
+   paste0("S5, var_anc_ratio 4, 3000 null variants: one pooled s^2 gives main joint het at 0.05 ", fmt3(h0$rate), "; one residual variance per group (WLS, ratio ", sprintf("%.2f", max(h1$s2) / min(h1$s2)), ") gives ", fmt3(h1$rate), " (99 % limits ", fmt3(lim05), ")"))
 # through the runner on the fixture, all trait types
 for (tr in c("quant", "mrd", "binary", "tte")) {
     r <- quiet(ss_run_method("mega.hetjoint", ds, tr, 1L)); x <- r$results
@@ -131,6 +144,8 @@ for (tr in c("quant", "mrd", "binary", "tte")) {
     ok(r$call$status == "ok" && identical(sort(unique(x$test)), c("acat", "mega_het", "mega_joint", "mega_main")) && all(x$analysis == "mega") && nrow(a) == m && all(a$status == "ok") && sum(o) > 0 && near(h$stat[o], j$stat[o] - a$stat[o], 1e-6) && all(h$df[o] == j$df[o] - 1) && all(grepl("^null=(lm|glm|cox)_kinvar;", x$rule_other)),
        paste0("mega.hetjoint through the runner, ", tr, ": four tests per variant, het = joint - main, the table passes the contract's validator"))
 }
+rq <- quiet(ss_run_method("mega.hetjoint", ds, "quant", 1L))$results; rq0 <- quiet(ss_run_method("mega.hetjoint", ds, "quant", 1L, args = list(groupvar = FALSE)))$results
+ok(all(grepl("groupvar=1;s2_ratio=", rq$rule_other)) && all(grepl("groupvar=0", rq0$rule_other)) && !identical(rq$p, rq0$p), "mega.hetjoint, quantitative: one residual variance per group by default (groupvar=1 in rule_other); groupvar=FALSE gives the single-variance null")
 r0 <- quiet(ss_run_method("mega.hetjoint", ds, "quant", 1L, args = list(group_min_mac = 1e6)))$results
 ok(all(r0[test == "mega_main"]$status == "ok") && all(r0[test %in% c("mega_het", "mega_joint", "acat")]$status == "not_applicable"), "mega.hetjoint when no group has enough minor alleles for its own column: the main test stays, het and joint are not_applicable")
 rk <- quiet(ss_run_method("mega.hetjoint", ds, "quant", 1L, args = list(kinship_variance = FALSE)))$results

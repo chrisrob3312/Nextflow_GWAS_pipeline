@@ -28,7 +28,7 @@ The formulas, with their sources, are in the header of each file. In short:
   argument is not used).
 
 Arguments: `test` (which upstream test to pool; default `total`), `re2_null`, `pcs`, `group_min_mac` (10),
-`kinship_variance` (TRUE), `variants`, `min_n`, `min_events`.
+`kinship_variance` (TRUE), `groupvar` (TRUE: quant/mrd fit one residual variance per ancestry group by iterative weighted least squares; groups under 10 people join the largest), `variants`, `min_n`, `min_events`.
 
 Tests: `Rscript simstudy/tests/cmp/test_meta.R` (formulas, known answers, agreement with metafor / R's score tests,
 null calibration); `Rscript simstudy/tests/cmp/test_real_tools.R` runs MR-MEGA when it is installed.
