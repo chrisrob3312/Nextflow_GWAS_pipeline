@@ -321,7 +321,10 @@ if [[ "${BACKEND}" == local ]]; then
         echo "(dry run: nothing was created or run)"; exit 0
     fi
     # local: the R on PATH (already activated above when gwas-r exists); one thread per task, the workers fill the cores
+    # SS_THREADS wins over SLURM_CPUS_PER_TASK in stage.sh; the Slurm variable is dropped as well, so a worker started
+    # inside a Slurm job (the smoke job's tiny run) cannot read the whole allocation's cores as its own
     export SS_ACTIVATE=0 SS_LOG_TO_FILES=1 SS_THREADS=1 SS_WORKERS="${WORKERS}"
+    unset SLURM_CPUS_PER_TASK
     FAILED_STAGES=(); SMOKE_OK=1; SUMMARISE_OK=1; T0=$(date +%s)
     for st in smoke simulate analyse meta summarise report collect; do
         has_stage "${st}" || continue
@@ -361,6 +364,8 @@ fi
 command -v sbatch > /dev/null 2>&1 || [[ "${DRY_RUN}" == 1 ]] || { echo "STOP: sbatch not found (not on a Slurm login node?); use --backend local to run here" >&2; exit 1; }
 check_submit_limit "$(( ARRAY_TASKS + N_JOBS - $(awk -F'\t' 'NR > 1 && $4 != "NA"' "${ARRAYS}" | wc -l) ))"
 SITE_ARGS=(--parsable --partition="${SLURM_PARTITION}" --account="${SLURM_ACCOUNT}")
+# the jobs get --export=ALL: an SS_THREADS of this shell would override each task's own SLURM_CPUS_PER_TASK in stage.sh
+unset SS_THREADS
 EXPORTS="ALL,SS_ACTIVATE=1,SS_LOG_TO_FILES=1"
 JOBS=(); DRY_N=0
 stop_after_refusal() {

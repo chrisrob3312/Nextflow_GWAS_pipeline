@@ -343,6 +343,18 @@ if want local; then
     local_env bash "${SUBMIT}" --design "${W}/d_smoke.tsv" --backend local --workers 4 --only smoke --out "${R4}" > "${O}" 2>&1; rc=$?
     [[ "${rc}" == 0 && -s "${R4}/smoke_tiny/report/REPORT.md" && -s "${R4}/record/smoke.tsv" ]] && has 'smoke tests passed' "${R4}/logs/smoke/smoke.out"; ok $? "the smoke stage: both test scripts, then the tiny design end to end inside the run (smoke_tiny/)"
     has 'TEST STUBS' "${R4}/smoke_tiny/code/VERSION"; ok $? "the nested tiny run uses the run's own code snapshot"
+    # O3: a local worker never takes the cores of a Slurm allocation it was started in
+    env SLURM_CPUS_PER_TASK=4 SS_THREADS=1 SS_ACTIVATE=0 bash "${R}/code/simstudy/chain/stage.sh" simulate "${R}" 1 > "${O}" 2>&1
+    has '^threads: 1 \(BLAS / OpenMP 1\)' "${O}"; ok $? "stage.sh with SLURM_CPUS_PER_TASK=4 SS_THREADS=1 (the reproduction of O3): threads 1, not 4"
+    env -u SS_THREADS SLURM_CPUS_PER_TASK=3 SS_ACTIVATE=0 bash "${R}/code/simstudy/chain/stage.sh" simulate "${R}" 1 > "${O}" 2>&1
+    has '^threads: 3 \(BLAS / OpenMP 3\)' "${O}"; ok $? "stage.sh in a Slurm task (no SS_THREADS): its SLURM_CPUS_PER_TASK"
+    # the smoke job as Slurm starts it (4 cpus, no SS_THREADS): its own BLAS at 1, its tiny run's workers at 1 thread each
+    rm -f "${R4}/done/smoke/smoke.done"
+    env -u SS_THREADS SLURM_CPUS_PER_TASK=4 SLURM_JOB_ID=4242 SS_ACTIVATE=0 SS_LOG_TO_FILES=1 HOME="${W}/nohome" SS_CHAIN_STUB_OVERLAY="${STUBS}" bash "${R4}/code/simstudy/chain/stage.sh" smoke "${R4}" 1 > "${O}" 2>&1; rc=$?
+    nw="$(cat "${R4}"/smoke_tiny/logs/simulate/*.out "${R4}"/smoke_tiny/logs/analyse/*.out 2> /dev/null | grep -c '^threads: ' || true)"
+    n1="$(cat "${R4}"/smoke_tiny/logs/simulate/*.out "${R4}"/smoke_tiny/logs/analyse/*.out 2> /dev/null | grep -c '^threads: 1 (BLAS / OpenMP 1)' || true)"
+    [[ "${rc}" == 0 && "${nw}" -gt 0 && "${nw}" == "${n1}" ]] && grep -q '^threads: 4 (BLAS / OpenMP 1)' "${R4}/logs/smoke/smoke.out"; ok $? "the smoke job inside a 4-cpu Slurm allocation: smoke itself 4 cores (BLAS 1); every worker of its tiny run 1 thread (${n1} of ${nw})"
+    ! has '^SS_THREADS=|unset SS_THREADS' "${CHAIN}/stage.sh" && grep -q '^unset SS_THREADS' "${CHAIN}/submit.sh"; ok $? "submit.sh clears SS_THREADS before sbatch, so a Slurm task reads its own SLURM_CPUS_PER_TASK"
 fi
 
 echo ""
