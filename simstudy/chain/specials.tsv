@@ -9,3 +9,4 @@ felix_design	stage1	n=10000;fam_share=0.50	the FELIX paper's design: N 10,000, h
 felix_design_rare	stage1	n=10000;fam_share=0.50;prevalence=0.01	the FELIX paper's design at 1 % prevalence, where it reports Tractor-Mix inflated
 realistic	stage1	dosage_noise=0.20;la_error=0.05	every data-quality problem at once (imputation noise, local-ancestry call error): what to expect on real data; not part of any curve
 fault_group_variance	stage2	var_anc_ratio=4;minority_share=0.05	planted fault: residual variance four times larger on a 5 % background; a single residual variance must fail here
+k5_common	test	k_anc=5;n=600;frac_admixed=0.3;minority_share=0.20;maf=0.20	test cell, picked by id only (design tiny5): five backgrounds with single-background groups large enough and a variant common enough that every stratum has usable rows, so the meta layer (MR-MEGA needs four strata) runs on real rows at toy size

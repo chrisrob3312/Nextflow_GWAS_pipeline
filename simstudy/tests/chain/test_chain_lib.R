@@ -43,7 +43,7 @@ ok(all(c("fam_share minority_share", "fst baseline_anc", "maf prevalence", "maf 
    "interactions.tsv holds the pairs INTERFACES.md section 2 names")
 ok(all(c("clean", "felix_design", "small_minority_relatives") %in% sp$id) && sum(grepl("^fault_", sp$id)) >= 3, "specials.tsv: clean control, planted faults, FELIX design, small minority with relatives")
 ok(sum(s1$design == "special") == sum(sp$stage == "stage1"), "stage1 holds every special cell tagged stage1")
-ok(sum(grids$full$design == "special") == nrow(sp), "full: a special cell that an interaction also produces is still labelled special")
+ok(sum(grids$full$design == "special") == sum(sp$stage != "test") , "full: a special cell that an interaction also produces is still labelled special")
 g2 <- suppressMessages(ch_make_grid(ch_read_design(ch_design_path("stage1"))))
 ok(identical(g2, s1), "the same design twice gives the same grid")
 g3 <- suppressMessages(ch_make_grid(ch_read_design(ch_design_path("tiny")), seed = 7L))

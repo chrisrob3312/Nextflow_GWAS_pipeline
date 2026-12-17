@@ -38,6 +38,7 @@ ch_md5_file <- function(path) if (file.exists(path)) unname(tools::md5sum(path))
 #   keep_data       yes | no     no: a block's haplotype files are deleted once it is analysed
 #   smoke_tiny      yes | no     yes: the smoke job also runs the tiny design end to end
 # "stage1" picks the rows tagged stage1; "all" picks stage1 and stage2; "only:stage2" the rows tagged stage2 alone.
+# A row tagged "test" belongs to no stage: it is picked by its id only.
 ch_design_path <- function(preset) file.path(CH_DIR, "designs", paste0(preset, ".tsv"))
 ch_presets <- function() sub("\\.tsv$", "", list.files(file.path(CH_DIR, "designs"), pattern = "\\.tsv$"))
 ch_read_design <- function(path) {
@@ -62,7 +63,7 @@ ch_read_design <- function(path) {
 }
 .ch_pick_rows <- function(sel, tab, file) {
     if (sel == "none" || !nzchar(sel)) return(tab[0])
-    if (sel == "all") return(tab)
+    if (sel == "all") return(tab[tab$stage != "test"])        # rows tagged test are picked by id only (the tiny5 design)
     if (sel == "stage1") return(tab[tab$stage == "stage1"])
     if (grepl("^only:", sel)) { st <- sub("^only:", "", sel); if (!st %in% tab$stage) ss_stop(file, ": no row tagged ", st); return(tab[tab$stage == st]) }
     ids <- strsplit(sel, ",", fixed = TRUE)[[1]]
@@ -73,7 +74,7 @@ ch_read_design <- function(path) {
     t <- data.table::fread(path, sep = "\t", header = TRUE, quote = "", colClasses = "character", na.strings = NULL)
     if (!identical(names(t), cols)) ss_stop(path, ": columns must be ", paste(cols, collapse = " "))
     if (anyDuplicated(t$id)) ss_stop(path, ": duplicated id")
-    if (!all(t$stage %in% c("stage1", "stage2"))) ss_stop(path, ": stage must be stage1 or stage2")
+    if (!all(t$stage %in% c("stage1", "stage2", "test"))) ss_stop(path, ": stage must be stage1, stage2 or test")
     t
 }
 # same value? numbers are compared as numbers ("0.50" is "0.5"), text as text
