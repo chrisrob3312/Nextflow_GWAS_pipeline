@@ -15,6 +15,8 @@ ok(identical(cmp_orient(c(1, 2), c("A", "G")), c(1, -2)) && throws(cmp_orient(1,
 ok(identical(cmp_kv(a = 1, b = "x y", c = NA, d = NULL), "a=1;b=x_y") && grepl("^[A-Za-z0-9_.]+=[^;=\t]*(;[A-Za-z0-9_.]+=[^;=\t]*)*$", cmp_kv(m = "a=b;c")), "cmp_kv() writes key=value;key=value and cleans the values")
 ok(near(cmp_cauchy(cbind(0.03, 0.03)), 0.03) && near(cmp_cauchy(cbind(c(0.01, 0.5), c(NA, NA))), c(0.01, 0.5)) && is.na(cmp_cauchy(cbind(NA_real_, NA_real_))) &&
    cmp_cauchy(cbind(1e-300, 0.5)) > 0 && cmp_cauchy(cbind(1e-300, 0.5)) < 1e-299, "cmp_cauchy(): equal p stay, NA left out, tiny p do not underflow")
+pc <- cmp_cauchy(rbind(c(1e-300, 1), c(1e-20, 1), c(1, 1)))
+ok(pc[1] > 0 && pc[1] < 1e-299 && pc[2] < 1e-6 && pc[3] > 1 - 1e-12 && pc[3] <= 1, "cmp_cauchy(): p capped at 1 - 1e-15 first (S10): a p of 1 does not force the combination to 1, two 1s give ~1")
 d <- cmp_finish(data.table(variant_id = c("a", "b", "c", "*"), test = c("total", "total", "total", "*"), p = c(0.5, NA, 2, NA), junk = 1, status = c(NA, NA, NA, "not_applicable")))
 ok(identical(d$status, c("ok", "failed:no_p", "failed:no_p", "not_applicable")) && is.na(d$p[3]) && !"junk" %in% names(d), "cmp_finish(): status from p, a p outside [0, 1] removed, unknown columns dropped")
 

@@ -5,7 +5,7 @@ p-value. Contract: `../INTERFACES.md` section 3.3.
 
 | file | what |
 |---|---|
-| `engine.R` | `run_gwas()` (the user-facing function), `ss_engine()` (the registry function of the 29 `eng.*` ids), `eng_plan()` (what a feature set means), the rules, the mode B tests, the refit at hits |
+| `engine.R` | `run_gwas()` (the user-facing function), `ss_engine()` (the registry function of the 31 `eng.*` ids), `eng_plan()` (what a feature set means), the rules, the mode B tests, the refit at hits |
 | `null_model.R` | (a) `eng_null()`: null model with the relatedness term, quantitative / binary / Cox; (b) `eng_projector()`: the score's variance |
 | `cgf.R` | (c) `eng_af()`, `eng_pairs()`, `eng_cgf_chunk()`: the genotype null distribution; `eng_spa_two_sided()`: THE saddlepoint |
 | `linalg.R` | sweep operator for many variants at once, family components, block inverse |
@@ -36,12 +36,20 @@ and the null is the ordinary regression. Backends: `coxme` for Cox when the pack
 quantitative and binary traits, a fitter in plain R + Matrix (AI-REML for the linear mixed model; working-response
 iteration with an AI-REML step for the variance for binary and Cox). Each row says which: `null=fallback`,
 `null=coxme` or `null=fixed` in `rule_other`. GENESIS is not wired (`backend = "genesis"` stops with that message).
+Delayed entry: when the dataset has `tte_entry__r<NNN>` (`ss_pheno()$entry`), every time-to-event null, residual,
+information and projector uses counting-process risk sets (at risk at t when entry < t <= time), as
+`coxph(Surv(entry, time, event))`; the exact refit of `bin/tractor_model.R` cannot take entry times, so with entry it is
+skipped (`refit=skipped_entry`, rule_refit 0, the scan p stays).
 
 **(b) Variance of the score** `eng_projector(nul, variance)`. `model`: Sigma^-1 projected on the covariates
 (quantitative, binary); for Cox the GATE-style `(I + tau W Psi)^-1 W` with W the Cox information over people,
 computed with sparse solves, never an n x n dense inverse. `plain`: the Cox information without the frailty
 (what today's engine uses; conservative when the null has a frailty). Per-group residual variance (`groupvar`) is an
-option of the null model, so it reaches the variance through Sigma.
+option of the null model, so it reaches the variance through Sigma. `robust` (quantitative, mega / stratified only)
+replaces the model variance of the score by the sandwich: with e = y - X beta, Var(U) = sum over families (connected
+relatedness components) of (sum_i (PG)_i e_i)^2, times n / (n - p) (HC1); beta stays U / (G'PG), se = sqrt(robust) / (G'PG),
+and `rule_other` carries `robust=1;v_ratio=` (robust over model variance). It is asymptotic and can be liberal for rare
+variants.
 
 **(c) Genotype null distribution** (`cgf.R`). The score is a weighted sum of alleles over haplotypes, residuals held
 fixed. Each haplotype's allele is Bernoulli with a frequency from the chosen model: `pooled`; `individual` (a
@@ -57,9 +65,11 @@ such rule):
 
 | rule | argument (default) | what |
 |---|---|---|
-| R1 | `spa_cutoff` (2), `spa_skew_eps` (NA = off) | the saddlepoint replaces the normal p when \|z\| is above the cutoff, or when the skewness term of the tail is above eps -> `rule_spa` |
+| R1 | `spa_cutoff` (2), `spa_skew_eps` (NA = off) | the saddlepoint replaces the normal p when \|z\| is at or above the cutoff, or when the skewness term of the tail is above eps -> `rule_spa` |
+| rel | (none: the analysed set) | related pairs present and the feature models them (`spagrm`, `melded`, `double`): the normal p uses the genotype-side variance with the pairs term; otherwise the model variance, so the p equals base's where R1 does not fire -> `gvar=0/1` in `rule_other` |
+| R6 | `groupvar_p` (0.01) | `melded`, quantitative traits: a residual variance per ancestry group only when the Brown-Forsythe test of equal residual spread (median-centred, on the common-variance null) gives p below it -> `groupvar=0/1;bf_p=` in `rule_other`. The single feature `groupvar` always fits it |
 | R2 | `firth_events` (10) | the refit is Firth's when the carrier events are below it -> `rule_firth` |
-| R3 | `refit_p` (1e-4) | exact refit of a variant when any scan p is below it -> `rule_refit`. The refit replaces beta and se; the p stays the scan p and the refit p is in `rule_other` (`p_refit=`). `refit_replaces = "all"` makes the refit p the p |
+| R3 | `refit_p` (1e-4) | exact refit of a variant when any scan p is below it -> `rule_refit`. `refit_replaces`: `"all"` (the default for the single feature `firth`, so that feature changes the p of the variants it refits) makes the refit p the p; `"effect"` (the default elsewhere) writes the refit to beta and se only. `melded` / `double` always keep the scan p (the saddlepoint where R1 fired): one p rule; the refit p is in `rule_other` (`p_refit=`) |
 | R5 | `bg_min_count` (10) | a background with fewer minor-allele copies has no test of its own (`not_applicable`) and leaves joint / het / acat; `bg_dropped=` in `rule_other` |
 | gate | `mac_min` (10) | variants below it are `not_applicable` |
 
@@ -70,7 +80,8 @@ saddlepoint changed the p, `se` is the p-consistent SE (`se=p` in `rule_other`).
 backgrounds, local-ancestry terms in the model), `anc<k>` (a background's own effect, the others in the model),
 `joint` (K df; with a genotype-side saddlepoint it is the sum of the backgrounds' chi-squares, which are independent
 given local ancestry; `joint=sum|model` in `rule_other`), `het` (joint minus shared), and with `acat` / `melded`:
-`acat` = Cauchy(shared, each kept background) and `primary` = Cauchy(shared, joint).
+`acat` = Cauchy(shared, each kept background) and `primary` = Cauchy(shared, joint). Every p entering a Cauchy
+combination is capped at 1 - 1e-15 first, so a p of exactly 1 no longer forces the combined p to 1.
 
 **(f) Refit at hits**: `bin/tractor_model.R exact_refit()` (coxph / glm, Firth below `firth_events`). With relatives:
 coxme for time to event when installed (`refit=coxme`), otherwise the fixed-effects refit, and the row says
@@ -87,9 +98,11 @@ coxme for time to event when installed (`refit=coxme`), otherwise the fixed-effe
 | `spagrm` | as base | genotype side | pooled | pairs | |
 | `gatevar` (tte) | GATE-style | none | | | |
 | `groupvar` (quant, mrd) | model, a residual variance per group | none | | | |
+| `robust` (quant, mrd; mega / strat) | sandwich (HC1), summed within families | none | | | |
+| `lagakos` (tte; TEST option, no registry id) | genotype side given the allele count, always (gvar=1) | genotype side, by R1 | pooled | pairs | |
 | `firth` (binary, tte) | as base | none | | | R2 / R3 |
 | `acat` (local) | as base | none | | | `acat`, `primary` rows |
-| `melded` | model (+ groupvar; GATE-style) | genotype side, once | individual (local mode: both) | pairs | R2 / R3, `acat`, `primary` |
+| `melded` | model (+ groupvar by rule R6; GATE-style in local-ancestry mode only: in mega / stratified mode a time-to-event melded p never uses it, so the projection is skipped, `var=plain`) | genotype side, once | individual (local mode: both) | pairs | R2 / R3, `acat`, `primary` |
 | `double` | as melded | as melded, deviation ALSO divided by sqrt(variance ratio) | local mode: local x individual stacked | pairs | the negative control: must be wrong where relatives or structure are present |
 
 ## Known limits (see also the tests' output)

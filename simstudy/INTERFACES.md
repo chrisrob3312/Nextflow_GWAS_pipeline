@@ -87,7 +87,7 @@ ss_dose(h, hd = NULL)                      # n x B total ALT dose
 ss_hapcount(h, K)                          # list of K: haplotypes on background k (0, 1, 2)
 ss_anc_dose(h, K, hd = NULL)               # list of K: ALT dose on background k
 ss_tractor_chunk(ds, idx, dosage = FALSE)  # the shape bin/tractor_model.R test_chunk() takes (variants x samples)
-ss_pheno(ds, trait, rep)                   # list(trait, type, y) or list(trait, type, time, event, event_code)
+ss_pheno(ds, trait, rep)                   # list(trait, type, y) or list(trait, type, time, event, event_code, entry); entry = delayed entry (tte_entry__r<NNN>) or NULL
 ss_covariates(ds, ancestry = TRUE)         # numeric matrix: meta covariates + qhat_2..qhat_K, no intercept
 ss_read_kinship(ds); ss_read_grm(ds)       # sparse symmetric n x n; GRM = 2 x kinship; dimnames iid
 ss_read_ibd(ds)                            # related pairs (i < j): kinship, ibd1, ibd2, iid1, iid2
@@ -188,20 +188,21 @@ with `ss_write_results()`, read with `ss_read_results()`. Columns, in this order
 
 Test names (`SS_TEST_REGEX`): `total` (1-df total dose), `shared` (1-df shared effect, local ancestry adjusted),
 `anc1`..`anc7` (1-df, background k), `joint` (K-df), `het` (heterogeneity across backgrounds, or Cochran's Q across
-strata), `acat` (Cauchy of the joint and per-background tests), `primary` (a method's own headline p when it is none
+strata), `acat` (Cauchy of the joint and per-background tests; every p is capped at 1 - 1e-15 before a Cauchy
+combination, in the engine and in the comparators' `cmp_cauchy()`), `primary` (a method's own headline p when it is none
 of these), `fe`, `re2`, `mrmega`, `mrmega_het_anc`, `mrmega_het_res`, `mega_main`, `mega_het`, `mega_joint`,
 `mega_re2`. Row key: (`cell_id`, `block`, `rep`, `method_id`, `trait`, `analysis`, `stratum`, `variant_id`, `test`).
 
 Beside it, `<method_group>.calls.tsv`: one row per method call (`SS_CALL_COLS`: `cell_id`, `block`, `rep`,
 `method_id`, `trait`, `mode`, `analysis`, `status`, `n_rows`, `n_ok`, `runtime_sec`, `seed`, `started`, `node`).
 
-### 3.3 The method ids (`lib/registry.tsv`, 58 rows)
+### 3.3 The method ids (`lib/registry.tsv`, 60 rows)
 
 Registry columns: `method_id`, `family`, `method_group`, `mode`, `analysis`, `traits`, `k_min`, `k_max`,
 `relatives` (`model`, `sparse`, `none`, `inherits`), `requires` (`R:<package>`, `bin:<program>`), `needs` (empty,
 `strat`, `strat+mega`), `file`, `fn`, `args`, `note`.
 
-**Integrated engine**: one function, `ss_engine(ds, trait, mode, args)` in `engine/engine.R`, for all 29 ids
+**Integrated engine**: one function, `ss_engine(ds, trait, mode, args)` in `engine/engine.R`, for all 31 ids
 `eng.<pooling>.<features>`:
 
 - `pooling`: `strat` (mode A, one fit per `group`, rows with `analysis = stratum`, `stratum = <group>`, test `total`),
@@ -218,17 +219,36 @@ Registry columns: `method_id`, `family`, `method_group`, `mode`, `analysis`, `tr
 | `spagrm` | + relatives' genotype correlation inside the saddlepoint | all | all |
 | `gatevar` | + GATE-style variance for the Cox score test with relatives | `tte` | all |
 | `groupvar` | + residual variance per ancestry group | `quant`, `mrd` | all |
+| `robust` | + sandwich (robust) variance of the score, summed within families (connected relatedness components), HC1 factor n / (n - p); `rule_other` `robust=1;v_ratio=` (robust / model variance). Asymptotic: it can run liberal for rare variants | `quant`, `mrd` | `strat`, `mega` |
 | `firth` | + Firth-penalised effect refit by rules R2 / R3 | `binary`, `tte` | all |
 | `acat` | + Cauchy combination of the joint and per-background tests | all | `la` |
 | `melded` | ONE integrated correction: every part in one statistic, each dropping out by itself when not needed | all | all |
 | `double` | negative control: the corrections literally stacked, so the same thing is corrected twice | all | all |
+| `lagakos` | TEST option, off by default, no registry id (`run_gwas(features = "lagakos")` only): the martingale-residual score with the genotype-side variance given the allele count (and the pair term with relatives), `gvar=1` always; its exact definition is still to be checked against the source | `tte` | all |
+
+  **Ladder labels** live in `lib/rungs.tsv` (`feature`, `rung`, `label`, `kind` = `rung` / `addon` / `test` /
+  `control`, `present`, `what`) and nowhere else: method ids keep their words. Proposed (names not final): R0 base,
+  R1 +spa, R2 +spamix, R3 +spamixlocal, R4 +spagrm, R5 +small-sample fixes (`gatevar`, `groupvar`, `firth`), R6
+  melded; add-ons that are not rungs: `acat`, `robust`, T (Fleming-Harrington max-combo) and IC (interval censoring),
+  the last two `present = 0` (not built). Every `ENG_FEATURES` id has a row.
 
   A single feature is always "base + that one part", so its effect is read with and without the situation it is
-  meant for. `melded` must reduce to `base` in a clean cell. `double` must be visibly wrong where relatives or
+  meant for. `melded` must reduce to `base` in a clean cell, exactly: where no rule fires (no related pair in the
+  analysed set, |z| below `spa_cutoff`, the skewness rule off or not met, and for a quantitative trait equal residual
+  spread by group) its p IS base's p. The genotype-side variance enters only when related pairs are present (and the
+  feature models them: `spagrm`, `melded`, `double`; `rule_other` `gvar=1`), the saddlepoint only by rule R1, the
+  per-group residual variance of `melded` only by rule R6 (`groupvar=1`). The same holds for `spamix`,
+  `spamixlocal` and `spagrm`. The GATE-style Cox variance (`gatevar`) reaches the `melded` p only in local-ancestry
+  mode (through each background test's local-ancestry-adjusted residual); in `strat` / `mega` mode a time-to-event
+  `melded` p comes from the model variance with tau = 0 or from the genotype side with pairs, so `melded` skips that
+  projection there (`var=plain` in `rule_other`; p_base, beta and se are then the plain-Cox ones). `double` must be visibly wrong where relatives or
   frequency differences exist; it is a check of the study, never a candidate.
 - Engine arguments (names fixed; all are plain arguments of `ss_engine`'s `args`): `features`, `pooling`,
   `spa_cutoff` (2), `spa_skew_eps` (NA = off), `firth_events` (10), `refit_p` (1e-4), `bg_min_count` (10),
-  `mac_min` (10), `dosage` (FALSE: hard calls), `variants`. Automatic rules are allowed only like this: documented,
+  `mac_min` (10), `refit_replaces` (`all` for the single feature `firth`, `effect` otherwise; `melded` and `double`
+  always keep the scan p and report the refit p as `p_refit=` in `rule_other`), `groupvar_p` (0.01: rule R6, `melded` on a quantitative trait fits a residual variance per ancestry
+  group only when the Brown-Forsythe test of equal residual spread gives a p below it), `dosage` (FALSE: hard calls),
+  `variants`. Automatic rules are allowed only like this: documented,
   the cutoff an argument, and the row's `rule_*` column saying whether it fired. A correction the user must switch
   on, or one that stays off silently, is not allowed.
 - `ref.today.la` (`engine/today.R`, `ss_engine_today`): today's engine unchanged (`bin/tractor_model.R

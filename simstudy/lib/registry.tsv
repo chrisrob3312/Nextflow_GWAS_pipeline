@@ -5,6 +5,7 @@ eng.strat.spamix	engine	engine_A	A	stratum	quant,mrd,binary,tte	2	7	model			engi
 eng.strat.spagrm	engine	engine_A	A	stratum	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=spagrm;pooling=strat	base + relatives' genotype correlation inside the saddlepoint (SPAGRM)
 eng.strat.gatevar	engine	engine_A	A	stratum	tte	2	7	model			engine/engine.R	ss_engine	features=gatevar;pooling=strat	base + GATE-style variance for the Cox score test with relatives
 eng.strat.groupvar	engine	engine_A	A	stratum	quant,mrd	2	7	model			engine/engine.R	ss_engine	features=groupvar;pooling=strat	base + residual variance per ancestry group
+eng.strat.robust	engine	engine_A	A	stratum	quant,mrd	2	7	model			engine/engine.R	ss_engine	features=robust;pooling=strat	base + sandwich (robust) variance of the score, clustered by family
 eng.strat.firth	engine	engine_A	A	stratum	binary,tte	2	7	model			engine/engine.R	ss_engine	features=firth;pooling=strat	base + Firth-penalised effect refit by rules R2/R3
 eng.strat.melded	engine	engine_A	A	stratum	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=melded;pooling=strat	ONE integrated correction: every part above in one statistic, each part dropping out when not needed
 eng.strat.double	engine	engine_A	A	stratum	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=double;pooling=strat	NEGATIVE CONTROL: corrections literally stacked so the same thing is corrected twice (must mis-calibrate)
@@ -14,6 +15,7 @@ eng.mega.spamix	engine	engine_A	A	mega	quant,mrd,binary,tte	2	7	model			engine/e
 eng.mega.spagrm	engine	engine_A	A	mega	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=spagrm;pooling=mega	base + relatives' genotype correlation inside the saddlepoint (SPAGRM)
 eng.mega.gatevar	engine	engine_A	A	mega	tte	2	7	model			engine/engine.R	ss_engine	features=gatevar;pooling=mega	base + GATE-style variance for the Cox score test with relatives
 eng.mega.groupvar	engine	engine_A	A	mega	quant,mrd	2	7	model			engine/engine.R	ss_engine	features=groupvar;pooling=mega	base + residual variance per ancestry group
+eng.mega.robust	engine	engine_A	A	mega	quant,mrd	2	7	model			engine/engine.R	ss_engine	features=robust;pooling=mega	base + sandwich (robust) variance of the score, clustered by family
 eng.mega.firth	engine	engine_A	A	mega	binary,tte	2	7	model			engine/engine.R	ss_engine	features=firth;pooling=mega	base + Firth-penalised effect refit by rules R2/R3
 eng.mega.melded	engine	engine_A	A	mega	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=melded;pooling=mega	ONE integrated correction: every part above in one statistic, each part dropping out when not needed
 eng.mega.double	engine	engine_A	A	mega	quant,mrd,binary,tte	2	7	model			engine/engine.R	ss_engine	features=double;pooling=mega	NEGATIVE CONTROL: corrections literally stacked so the same thing is corrected twice (must mis-calibrate)

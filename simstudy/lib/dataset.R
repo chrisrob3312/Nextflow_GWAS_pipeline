@@ -145,14 +145,21 @@ ss_tractor_chunk <- function(ds, idx, dosage = FALSE) {
 # ss_pheno(ds, trait, rep): the phenotype of one replicate, in sample order.
 #   quantitative / binary: list(trait, type, y)
 #   tte: list(trait, type, time, event (1 = the event of interest, 0 = anything else), event_code (0 censored,
-#        1 event of interest, 2 competing event))
+#        1 event of interest, 2 competing event), entry (delayed entry times from tte_entry__r<NNN>, or NULL))
 ss_pheno <- function(ds, trait, rep) {
     if (!trait %in% names(SS_TRAITS)) ss_stop("unknown trait '", trait, "' (", paste(names(SS_TRAITS), collapse = ", "), ")")
     rep <- as.integer(rep); if (is.na(rep) || rep < 1L || rep > ds$reps) ss_stop("replicate ", rep, " is not in 1..", ds$reps)
     cols <- ss_pheno_cols(rep, trait)
     p <- data.table::fread(file.path(ds$dir, "pheno.tsv.gz"), sep = "\t", select = c("iid", cols), na.strings = "NA", colClasses = list(character = "iid"))
     if (!identical(p$iid, ds$samples$iid)) ss_stop("pheno.tsv.gz and samples.tsv differ in samples or order")
-    if (trait == "tte") list(trait = trait, type = "tte", time = as.numeric(p[[cols[1]]]), event = as.integer(p[[cols[2]]] == 1L), event_code = as.integer(p[[cols[2]]]))
+    if (trait == "tte") {
+        # delayed entry (left truncation): tte_entry__r<NNN> when the dataset was simulated with delayed_entry > 0;
+        # entry = NULL otherwise (everyone at risk from time 0)
+        ec <- paste0("tte_entry__", sprintf("r%03d", rep)); entry <- NULL
+        if (ec %in% names(data.table::fread(file.path(ds$dir, "pheno.tsv.gz"), sep = "\t", nrows = 0L)))
+            entry <- as.numeric(data.table::fread(file.path(ds$dir, "pheno.tsv.gz"), sep = "\t", select = ec)[[1]])
+        list(trait = trait, type = "tte", time = as.numeric(p[[cols[1]]]), event = as.integer(p[[cols[2]]] == 1L), event_code = as.integer(p[[cols[2]]]), entry = entry)
+    }
     else list(trait = trait, type = SS_TRAITS[[trait]], y = as.numeric(p[[cols]]))
 }
 # ss_covariates(ds, ancestry = TRUE): the numeric covariate matrix every method adjusts for unless its registry row says

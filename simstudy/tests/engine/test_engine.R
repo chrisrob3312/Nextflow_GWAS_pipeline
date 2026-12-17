@@ -3,7 +3,7 @@
 # simstudy/tests/engine/test_engine.R: tests of the integrated engine (simstudy/engine/)
 # ============================================================================
 #   Rscript simstudy/tests/engine/test_engine.R [--only <sections>] [--tmp <dir>] [--keep]
-# Sections (comma-separated for --only): linalg, exact, today, reduce, kback, gate, spa, rules, calib, control, contract
+# Sections (comma-separated for --only): linalg, exact, today, reduce, kback, gate, spa, rules, calib, control, contract, cache
 # Every dataset is simulated inline (tests/engine/helpers.R, tests/fixture.R) with fixed seeds; nothing else is read.
 # Prints one line per check ("ok" / "FAIL") and "N passed, M failed"; exit 1 on any failure, 2 on a bad command line.
 # Needs R packages data.table, Matrix, survival (optparse for the command line). coxme is used when installed (one
@@ -14,12 +14,12 @@ SS_ROOT <- normalizePath(file.path(here, "..", ".."))
 source(file.path(SS_ROOT, "lib", "ss_lib.R")); source(file.path(SS_ROOT, "tests", "fixture.R")); source(file.path(here, "helpers.R"))
 suppressPackageStartupMessages(library(optparse))
 opt <- tryCatch(ss_parse_args(list(
-    make_option("--only", type = "character", default = "", help = "run these sections only (comma-separated): linalg, exact, today, reduce, kback, gate, spa, rules, calib, control, contract"),
+    make_option("--only", type = "character", default = "", help = "run these sections only (comma-separated): linalg, exact, today, reduce, kback, gate, spa, rules, calib, control, contract, cache"),
     make_option("--tmp", type = "character", default = "", help = "folder for the simulated datasets (default: a temporary folder)"),
     make_option("--keep", action = "store_true", default = FALSE, help = "keep the simulated datasets")),
     "Tests of the integrated engine: equivalence with lm / glm / coxph, the reductions, K = 2 and K = 5, the saddlepoint against a permutation distribution, the rules, null calibration, the negative control, the contract."),
     error = function(e) quit(status = 2))
-ALL <- c("linalg", "exact", "today", "reduce", "kback", "gate", "spa", "rules", "calib", "control", "contract")
+ALL <- c("linalg", "exact", "today", "reduce", "kback", "gate", "spa", "rules", "calib", "control", "contract", "cache")
 only <- if (nzchar(opt$only)) strsplit(opt$only, ",", fixed = TRUE)[[1]] else ALL
 if (length(setdiff(only, ALL))) { cat("unknown section(s):", paste(setdiff(only, ALL), collapse = ", "), "\n"); quit(status = 2) }
 source(file.path(SS_ROOT, "engine", "engine.R")); source(file.path(SS_ROOT, "engine", "today.R"))
@@ -57,6 +57,9 @@ if (section("linalg")) {
     Pm <- cbind(c(0.03, 0.2, NA, 1e-20), c(0.5, 0.01, NA, 0.3), c(NA, 0.7, NA, 1e-18))
     ref <- sapply(1:4, function(i) { x <- Pm[i, !is.na(Pm[i, ])]; if (length(x)) acat(x) else NA })
     check("eng_acat: row-wise Cauchy combination equals bin/tractor_model.R acat(), NA entries left out", isTRUE(all.equal(eng_acat(Pm), ref, tolerance = 1e-10)))
+    pc <- eng_acat(rbind(c(1e-300, 1), c(1e-20, 1), c(1, 1), c(0.3, 1 + 1e-12), c(0, 1)))
+    check("S10: eng_acat caps p at 1 - 1e-15 before combining: a p of 1 no longer forces 1 (1e-300 with 1 stays tiny, 1e-20 with 1 stays below 1e-6), two 1s give ~1, a p of 0 still gives 0",
+          pc[1] < 1e-299 && pc[1] > 0 && pc[2] < 1e-6 && pc[3] > 1 - 1e-12 && pc[3] <= 1 && is.finite(pc[4]) && pc[4] > 0.5 && pc[5] == 0, fmt(pc))
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -71,6 +74,15 @@ if ("exact" %in% only) {
     check("quantitative, unrelated: beta equals lm()", max(abs(r$beta[ok] - lmr[, 1])) < 1e-9, fmt(max(abs(r$beta[ok] - lmr[, 1]))))
     check("quantitative, unrelated: score statistic equals lm()'s t, mapped to the score scale", max(abs(r$stat[ok]^2 - z2)) < 1e-8, fmt(max(abs(r$stat[ok]^2 - z2))))
     check("quantitative, unrelated: no relatedness term was fitted (tau 0, fixed-effects null)", attr(run_gwas(dsU, "quant", 1, "mega", "base"), "null")$ALL$tau == 0)
+    # feature 'robust': the HC1 sandwich score test, by hand from lm (no relatives: every person is their own cluster)
+    rr <- run_gwas(dsU, "quant", 1, "mega", "robust"); rr <- rr[match(vidU, variant_id)]; okr <- rr$status == "ok"
+    X1 <- cbind(1, XU); e0 <- lm.fit(X1, y)$residuals; Gt <- GU[, okr] - X1 %*% qr.coef(qr(X1), GU[, okr]); nn <- length(y); pp <- qr(X1)$rank
+    zr <- colSums(Gt * e0) / sqrt(colSums(Gt^2 * e0^2) * nn / (nn - pp))
+    check("feature robust, quantitative, unrelated: the score statistic equals the HC1 sandwich score test by hand; beta stays the model's",
+          sum(okr) > 50 && max(abs(rr$stat[okr] - zr)) < 1e-8 && max(abs(rr$beta[okr] - r$beta[okr])) < 1e-12 && all(grepl("robust=1;v_ratio=", rr$rule_other[okr])), fmt(max(abs(rr$stat[okr] - zr))))
+    check("feature robust: not_applicable for binary and time to event, and in local-ancestry mode",
+          all(run_gwas(dsU, "binary", 1, "mega", "robust")$status == "not_applicable") && all(run_gwas(dsU, "tte", 1, "mega", "robust")$status == "not_applicable") &&
+          all(run_gwas(dsU, "quant", 1, "local", "robust")$status == "not_applicable"))
     r <- run_gwas(dsU, "binary", 1, "mega", "base"); r <- r[match(vidU, variant_id)]; y <- ss_pheno(dsU, "binary", 1)$y; ok <- r$status == "ok"
     g0 <- glm(y ~ XU, family = binomial); rao <- sapply(which(ok), function(j) anova(g0, glm(y ~ XU + GU[, j], family = binomial), test = "Rao")$Rao[2])
     check("binary, unrelated: score statistic equals glm's score (Rao) test", max(abs(r$stat[ok]^2 - rao) / pmax(1, rao)) < 1e-4, fmt(max(abs(r$stat[ok]^2 - rao))))
@@ -78,6 +90,29 @@ if ("exact" %in% only) {
     c0 <- coxph(Surv(ph$time, ph$event) ~ XU, ties = "breslow")
     sc <- sapply(which(ok), function(j) coxph(Surv(ph$time, ph$event) ~ XU + GU[, j], ties = "breslow", init = c(coef(c0), 0), iter.max = 0)$score)
     check("time to event, unrelated: score statistic equals survival::coxph's score test", max(abs(r$stat[ok]^2 - sc) / pmax(1, sc)) < 1e-6, fmt(max(abs(r$stat[ok]^2 - sc))))
+    # TEST option 'lagakos': martingale-residual score with the genotype-side variance given the allele count. No relatives,
+    # pooled frequency q = allele count / 2n: z = (G'r - 2q sum r) / sqrt(2q(1 - q) (sum r^2 - (sum r)^2 / n)); with the
+    # saddlepoint switched off (spa_cutoff 99) the p is the normal p of that z
+    rl <- run_gwas(dsU, "tte", 1, "mega", "lagakos", spa_cutoff = 99); rl <- rl[match(vidU, variant_id)]; okl <- rl$status == "ok"
+    rm0 <- residuals(c0, "martingale"); q <- colSums(GU) / (2 * nrow(GU)); nn <- nrow(GU)
+    zl <- (colSums(GU * rm0) - 2 * q * sum(rm0)) / sqrt(2 * q * (1 - q) * (sum(rm0^2) - sum(rm0)^2 / nn))
+    check("TEST option lagakos (time to event, no relatives, saddlepoint off): p = normal p of the martingale score over its allele-count-conditional genotype variance; gvar=1; quantitative is not_applicable",
+          sum(okl) > 50 && max(abs(log(rl$p[okl]) - log(2 * pnorm(-abs(zl[okl]))))) < 1e-6 && all(grepl("gvar=1", rl$rule_other[okl])) && all(rl$rule_spa[okl] == 0) &&
+          all(run_gwas(dsU, "quant", 1, "mega", "lagakos")$status == "not_applicable"), fmt(max(abs(log(rl$p[okl]) - log(2 * pnorm(-abs(zl[okl])))))))
+    # S10: delayed entry (tte_entry__r001; 40 % enter late at someone else's time, exact ties included): every null and
+    # score uses counting-process risk sets, as coxph(Surv(entry, time, event)); the exact refit cannot take entry, so it is skipped
+    dsE <- eng_test_dataset(dsdir("entry"), n = 400, K = 3, m = 60, entry_share = 0.4, event_rate = 0.5, seed = 31)
+    phE <- ss_pheno(dsE, "tte", 1); XE <- ss_covariates(dsE); vE <- dsE$variants$variant_id[dsE$idx$null]; GE <- ss_dose(ss_read_hap(dsE, dsE$idx$null))
+    c0 <- coxph(Surv(phE$entry, phE$time, phE$event) ~ XE, ties = "breslow")
+    scE <- sapply(seq_along(vE), function(j) coxph(Surv(phE$entry, phE$time, phE$event) ~ XE + GE[, j], ties = "breslow", init = c(coef(c0), 0), iter.max = 0)$score)
+    scN <- sapply(seq_along(vE), function(j) coxph(Surv(phE$time, phE$event) ~ XE + GE[, j], ties = "breslow", init = c(coef(coxph(Surv(phE$time, phE$event) ~ XE, ties = "breslow")), 0), iter.max = 0)$score)
+    for (md in c("mega", "local")) { rE <- run_gwas(dsE, "tte", 1, md, "base"); rE <- rE[test == "total"][match(vE, variant_id)]; okE <- rE$status == "ok"
+        check(sprintf("S10, time to event with delayed entry, %s base: the total score statistic equals coxph(Surv(entry, time, event))'s score test (and not the one that ignores entry)", md),
+              !is.null(phE$entry) && sum(okE) > 30 && max(abs(rE$stat[okE]^2 - scE[okE]) / pmax(1, scE[okE])) < 1e-6 && max(abs(rE$stat[okE]^2 - scN[okE])) > 1e-3, fmt(max(abs(rE$stat[okE]^2 - scE[okE])))) }
+    rF <- run_gwas(dsE, "tte", 1, "mega", "firth", refit_p = 1)
+    check("S10, delayed entry: the exact refit (which cannot take entry) is skipped and says so (refit=skipped_entry, rule_refit 0, p = scan p)",
+          all(grepl("refit=skipped_entry", rF$rule_other)) && all(rF$rule_refit == 0, na.rm = TRUE) && identical(rF$p, rF$p_base))
+    drop(dsE)
     check("p_base is the normal p of stat; base leaves p = p_base", all(abs(r$p_base[ok] - 2 * pnorm(-abs(r$stat[ok]))) < 1e-12) && identical(r$p[ok], r$p_base[ok]))
 }
 if ("today" %in% only) {
@@ -115,13 +150,27 @@ if (section("reduce")) {
     p_1 <- eng_spa_two_sided(eng_cgf_chunk(Wm, Qm, NULL, 1L, Tg, pairs = eng_pairs(ibd1, 1:n, smp)), s)$p
     check("CGF: pairs that share with probability ~0 give the independent saddlepoint p", max(abs(log(p_0) - log(p_ind))) < 1e-5, fmt(max(abs(log(p_0) - log(p_ind)))))
     check("CGF: real sib pairs change the p (the pair term is not a no-op)", max(abs(log(p_1) - log(p_ind))) > 1e-3)
-    # melded reduces to base in a clean cell: common variants, nobody related, a quantitative trait
-    dsC <- eng_test_dataset(dsdir("clean"), n = 800, K = 3, m = 300, maf = c(0.1, 0.5), fst = 0.01, seed = 4)
-    b <- run_gwas(dsC, "quant", 1, "local", "base"); m <- run_gwas(dsC, "quant", 1, "local", "melded")
-    nv <- dsC$variants$variant_id[dsC$idx$null]
-    mm <- merge(b[status == "ok" & variant_id %in% nv], m[status == "ok" & variant_id %in% nv], by = c("variant_id", "test")); dl <- abs(log10(mm$p.x) - log10(mm$p.y))
-    check(sprintf("clean cell: melded tracks base at %d null tests: log10 p differs by %s at the median, %s at the 99th percentile; correlation of log p %s", nrow(mm), fmt(median(dl)), fmt(quantile(dl, 0.99)), fmt(cor(log(mm$p.x), log(mm$p.y)))),
-          nrow(mm) > 1500 && median(dl) < 0.03 && quantile(dl, 0.99) < 0.2 && cor(log(mm$p.x), log(mm$p.y)) > 0.99)
+    # S1: melded (and every genotype-side feature) reduces EXACTLY to base where no rule fires: nobody related, fst 0,
+    # |z| below spa_cutoff -> the same p as base, rule_spa 0, gvar=0 (and for a quantitative trait groupvar=0)
+    dsC <- eng_test_dataset(dsdir("clean"), n = 800, K = 3, m = 200, maf = c(0.05, 0.5), fst = 0, seed = 4)
+    for (md in c("mega", "local")) for (tr in c("quant", "binary", "tte")) {
+        b <- run_gwas(dsC, tr, 1, md, "base")
+        for (f in c("melded", if (md == "local") c("spamix", "spamixlocal", "spagrm") else c("spamix", "spagrm"))) {
+            m <- run_gwas(dsC, tr, 1, md, f); mm <- merge(b, m, by = c("variant_id", "test"), suffixes = c(".b", ".m"))
+            q <- mm[status.b == "ok" & abs(stat.b) < 2 & test %in% c("total", "shared", paste0("anc", 1:3))]
+            fired <- mm[status.m == "ok" & rule_spa.m == 1]
+            check(sprintf("S1 clean cell, %s, %s, %s: p identical to base at all %d 1-df tests with |z| < spa_cutoff (rule_spa 0, gvar=0%s); %d tests with |z| >= cutoff went to the saddlepoint",
+                          md, tr, f, nrow(q), if (tr == "quant" && f == "melded") ", groupvar=0" else "", nrow(fired)),
+                  nrow(q) > 100 && identical(q$p.b, q$p.m) && all(q$rule_spa.m == 0) && all(grepl("gvar=0", q$rule_other.m)) &&
+                  (!(tr == "quant" && f == "melded") || all(grepl("groupvar=0", q$rule_other.m))) && all(abs(fired$stat.m) >= 2))
+        }
+    }
+    # ... and the rule fires where it should: relatives present -> genotype-side variance (gvar=1); unequal spreads -> groupvar=1
+    dsP <- eng_test_dataset(dsdir("pairs"), n = 400, K = 3, m = 40, npair = 60, fam_sd = 0.8, group_sd = c(1, 3, 1, 1), seed = 6)
+    mq <- run_gwas(dsP, "quant", 1, "mega", "melded"); sq <- run_gwas(dsP, "quant", 1, "mega", "spamix")
+    check("S1 rules fire: with sib pairs melded uses the genotype-side variance (gvar=1), spamix (no pair model) keeps the model variance (gvar=0); with residual sd 3 in one group, 1 in the others, groupvar=1",
+          all(grepl("gvar=1", mq$rule_other)) && all(grepl("gvar=0", sq$rule_other)) && all(grepl("groupvar=1", mq$rule_other)))
+    drop(dsP)
     drop(dsC)
 }
 
@@ -153,6 +202,13 @@ if (section("gate")) {
     v1 <- colSums(G * eng_projector(nul, "model")(G)); v0 <- colSums(G * eng_projector(nul, "plain")(G))
     check("GATE-style variance is below the plain Cox information when tau > 0", all(v1 < v0))
     nul0 <- eng_null("tte", time = ph$time, event = ph$event, X = X, grm = Matrix::Diagonal(dsG$n))
+    # S10: delayed entry in the Cox information and the frailty null: W by hand from counting-process risk sets
+    set.seed(22); en <- vapply(seq_len(dsG$n), function(i) { c <- ph$time[ph$time < ph$time[i]]; if (runif(1) < 0.4 && length(c)) c[sample.int(length(c), 1)] else 0 }, 0)
+    nulE <- eng_null("tte", time = ph$time, event = ph$event, X = X, grm = grm, backend = "fallback", entry = en); cp <- nulE$cox
+    ut <- sort(unique(ph$time[ph$event == 1])); Wh <- diag(cp$mu)
+    for (t in ut) { R <- en < t & ph$time >= t; pj <- cp$w * R / sum(cp$w * R); Wh <- Wh - sum(ph$event == 1 & ph$time == t) * tcrossprod(pj) }
+    check("S10, delayed entry: the Cox information W equals the counting-process Breslow information by hand; the frailty null with entry converges and its martingale residuals sum to 0",
+          max(abs(as.matrix(eng_cox_W(cp, diag(dsG$n))) - Wh)) < 1e-10 && nulE$converged && abs(sum(nulE$r)) < 1e-8 && max(abs(nulE$r - nul$r)) > 1e-3, sprintf("tau %s", fmt(nulE$tau)))
     check("no related pair: the relatedness term drops out, and the two variances are the same", nul0$tau == 0 && max(abs(eng_projector(nul0, "model")(G) - eng_projector(nul0, "plain")(G))) < 1e-10)
     c0 <- coxph(Surv(ph$time, ph$event) ~ X, ties = "breslow")
     check("no related pair: the Cox null equals survival::coxph (coefficients, martingale residuals)", max(abs(nul0$beta - coef(c0))) < 1e-6 && max(abs(nul0$r - residuals(c0, "martingale"))) < 1e-6)
@@ -167,6 +223,14 @@ if (section("gate")) {
         nc <- eng_null("tte", time = ph$time, event = ph$event, X = X, grm = grm, backend = "coxme")
         check("coxme backend: runs, labelled coxme, residuals sum to 0, usable by the variance operator", grepl("^coxme", nc$backend) && abs(sum(nc$r)) < 1e-8 && all(colSums(G * eng_projector(nc, "model")(G)) > 0), sprintf("tau %s (fallback %s)", fmt(nc$tau), fmt(nul$tau)))
     } else cat("skip   coxme backend: R package coxme is not installed (the fallback fitter is used and says so in rule_other: null=fallback)\n")
+    # S3: melded, time to event, mega / stratified: the GATE-style projection cannot reach the p (the p comes from the
+    # genotype side with pairs, and tau = 0 without), so it is skipped (var=plain); the p is the same as with it
+    m1 <- run_gwas(dsG, "tte", 1, "mega", "melded", null_backend = "fallback", refit_p = 0)
+    orig_plan <- eng_plan; eng_plan <- function(...) { p <- orig_plan(...); if (p$features == "melded") p$variance <- "model"; p }
+    m2 <- run_gwas(dsG, "tte", 1, "mega", "melded", null_backend = "fallback", refit_p = 0); eng_plan <- orig_plan
+    ml <- run_gwas(dsG, "tte", 1, "local", "melded", null_backend = "fallback", refit_p = 0)
+    check("S3: mega melded, time to event, with relatives: GATE-style projection skipped (var=plain, gvar=1) and the p is identical to the run with it; local-ancestry melded keeps it (var=model)",
+          all(grepl("var=plain", m1$rule_other)) && all(grepl("gvar=1", m1$rule_other)) && all(grepl("var=model", m2$rule_other)) && identical(m1$p, m2$p) && any(m1$p_base != m2$p_base, na.rm = TRUE) && all(grepl("var=model", ml$rule_other)))
     check("GENESIS backend: says it is not wired rather than running something else", inherits(tryCatch(eng_null("binary", y = ss_pheno(dsG, "binary", 1)$y, X = X, grm = grm, backend = "genesis"), error = function(e) e), "error"))
     drop(dsG)
 }
@@ -217,15 +281,31 @@ if (section("rules")) {
     sw <- run_gwas(dsR, "binary", 1, "local", "spamixlocal", spa_cutoff = "0")
     check("arguments given as text (the sweeps file) are read as numbers", identical(sw$p, s0$p))
     check("the joint test of a genotype-side saddlepoint is the sum of its backgrounds' chi-squares (rule_other joint=sum), p_base keeps the model K-df test", all(grepl("joint=sum", s0[test == "joint"]$rule_other)) && all(!is.na(s0[test == "joint" & status == "ok"]$p_base)))
-    fl <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0.2, firth_events = 1e6); fn <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0.2, firth_events = 0); f0 <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0)
+    fl <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0.2, firth_events = 1e6, refit_replaces = "effect"); fn <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0.2, firth_events = 0); f0 <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0)
     check("refit_p (R3): variants with a p below it are refitted (rule_refit 1) and only those; 0 switches the refit off for the run and says so (rule_refit 0)",
           sum(fl[test == "total"]$rule_refit) > 3 && sum(fl[test == "total"]$rule_refit) < 0.6 * nrow(fl[test == "total"]) && all(f0$rule_refit == 0))
     check("firth_events (R2): the refit is Firth's when the carrier events are below it (rule_firth 1), ordinary above unless the ordinary fit diverges (bin/tractor_model.R's own fallback)",
           all(fl[rule_refit == 1 & test == "total"]$rule_firth == 1) && mean(fn[rule_refit == 1 & test == "total"]$rule_firth) < 0.5 && all(fl[rule_refit == 0]$rule_firth == 0))
     rf <- fl[test == "total" & rule_refit == 1]; bb <- b[test == "total"][match(rf$variant_id, variant_id)]
-    check("refit: beta and se come from the refit, the p stays the scan p, the refit p is in rule_other (p_refit=)", all(rf$p == bb$p) && any(abs(rf$beta - bb$beta) > 1e-6) && all(grepl("p_refit=", rf$rule_other)))
-    fa <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0.2, refit_replaces = "all"); ra <- fa[test == "total" & rule_refit == 1]
-    check("refit_replaces = 'all': the refit p replaces the scan p", any(ra$p != b[test == "total"][match(ra$variant_id, variant_id)]$p))
+    check("refit_replaces = 'effect': beta and se come from the refit, the p stays the scan p, the refit p is in rule_other (p_refit=)", all(rf$p == bb$p) && any(abs(rf$beta - bb$beta) > 1e-6) && all(grepl("p_refit=", rf$rule_other)))
+    fa <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0.2); ra <- fa[test == "total" & rule_refit == 1]
+    check("S2: the feature 'firth' on its own replaces the scan p by the refit p (default refit_replaces = 'all' for it), at every refitted variant",
+          nrow(ra) > 3 && all(ra$p != b[test == "total"][match(ra$variant_id, variant_id)]$p) && all(abs(ra$p - as.numeric(sub(".*p_refit=([^;]+).*", "\\1", ra$rule_other))) / ra$p < 1e-5))
+    ml <- run_gwas(dsR, "binary", 1, "local", "melded", refit_p = 0.2, refit_replaces = "all"); mr <- ml[test == "total" & rule_refit == 1]; m0 <- run_gwas(dsR, "binary", 1, "local", "melded", refit_p = 0)
+    check("S2: melded keeps one p rule whatever refit_replaces says: the scan p (saddlepoint where R1 fired); the refit fills beta / se and p_refit=",
+          nrow(mr) > 3 && identical(mr$p, m0[test == "total"][match(mr$variant_id, variant_id)]$p) && all(grepl("p_refit=", mr$rule_other)))
+    # S2: type I error of the firth feature alone, rare variants (maf 0.006-0.015), 3 % cases / 5 % events
+    dsF2 <- eng_test_dataset(dsdir("firth"), n = 1500, K = 3, m = 2000, maf = c(0.006, 0.015), prevalence = 0.03, event_rate = 0.05, seed = 61)
+    vf <- dsF2$variants$variant_id[dsF2$idx$null]
+    for (tr in c("binary", "tte")) {
+        b0 <- run_gwas(dsF2, tr, 1, "mega", "base", variants = vf); f0 <- run_gwas(dsF2, tr, 1, "mega", "firth", variants = vf, refit_p = 0.01)
+        mm <- merge(b0, f0, by = c("variant_id", "test")); ch <- mm[p.x != p.y]
+        a0 <- rate(b0, "total", 0.001); a1 <- rate(f0, "total", 0.001); l1 <- lim(0.001, a1[2])
+        check(sprintf("S2: %s, maf ~0.01, firth alone (refit_p 0.01): the p changes at exactly the %d refitted variants; type I at 0.001 %s (base %s, upper limit %s), not above base",
+                      tr, sum(f0$rule_refit == 1), fmt(a1[1]), fmt(a0[1]), fmt(l1[2])),
+              nrow(ch) > 0 && setequal(ch$variant_id, f0[rule_refit == 1]$variant_id) && a1[1] <= l1[2] && a1[1] <= a0[1] && rate(f0, "total", 0.01)[1] <= lim(0.01, a1[2])[2])
+    }
+    drop(dsF2)
     m <- run_gwas(dsR, "tte", 1, "local", "melded", refit_p = 0.05)
     check("melded: one saddlepoint, fed by the pair CGF with local + global frequencies (af=both, rel=pairs50), GATE-style variance, Firth and ACAT in the same call",
           all(grepl("af=both", m$rule_other)) && all(grepl("rel=pairs50", m$rule_other)) && all(grepl("var=model", m$rule_other)) && all(c("acat", "primary") %in% m$test) && sum(m$rule_refit == 1) > 0)
@@ -287,6 +367,8 @@ if (section("calib")) {
         check(sprintf("families (500 sib pairs), %s, %s: within binomial limits at 0.05 (%s) and 0.001 (%s)", tr, f, fmt(rate(r, "total", 0.05)[1]), fmt(rate(r, "total", 0.001)[1])), within(r, "total", 0.05) && within(r, "total", 0.001)) }
     r <- run_gwas(dsF, "tte", 1, "mega", "gatevar", variants = vid, null_backend = "fallback")
     check(sprintf("families, time to event, gatevar (GATE-style variance, fallback null): within binomial limits at 0.05 (%s) and 0.001 (%s)", fmt(rate(r, "total", 0.05)[1]), fmt(rate(r, "total", 0.001)[1])), within(r, "total", 0.05) && within(r, "total", 0.001))
+    r <- run_gwas(dsF, "quant", 1, "mega", "robust", variants = vid)
+    check(sprintf("families, quantitative, robust (sandwich summed within families): within binomial limits at 0.05 (%s) and 0.001 (%s)", fmt(rate(r, "total", 0.05)[1]), fmt(rate(r, "total", 0.001)[1])), within(r, "total", 0.05) && within(r, "total", 0.001))
     r <- run_gwas(dsF, "quant", 1, "mega", "groupvar", variants = vid)
     check(sprintf("families, quantitative, groupvar: within binomial limits at 0.05 (%s) and 0.001 (%s)", fmt(rate(r, "total", 0.05)[1]), fmt(rate(r, "total", 0.001)[1])), within(r, "total", 0.05) && within(r, "total", 0.001))
     if ("control" %in% only) {
@@ -304,7 +386,13 @@ if (section("calib")) {
 if (section("contract")) {
     fx <- dsdir("fixture"); dir.create(fx, recursive = TRUE); ss_make_fixture(fx, n = 240, K = 3, m_null = 40, seed = 5); ds <- ss_open_dataset(fx)
     reg <- ss_registry(); ids <- reg$method_id[grepl("^eng\\.", reg$method_id) | reg$method_id == "ref.today.la"]
-    check("the registry holds 29 engine ids and ref.today.la, all served by simstudy/engine/", sum(grepl("^eng\\.", ids)) == 29L && "ref.today.la" %in% ids && all(reg[method_id %in% ids]$file %in% c("engine/engine.R", "engine/today.R")))
+    rg <- data.table::fread(file.path(SS_ROOT, "lib", "rungs.tsv"), sep = "\t", na.strings = "NA")
+    check("lib/rungs.tsv: every engine feature id has exactly one row; rungs 0..6 in ladder order (base, spa, spamix, spamixlocal, spagrm, the small-sample fixes, melded); T and IC listed as add-ons, not present",
+          identical(names(rg), c("feature", "rung", "label", "kind", "present", "what")) && all(ENG_FEATURES %in% rg$feature) && !anyDuplicated(rg$feature) &&
+          identical(rg[kind == "rung"]$feature, c("base", "spa", "spamix", "spamixlocal", "spagrm", "gatevar", "groupvar", "firth", "melded")) &&
+          identical(as.integer(rg[kind == "rung"]$rung), c(0L, 1L, 2L, 3L, 4L, 5L, 5L, 5L, 6L)) && all(is.na(rg[kind != "rung"]$rung)) &&
+          all(rg[feature %in% c("fhcombo", "intcens")]$present == 0) && all(rg[feature %in% ENG_FEATURES]$present == 1))
+    check("the registry holds 31 engine ids and ref.today.la, all served by simstudy/engine/", sum(grepl("^eng\\.", ids)) == 31L && "ref.today.la" %in% ids && all(reg[method_id %in% ids]$file %in% c("engine/engine.R", "engine/today.R")))
     all_res <- list(); bad <- character(0); nrun <- 0L; nna <- 0L
     for (id in ids) for (tr in names(SS_TRAITS)) {
         o <- ss_run_method(id, ds, tr, 1L, registry = reg); nrun <- nrun + 1L
@@ -328,6 +416,32 @@ if (section("contract")) {
     check("command line: --help lists every rule cutoff", all(sapply(c("spa_cutoff", "spa_skew_eps", "firth_events", "refit_p", "bg_min_count", "mac_min"), function(k) any(grepl(k, hp)))))
     if (!opt$keep) unlink(fx, recursive = TRUE)
 }
+# ---------------------------------------------------------------------------------------------------------------------
+if (section("cache")) {
+    dsH <- eng_test_dataset(dsdir("cache"), n = 300, K = 3, m = 40, npair = 40, fam_sd = 0.8, event_rate = 0.4, seed = 51)
+    eng_cache_clear(); fresh <- list()
+    for (f in c("base", "spagrm", "melded")) { eng_cache_clear(); fresh[[f]] <- run_gwas(dsH, "tte", 1, "mega", f, null_backend = "fallback") }
+    eng_cache_clear(); cached <- lapply(setNames(nm = c("base", "spagrm", "melded")), function(f) run_gwas(dsH, "tte", 1, "mega", f, null_backend = "fallback"))
+    st <- eng_cache_stats()
+    check(sprintf("null cache: three feature sets on one trait x replicate fit the time-to-event null once (fits %d, memory hits %d)", st$fit, st$memory),
+          st$fit == 1L && st$memory == 2L && grepl("null_cache=fit", cached$base$rule_other[1]) && grepl("null_cache=memory", cached$melded$rule_other[1]))
+    check("null cache: a cached null gives the same p, beta and se as a fresh fit, for every feature set",
+          all(vapply(names(fresh), function(f) identical(fresh[[f]]$p, cached[[f]]$p) && identical(fresh[[f]]$beta, cached[[f]]$beta) && identical(fresh[[f]]$se, cached[[f]]$se), NA)))
+    sr <- run_gwas(dsH, "tte", 1, "stratified", "base", null_backend = "fallback"); nfit <- sum(vapply(attr(sr, "null"), function(x) x$status == "ok", NA))
+    run_gwas(dsH, "quant", 1, "mega", "base"); run_gwas(dsH, "quant", 1, "mega", "groupvar")
+    check(sprintf("null cache: another pooling (each of %d fitted strata), another trait and another null option (groupvar) are separate entries", nfit), nfit >= 1L && eng_cache_stats()$fit == 1L + nfit + 2L)
+    v1 <- dsH$variants$variant_id[1:10]; v2 <- dsH$variants$variant_id[11:30]; n0 <- eng_cache_stats()$fit
+    b1 <- run_gwas(dsH, "tte", 1, "mega", "base", variants = v1, null_backend = "fallback"); b2 <- run_gwas(dsH, "tte", 1, "mega", "base", variants = v2, null_backend = "fallback")
+    check("null cache: variant blocks reuse the null and give the rows of the whole run", eng_cache_stats()$fit == n0 &&
+          isTRUE(all.equal(rbind(b1, b2)[order(variant_id)]$p, cached$base[variant_id %in% c(v1, v2)][order(variant_id)]$p, tolerance = 1e-10)))
+    cdir <- file.path(TMP, "nullcache"); dir.create(cdir)
+    eng_cache_clear(); d1 <- run_gwas(dsH, "tte", 1, "mega", "melded", null_backend = "fallback", null_cache_dir = cdir)
+    eng_cache_clear(); d2 <- run_gwas(dsH, "tte", 1, "mega", "melded", null_backend = "fallback", null_cache_dir = cdir)
+    check("null cache on disk: a second process (memory emptied) reads the null from null_cache_dir (null_cache=disk), same p",
+          length(list.files(cdir, "^engnull_.*\\.rds$")) == 1L && grepl("null_cache=disk", d2$rule_other[1]) && identical(d1$p, d2$p) && identical(d1$p, fresh$melded$p))
+    eng_cache_clear(); drop(dsH)
+}
+
 if (!opt$keep && !nzchar(opt$tmp)) unlink(TMP, recursive = TRUE)
 cat(sprintf("%d passed, %d failed\n", npass, nfail))
 quit(status = if (nfail > 0L) 1L else 0L)

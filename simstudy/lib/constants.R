@@ -53,7 +53,8 @@ SS_CALL_COLS <- c("cell_id", "block", "rep", "method_id", "trait", "mode", "anal
 
 # --- engine features (INTERFACES.md section 3.3) ----------------------------------------------------------------------
 SS_FEATURES <- c("spa", "spamix", "spamixlocal", "spagrm", "gatevar", "groupvar", "firth", "acat")
-SS_FEATURE_SETS <- c("base", SS_FEATURES, "melded", "double")
+SS_FEATURES_MODE_A <- "robust"                                                 # features of mode A only (no eng.la.<feature> id)
+SS_FEATURE_SETS <- c("base", SS_FEATURES, SS_FEATURES_MODE_A, "melded", "double")
 
 # --- summaries ----------------------------------------------------------------------------------------------------------
 SS_ALPHAS <- c(0.05, 0.01, 1e-3, 1e-4, 1e-5, 1e-6, 5e-8)
