@@ -1,1 +1,158 @@
-Owned by one builder: see ../INTERFACES.md section 7.
+# simstudy/chain: the grid generator and the chained, parallel driver
+
+One command plans the simulation study and runs it as a chain of dependent jobs: on a Slurm cluster as array
+jobs, or on one machine through `xargs -P`. Both backends run the same script for a task (`stage.sh`).
+The contract is `../INTERFACES.md` sections 2, 5 and 6.
+
+## Run it
+
+```bash
+# 1. timing run on the cluster: a few full-size cells, software check, seconds and memory per task
+bash simstudy/chain/submit_chain.sh --preset smoke
+
+# 2. the study, with block sizes and --time / --mem taken from the timing run
+bash simstudy/chain/submit_chain.sh --preset stage1 --timing <smoke run>/record/timing.tsv
+
+# where it stands; after a failure, only what is missing
+bash simstudy/chain/status.sh <run dir>
+bash simstudy/chain/submit_chain.sh --resume --out <run dir>
+
+# look before submitting: every sbatch line, nothing created, nothing submitted
+bash simstudy/chain/submit_chain.sh --preset stage1 --dry-run
+
+# the whole chain on this machine (the tiny design takes minutes)
+bash simstudy/chain/submit_chain.sh --preset tiny --backend local --workers 4 --out <scratch folder>
+```
+
+- `submit_chain.sh` and `submit.sh` are the same program (`submit.sh --help` lists every option).
+- Options may be written with hyphens or underscores (`--dry-run`, `--dry_run`).
+- Slurm settings come from `~/gwas_site.sh` (`SLURM_PARTITION`, `SLURM_ACCOUNT`, `GWAS_SCRATCH`, `GWAS_ENVS_DIR`,
+  `GWAS_CONDA_MODULE`), read as `slurm/submit_tte_sims.sh` reads them. Nothing about a site is in this folder.
+
+## The chain
+
+| # | Stage | Tasks | Waits for | Cores |
+|---|---|---|---|---|
+| 0 | `smoke` | one job: the shared tests, and the `tiny` design end to end | - | 4 (local workers) |
+| 1 | `simulate` | array, cell x replicate block | `afterok` smoke | 1 |
+| 2 | `analyse` | one array per method group, same task order | `aftercorr` simulate (task i waits for dataset i) | 1; `cmp_ext` 4 |
+| 3 | `meta` | array, same task order | `aftercorr` every analyse array | 1 |
+| 4 | `summarise` | one job | `afterany` every array (runs after failures too) | 2 |
+| 5 | `report` | one job: plots, `REPORT.md` | `afterok` summarise | 1 |
+| 6 | `collect` | one job, the last | `afterany` every job; mails END / FAIL | 1 |
+
+- **Method groups** (`lib/registry.tsv`): `engine_A`, `engine_B`, `cmp_r`, `cmp_ext`. One task opens its dataset
+  once and runs every method of its group on every trait and replicate. Comparators are grouped by environment:
+  `cmp_r` (R packages) and `cmp_ext` (programs with their own threads).
+- **Threads**: BLAS / OpenMP are pinned to the task's cores. Only `cmp_ext` has more than one.
+  Parallelism is across tasks.
+- **Arrays** are throttled (`%SS_THROTTLE`, default 50) and split identically at the site's `MaxArraySize`, so
+  `aftercorr` still pairs task i with task i.
+- **Submit limit**: the per-user limit is read with `sacctmgr` before anything is submitted. If the run does not
+  fit, the script stops and prints the `--max_tasks` value that does.
+- **Mail**: only the last job (`collect`) mails.
+
+## Files
+
+| File | What |
+|---|---|
+| `submit.sh`, `submit_chain.sh` | the one command: site file, code snapshot, plan, submit (Slurm) or run (local) |
+| `stage.sh` | one task of one stage: environment, threads, already done?, run, record, done marker |
+| `status.sh` | done / running / failed / pending per stage, CPU-hours left |
+| `make_grid.R` | the cell grid of a design (`--preset` or `--design`, `--list` for counts only) |
+| `plan.R` | the task lists, the block size from measured times, what is still to do |
+| `run_analyse.R`, `run_meta.R` | one analyse task; the meta layer of one dataset |
+| `run_record.R` | task records, done markers, status, failure table, timing table, software table |
+| `chain_lib.R` | shared helpers of the R scripts above |
+| `designs/*.tsv` | `tiny`, `smoke`, `stage1`, `stage2`, `full` |
+| `interactions.tsv`, `specials.tsv` | pairs of factors to cross; special cells (controls, planted faults, FELIX design) |
+| `resources.tsv` | cores, memory, time, environment per stage and method group |
+| `smoke_tests.sh`, `rusage.py` | the shared tests as the smoke job runs them; peak memory where GNU time is missing |
+
+## Designs
+
+A design is a small key / value table. It rescales the study and picks cells; it never moves the centre of a
+scientific factor (those are in `lib/grid_factors.tsv`).
+
+| Key | Values |
+|---|---|
+| `set.<factor>` | a new value for `n`, `m_null`, `m_bg`, `n_blocks`, `reps_per_block` or `seed` only |
+| `oat` | `all`, `none`, or `factor[:step|step],factor...`: the one-factor-at-a-time cells |
+| `interactions` | `all`, `none`, `stage1`, `only:stage2`, or ids of `interactions.tsv` |
+| `specials` | the same, for `specials.tsv` |
+| `sweeps` | `none`, or the cell kinds (`centre`, `special`, ...) that also run the rule-cutoff sweeps |
+| `keep_data` | `yes` or `no` (`no`: a block's haplotype files are deleted once it is analysed) |
+| `smoke_tiny` | `yes` or `no`: whether the smoke job also runs the `tiny` design end to end |
+
+Cell counts (`Rscript simstudy/chain/make_grid.R --preset <name> --list`):
+
+| Design | Cells | Datasets | What for |
+|---|---|---|---|
+| `tiny` | 4 | 8 | tests; every stage runs and fits the next. Its numbers mean nothing |
+| `smoke` | 6 | 6 | timing: full-size cells, one dataset each, two replicates |
+| `stage1` | 168 | 3,360 | the main study: centre 1, one factor at a time 92, interactions 66, special 9 |
+| `stage2` | 28 | 560 | what stage 2 adds: the centre, 26 interaction cells, 1 special cell |
+| `full` | 195 | 3,900 | stage 1 and stage 2 together |
+
+Datasets are counted at the design's own block size (20 per cell). One dataset is 6 array tasks: simulate,
+four analyse groups, meta. `--timing` changes the block size, so these counts change with it.
+
+## Block size from the timing run
+
+With `--timing <record/timing.tsv>`:
+
+- For each cell, replicates per dataset are set so that the slowest analysis task lasts about `--target_min`
+  minutes (default 30; 20 to 40 is the intended range).
+- The number of datasets follows, so the cell keeps at least the replicates the design asked for.
+  `--min_blocks` (default 5) keeps several independent genotype draws per cell.
+- Each array's `--time` is twice the longest estimate plus 10 minutes; `--mem` is 1.5 times the largest
+  measured peak, scaled by people x variants.
+- A cell that also runs the rule-cutoff sweeps (the centre and the special cells in `stage1`) is counted
+  longer: (method calls + sweep calls) / method calls of its method group, about 4.4 for the engine groups.
+  This assumes a sweep call costs what the method's own call costs; the timing run has no sweeps.
+- The choice per cell is written to `record/block_sizing.tsv`.
+- Without `--timing`, the design's block size and the defaults of `resources.tsv` are used, and the log says
+  the times are defaults, not measurements.
+
+## Checkpoints and resume
+
+- A task writes its done marker last. The marker lists the task's files with their sizes and carries a hash of
+  the task's inputs (the cell's factor values, the methods, the traits, the registry, the sweeps).
+- A task that finds itself done exits 0 at once. `--resume` submits only tasks without a valid marker.
+- Changing a cell's factors, the methods or the traits changes the hash, so that task runs again.
+- `--resume` is refused while a job of the run is still queued or running, and when `squeue` fails.
+- `summarise`, `report` and `collect` run again on every submission (their inputs grew).
+
+## Run record (`<run>/record/`)
+
+| File | What |
+|---|---|
+| `run.tsv` | run id, code commit and whether the tree was clean, grid and registry hashes, seed, backend |
+| `software.tsv`, `software.smoke.tsv` | every R package and program the registry needs: installed or not, version, path |
+| `applicability.tsv` | method x trait: `ok`, `not_applicable` or `not_installed` on this machine |
+| `tasks/<stage>/<task>.tsv` | node, job id, array task, start, end, wall and CPU seconds, peak memory, exit, seed, env |
+| `JOBS` | one line per submitted job: stage, job id, array range, dependency |
+| `failures.tsv` | written by `collect`: every task not done, its state, exit status and the last line of its log |
+| `timing.tsv` | written by `collect`: wall time and peak memory per task; the input of `--timing` |
+| `status.tsv`, `contract_check.txt` | counts per stage; the contract check of the grid and the summary tables |
+
+## Environments
+
+- Every job activates R with `<run>/code/bin/activate_env.sh gwas-r`.
+- `cmp_r` uses `simstudy-comparators-r` when it exists under `GWAS_ENVS_DIR`, else `gwas-r`.
+- The `bin/` of `simstudy-comparators` is added to `PATH` for the comparator groups, the smoke job and `meta`.
+- A program that is in no environment is recorded as `not_installed` for its methods. Nothing is skipped silently.
+- `SS_ENV_<GROUP>` names another env; `SS_TOOL_<NAME>` gives a program's path.
+
+## Tests
+
+```bash
+bash simstudy/tests/chain/run_tests.sh            # everything
+bash simstudy/tests/chain/run_tests.sh --only dry # unit | cli | dry | slurm | local
+```
+
+- `sbatch`, `squeue`, `sacctmgr`, `scontrol` and `sacct` are stub scripts put on `PATH`. No job is submitted.
+- The other builders' entry points are replaced by small stand-ins (`tests/chain/stubs/code`), so the tests
+  check the chain and nothing else.
+- The `slurm` part runs every recorded job here under Slurm's `afterok` / `aftercorr` / `afterany` rules, with
+  a planted failure, then `--resume`.

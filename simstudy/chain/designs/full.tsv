@@ -1,0 +1,8 @@
+key	value	what
+what	full	stage 1 plus stage 2: every interaction and special cell (cells of stage1 keep their place only if the same seed and order are used: run stage2 as its own run, not as a resume of stage1)
+oat	all	
+interactions	all	
+specials	all	
+sweeps	centre,special	
+keep_data	no	the haplotype files of a block are deleted once it is analysed (they can be simulated again from the seed)
+smoke_tiny	yes	

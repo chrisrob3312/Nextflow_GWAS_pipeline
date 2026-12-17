@@ -1,0 +1,11 @@
+key	value	what
+what	smoke	timing run: a few full-size cells, one dataset each, two replicates; its job is seconds and memory per task (record/timing.tsv), not results
+set.m_null	1000	null variants: half the real number, so a time scaled up by variants is at most 2x too long where the model fit dominates
+set.n_blocks	1	one dataset per cell
+set.reps_per_block	2	two replicates: enough to separate the per-replicate cost
+oat	n:1000|10000,k_anc:7,fam_share:0.50	the steps that change cost most: sample size, backgrounds, relatives
+interactions	none	
+specials	felix_design	N 10,000 with half in families: the most expensive cell
+sweeps	none	
+keep_data	yes	
+smoke_tiny	yes	the smoke job also runs the tiny design end to end

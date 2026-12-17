@@ -1,0 +1,8 @@
+#!/bin/bash
+# TEST STUB of squeue (tests/chain): prints the lines of $SS_STUB_DIR/squeue.txt (job ids "still in the queue"), or nothing.
+# SS_STUB_SQUEUE_FAIL=1: fails, as a scheduler that does not answer would.
+set -euo pipefail
+: "${SS_STUB_DIR:?the squeue stub needs SS_STUB_DIR}"
+if [[ "${SS_STUB_SQUEUE_FAIL:-0}" == 1 ]]; then echo "squeue: error: Unable to contact slurm controller (stub)" >&2; exit 1; fi
+echo "squeue $*" >> "${SS_STUB_DIR}/squeue.calls"
+if [[ -s "${SS_STUB_DIR}/squeue.txt" ]]; then cat "${SS_STUB_DIR}/squeue.txt"; fi

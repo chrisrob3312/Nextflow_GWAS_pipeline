@@ -1,0 +1,7 @@
+#!/bin/bash
+# TEST STUB of sacct (tests/chain): the chain does not call sacct (peak memory comes from /usr/bin/time -v inside each
+# task). If something starts calling it, the tests should notice: this stub records the call and fails.
+set -euo pipefail
+echo "sacct $*" >> "${SS_STUB_DIR:-/dev/null}/sacct.calls" 2> /dev/null || true
+echo "sacct stub: the chain is not expected to call sacct" >&2
+exit 1

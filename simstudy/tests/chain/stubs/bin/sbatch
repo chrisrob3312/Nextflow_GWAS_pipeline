@@ -1,0 +1,14 @@
+#!/bin/bash
+# TEST STUB of sbatch (tests/chain): submits nothing. Writes the arguments of call N, one per line, to
+# $SS_STUB_DIR/job_<id>.args, appends "<id>" to $SS_STUB_DIR/sbatch.log and prints the id (as sbatch --parsable does).
+# SS_STUB_SBATCH_FAIL_AT=N: the N-th call is refused (exit 1), as a site's submit limit would.
+set -euo pipefail
+: "${SS_STUB_DIR:?the sbatch stub needs SS_STUB_DIR}"
+mkdir -p "${SS_STUB_DIR}"
+n=$(( $(cat "${SS_STUB_DIR}/counter" 2> /dev/null || echo 0) + 1 ))
+echo "${n}" > "${SS_STUB_DIR}/counter"
+if [[ "${SS_STUB_SBATCH_FAIL_AT:-0}" == "${n}" ]]; then echo "sbatch: error: QOSMaxSubmitJobPerUserLimit (stub)" >&2; exit 1; fi
+id=$(( 1000 + n ))
+printf '%s\n' "$@" > "${SS_STUB_DIR}/job_${id}.args"
+echo "${id}" >> "${SS_STUB_DIR}/sbatch.log"
+echo "${id}"

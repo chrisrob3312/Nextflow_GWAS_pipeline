@@ -1,0 +1,18 @@
+id	factor_a	steps_a	factor_b	steps_b	stage	what
+I1	fam_share	0|0.50	minority_share	0.02|0.33	stage1	relatives x minority share: relatives concentrated on a rare background (design note I1)
+I2a	maf	0.005|0.20	prevalence	0.01|0.50	stage1	allele frequency x prevalence: the number of carriers who are cases, what the saddlepoint and Firth rules react to (I2)
+I2b	maf	0.005|0.20	event_rate	0.05|0.60	stage1	allele frequency x event rate: the number of carriers with an event (I2)
+I4a	fst	0|0.15	baseline_anc	0|1.5	stage1	global frequency distance x baseline depending on ancestry: confounding is their product
+I4b	af_gap_local	0|0.20	baseline_anc	0|1.5	stage1	local frequency gap x baseline depending on ancestry: where a pooled-frequency saddlepoint failed (I4)
+I5	fam_share	0|0.50	prevalence	0.01|0.50	stage1	relatives x prevalence: unbalanced binary traits with relatives (I5)
+I8	k_anc	2|5|7	minority_share	0.02|0.05	stage1	number of backgrounds x minority share: many backgrounds, some tiny (I8)
+IEq	effect_pattern	graded|focal|opposite	effect_quant	0.001|0.002|0.006|0.010	stage1	effect-size curve of the quantitative traits for each effect pattern
+IEb	effect_pattern	graded|focal|opposite	effect_binary	0.10|0.20|0.40|0.55	stage1	effect-size curve of the binary trait for each effect pattern
+IEt	effect_pattern	graded|focal|opposite	effect_tte	0.08|0.15|0.35|0.50	stage1	effect-size curve of time to event for each effect pattern
+I3	n	1000|10000	event_rate	0.05|0.60	stage2	sample size x event rate: events, not people, carry the information (I3)
+I6	la_error	0.05|0.10	effect_pattern	focal|opposite	stage2	local-ancestry call error x effect pattern: an effect on one background leaks to the others (I6)
+I7	dosage_noise	0.10|0.20	maf_pattern	similar	stage2	imputation noise x frequency pattern across backgrounds (I7)
+I9	mrd_zero_share	0.60|0.90	maf	0.005|0.20	stage2	MRD zero share x allele frequency: a skewed trait breaks the linear model first at rare variants (I9)
+I10	nonph	early|late	event_rate	0.05|0.60	stage2	non-proportional hazards x event rate (I10)
+I13	fam_share	0|0.30	h2_bg	0|0.5	stage2	relatives x polygenic share: relatives inflate only when the trait follows kinship
+I14	var_anc_ratio	2|4	minority_share	0.02|0.33	stage2	residual variance by background x minority share: where a per-group variance matters
