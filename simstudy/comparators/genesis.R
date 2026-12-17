@@ -47,7 +47,11 @@ ss_cmp_genesis <- function(ds, trait, mode, args) {
         cd <- as.data.frame(d[, cov, with = FALSE]); cov <- paste0("cv_", cov); names(cd) <- cov
         df <- GWASTools::ScanAnnotationDataFrame(data.frame(scanID = as.integer(keep), y = d$y, cd, check.names = FALSE))
         cm <- as.matrix(grm[keep, keep]); dimnames(cm) <- list(as.character(keep), as.character(keep))
-        nm <- GENESIS::fitNullModel(df, outcome = "y", covars = if (length(cov)) cov else NULL, cov.mat = cm, family = if (type == "binary") "binomial" else "gaussian", verbose = FALSE)
+        # No related pair in this stratum: the GRM is a multiple of the identity, so its variance component cannot be
+        # told from the residual and AI-REML stops on a singular matrix. GENESIS is then fitted without cov.mat
+        # (its own lm / glm null model), and every row says so (grm=none:no_related_pairs).
+        rel <- any(cm[upper.tri(cm)] != 0)
+        nm <- GENESIS::fitNullModel(df, outcome = "y", covars = if (length(cov)) cov else NULL, cov.mat = if (rel) cm else NULL, family = if (type == "binary") "binomial" else "gaussian", verbose = FALSE)
         res <- list()
         for (lo in seq(1L, length(idx), by = 2000L)) {
             j <- lo:min(length(idx), lo + 1999L)
@@ -57,7 +61,7 @@ ss_cmp_genesis <- function(ds, trait, mode, args) {
             res[[length(res) + 1L]] <- GENESIS::assocTestSingle(it, null.model = nm, test = if (spa) "Score.SPA" else "Score", BPPARAM = BiocParallel::SerialParam(), verbose = FALSE)
         }
         r <- cmp_parse_genesis(data.table::rbindlist(res, fill = TRUE), ds$variants$variant_id[idx])
-        r[, rule_other := cmp_kv(grm = "pedigree", input = "hardcall", spa = spa_note, version = ss_cmp_probe("genesis")$version)]
+        r[, rule_other := cmp_kv(grm = if (rel) "pedigree" else "none:no_related_pairs", input = "hardcall", spa = spa_note, version = ss_cmp_probe("genesis")$version)]
         r
     })
 }
