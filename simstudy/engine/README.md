@@ -91,7 +91,7 @@ coxme for time to event when installed (`refit=coxme`), otherwise the fixed-effe
 | `groupvar` (quant, mrd) | model, a residual variance per group | none | | | |
 | `firth` (binary, tte) | as base | none | | | R2 / R3 |
 | `acat` (local) | as base | none | | | `acat`, `primary` rows |
-| `melded` | model (+ groupvar; GATE-style) | genotype side, once | individual (local mode: both) | pairs | R2 / R3, `acat`, `primary` |
+| `melded` | model (+ groupvar by rule R6; GATE-style in local-ancestry mode only: in mega / stratified mode a time-to-event melded p never uses it, so the projection is skipped, `var=plain`) | genotype side, once | individual (local mode: both) | pairs | R2 / R3, `acat`, `primary` |
 | `double` | as melded | as melded, deviation ALSO divided by sqrt(variance ratio) | local mode: local x individual stacked | pairs | the negative control: must be wrong where relatives or structure are present |
 
 ## Known limits (see also the tests' output)

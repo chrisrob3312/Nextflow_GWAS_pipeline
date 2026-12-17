@@ -229,7 +229,10 @@ Registry columns: `method_id`, `family`, `method_group`, `mode`, `analysis`, `tr
   spread by group) its p IS base's p. The genotype-side variance enters only when related pairs are present (and the
   feature models them: `spagrm`, `melded`, `double`; `rule_other` `gvar=1`), the saddlepoint only by rule R1, the
   per-group residual variance of `melded` only by rule R6 (`groupvar=1`). The same holds for `spamix`,
-  `spamixlocal` and `spagrm`. `double` must be visibly wrong where relatives or
+  `spamixlocal` and `spagrm`. The GATE-style Cox variance (`gatevar`) reaches the `melded` p only in local-ancestry
+  mode (through each background test's local-ancestry-adjusted residual); in `strat` / `mega` mode a time-to-event
+  `melded` p comes from the model variance with tau = 0 or from the genotype side with pairs, so `melded` skips that
+  projection there (`var=plain` in `rule_other`; p_base, beta and se are then the plain-Cox ones). `double` must be visibly wrong where relatives or
   frequency differences exist; it is a check of the study, never a candidate.
 - Engine arguments (names fixed; all are plain arguments of `ss_engine`'s `args`): `features`, `pooling`,
   `spa_cutoff` (2), `spa_skew_eps` (NA = off), `firth_events` (10), `refit_p` (1e-4), `bg_min_count` (10),

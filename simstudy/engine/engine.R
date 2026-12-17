@@ -55,6 +55,12 @@ eng_plan <- function(features, type, pooling) {
     if (features == "acat" || (melded && la)) p$acat <- TRUE
     if (melded) { p$spa <- "geno"; p$af <- if (la) "both" else "individual"; p$dep <- "pairs" }
     if (features == "double") { p$ratio <- TRUE; if (la) p$af <- "stacked" }
+    # S3: in mega / stratified mode the melded p of a time-to-event trait never uses the GATE-style variance: without
+    # related pairs tau = 0 and it IS the plain Cox information; with pairs the normal p and the saddlepoint come from
+    # the genotype side (gvar=1). Its tau-Psi projection would feed only p_base, beta and se, at the cost of the
+    # Woodbury solves, so it is skipped there (var=plain in rule_other). In local-ancestry mode it stays: it enters the
+    # p through the local-ancestry-adjusted residual of each background test. The single feature 'gatevar' keeps it.
+    if (melded && type == "tte" && !la) p$variance <- "plain"
     if (p$spa == "geno" && la) p$joint <- "sum"                                   # the saddlepoint reaches the joint test through its parts
     p
 }

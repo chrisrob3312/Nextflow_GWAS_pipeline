@@ -181,6 +181,14 @@ if (section("gate")) {
         nc <- eng_null("tte", time = ph$time, event = ph$event, X = X, grm = grm, backend = "coxme")
         check("coxme backend: runs, labelled coxme, residuals sum to 0, usable by the variance operator", grepl("^coxme", nc$backend) && abs(sum(nc$r)) < 1e-8 && all(colSums(G * eng_projector(nc, "model")(G)) > 0), sprintf("tau %s (fallback %s)", fmt(nc$tau), fmt(nul$tau)))
     } else cat("skip   coxme backend: R package coxme is not installed (the fallback fitter is used and says so in rule_other: null=fallback)\n")
+    # S3: melded, time to event, mega / stratified: the GATE-style projection cannot reach the p (the p comes from the
+    # genotype side with pairs, and tau = 0 without), so it is skipped (var=plain); the p is the same as with it
+    m1 <- run_gwas(dsG, "tte", 1, "mega", "melded", null_backend = "fallback", refit_p = 0)
+    orig_plan <- eng_plan; eng_plan <- function(...) { p <- orig_plan(...); if (p$features == "melded") p$variance <- "model"; p }
+    m2 <- run_gwas(dsG, "tte", 1, "mega", "melded", null_backend = "fallback", refit_p = 0); eng_plan <- orig_plan
+    ml <- run_gwas(dsG, "tte", 1, "local", "melded", null_backend = "fallback", refit_p = 0)
+    check("S3: mega melded, time to event, with relatives: GATE-style projection skipped (var=plain, gvar=1) and the p is identical to the run with it; local-ancestry melded keeps it (var=model)",
+          all(grepl("var=plain", m1$rule_other)) && all(grepl("gvar=1", m1$rule_other)) && all(grepl("var=model", m2$rule_other)) && identical(m1$p, m2$p) && any(m1$p_base != m2$p_base, na.rm = TRUE) && all(grepl("var=model", ml$rule_other)))
     check("GENESIS backend: says it is not wired rather than running something else", inherits(tryCatch(eng_null("binary", y = ss_pheno(dsG, "binary", 1)$y, X = X, grm = grm, backend = "genesis"), error = function(e) e), "error"))
     drop(dsG)
 }
