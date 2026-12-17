@@ -350,7 +350,7 @@ if want local; then
     [[ -s "${R}/logs/analyse/c00001.b001.engine_A.out" && -s "${R}/logs/analyse/c00001.b001.engine_A.err" ]]; ok $? "one log pair per task, named by the task"
     has 'engine null cache .*/cache/c00001/b001' "${R}/logs/analyse/c00001.b001.engine_A.err" && has 'engine null cache .*/cache/c00001/b001' "${R}/logs/analyse/c00001.b001.engine_B.err"; ok $? "both engine groups of a dataset use its disk null cache <run>/cache/<cell>/b<BBB>"
     [[ "$(zcat "${R}/results/c00001/b001/engine_B.results.tsv.gz" | grep -c 'null_cache=')" -gt 0 ]]; ok $? "engine rows say where their null came from (null_cache=fit|memory|disk)"
-    [[ -z "$(find "${R}/cache" -name 'engnull_*' 2> /dev/null)" ]] && has 'removed the engine null cache of c00001.b001' "${R}/logs/meta/c00001.b001.err"; ok $? "meta removes the block's engine null cache once every analysis of the block is done"
+    [[ -z "$(find "${R}/cache" -mindepth 1 2> /dev/null)" ]] && has 'removed the engine null cache of c00001.b001' "${R}/logs/meta/c00001.b001.err"; ok $? "meta removes the block's engine null cache (and the emptied folders) once every analysis of the block is done"
     # resume with nothing to do: fast, block stages untouched
     n1="$(stat -c %Y "${R}/results/c00001/b001/engine_A.results.tsv.gz")"
     local_env bash "${SUBMIT}" --resume --backend local --out "${R}" > "${O}" 2>&1; rc=$?

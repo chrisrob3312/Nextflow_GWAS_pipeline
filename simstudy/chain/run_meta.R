@@ -95,7 +95,9 @@ nc <- ch_null_cache_dir(run, opt$cell_id, opt$block)
 if (all(an_done) && dir.exists(nc) && identical(normalizePath(dirname(dirname(nc))), normalizePath(file.path(run, "cache")))) {
     f <- list.files(nc, full.names = TRUE, all.files = TRUE, no.. = TRUE)
     if (all(grepl("^engnull_[0-9a-f]+\\.rds(\\.[0-9]+\\.tmp)?$", basename(f)))) {
-        bytes <- sum(file.size(f)); unlink(f); if (!length(list.files(nc, all.files = TRUE, no.. = TRUE))) unlink(nc, recursive = TRUE)
+        bytes <- sum(file.size(f)); unlink(f)
+        # the empty block folder, then the cell folder once no other block uses it (file.remove = rmdir: an empty folder only)
+        for (d in c(nc, dirname(nc))) if (!length(list.files(d, all.files = TRUE, no.. = TRUE))) suppressWarnings(file.remove(d))
         ss_log(sprintf("removed the engine null cache of %s (%d file(s), %s)", key, length(f), format(structure(bytes, class = "object_size"), units = "auto")))
     } else ss_log("WARN  the engine null cache of ", key, " holds other files; left in place: ", nc)
 }
