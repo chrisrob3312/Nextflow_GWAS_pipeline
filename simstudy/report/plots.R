@@ -232,7 +232,10 @@ if ("feature_ladder" %in% kinds) for (tr in traits) for (md in SS_MODES) {
     }
     if (!length(rows)) { skip_plot(nm, "feature_ladder", "no cell of the grid matches the with / without selectors of controls.tsv for the engine versions that ran", tr, md); next }
     d <- clamp(data.table::rbindlist(rows)); d[, feature := factor(feature, levels = intersect(SS_FEATURE_SETS, feature))]
-    d[, cells := factor(cells, levels = c("Cells WITHOUT the situation the feature is for", "Cells WITH the situation"))]
+    lv <- c("Cells WITHOUT the situation the feature is for", "Cells WITH the situation")
+    # a series with no cell in this grid keeps its legend entry (same colours in every ladder) but says why nothing is drawn
+    lv_shown <- ifelse(lv %in% d$cells, lv, paste0(lv, " (no cell in this grid)"))
+    d[, cells := factor(lv_shown[match(cells, lv)], levels = lv_shown)]
     bandd <- data.table::data.table(panel = "False positives: observed / expected", ymin = R$type1.conservative_hi_main, ymax = R$type1.inflated_lo_main)
     p <- ggplot(d, aes(feature, y, colour = cells, shape = cells)) + geom_rect(data = bandd, aes(xmin = -Inf, xmax = Inf, ymin = ymin, ymax = ymax), inherit.aes = FALSE, fill = "#0aac23", alpha = 0.10) +
         geom_linerange(aes(ymin = lo, ymax = hi), position = position_dodge(width = 0.5), linewidth = 0.5) + geom_point(position = position_dodge(width = 0.5), size = 3) +
