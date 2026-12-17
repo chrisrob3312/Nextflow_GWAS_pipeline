@@ -219,6 +219,17 @@ ch_marker_hash <- function(run_dir, stage, task_key) {
     d <- tryCatch(ss_read_kv(f), error = function(e) NULL)
     if (is.null(d) || is.null(d$input_hash)) NA_character_ else d$input_hash
 }
+# The engine's disk null-model cache of one dataset (engine/engine.R, SS_ENGINE_CACHE_DIR): <run>/cache/<cell>/b<BBB>.
+# run_analyse.R points the engine groups at it, so engine_A's mega and engine_B's local-ancestry calls share the
+# everyone-null of a replicate (each null one engnull_<hash>.rds, written atomically; a race only fits it twice);
+# run_meta.R deletes it once every analyse task of the block is done. SS_ENGINE_CACHE_DIR set by hand wins; "off" = memory only.
+ch_null_cache_dir <- function(run, cell_id, block) file.path(run, "cache", cell_id, ss_block_tag(block))
+ch_null_cache_setting <- function(run, cell_id, block) {
+    v <- Sys.getenv("SS_ENGINE_CACHE_DIR", "")
+    if (identical(v, "off")) return("")
+    if (nzchar(v)) return(v)
+    ch_null_cache_dir(run, cell_id, block)
+}
 ch_released_path <- function(run_dir, task_key) file.path(run_dir, "done", "simulate", paste0(task_key, ".released"))
 # A meta task reads the analyse tasks' result files, which can be written again after the meta task ran (a rerun
 # analysis, a comparator installed since). Its marker therefore also carries upstream_fp, the fingerprint of those files

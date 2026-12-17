@@ -41,6 +41,12 @@ ddir <- ss_data_dir(run, opt$cell_id, opt$block)
 if (!file.exists(file.path(ddir, "_DONE"))) ss_stop("the dataset of ", key, " is not there (", ddir, "/_DONE): the simulate task did not finish",
                                                     if (file.exists(ch_released_path(run, ss_task_key(opt$cell_id, opt$block)))) "; its haplotype files were released (keep_data = no): run the simulate stage again" else "")
 ds <- ss_open_dataset(ddir)
+# engine groups: the disk null-model cache of this dataset, shared with the other engine group (chain_lib.R ch_null_cache_dir)
+if (opt$method_group %in% c("engine_A", "engine_B")) {
+    nc <- ch_null_cache_setting(run, opt$cell_id, opt$block)
+    if (nzchar(nc)) dir.create(nc, recursive = TRUE, showWarnings = FALSE)
+    Sys.setenv(SS_ENGINE_CACHE_DIR = nc); ss_log(key, ": engine null cache ", if (nzchar(nc)) nc else "in memory only")
+}
 reg <- ss_registry(); ..g <- opt$method_group
 ids <- reg$method_id[reg$method_group == ..g & reg$needs == ""]
 msel <- if (!is.na(opt$methods)) opt$methods else cfg$methods

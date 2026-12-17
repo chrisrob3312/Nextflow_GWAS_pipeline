@@ -345,6 +345,9 @@ if want local; then
     ok $? "a task record: wall time, peak memory, seed, R version, input hash"
     awk -F'\t' '$1 == "test_stubs" && $2 == "yes" { f = 1 } END { exit !f }' "${R}/record/run.tsv"; ok $? "record/run.tsv says that this run used the test stand-ins"
     [[ -s "${R}/logs/analyse/c00001.b001.engine_A.out" && -s "${R}/logs/analyse/c00001.b001.engine_A.err" ]]; ok $? "one log pair per task, named by the task"
+    has 'engine null cache .*/cache/c00001/b001' "${R}/logs/analyse/c00001.b001.engine_A.err" && has 'engine null cache .*/cache/c00001/b001' "${R}/logs/analyse/c00001.b001.engine_B.err"; ok $? "both engine groups of a dataset use its disk null cache <run>/cache/<cell>/b<BBB>"
+    grep -q 'null_cache=' "${R}/results/c00001/b001/engine_B.results.tsv.gz" 2> /dev/null || zcat "${R}/results/c00001/b001/engine_B.results.tsv.gz" | grep -q 'null_cache='; ok $? "engine rows say where their null came from (null_cache=fit|memory|disk)"
+    [[ -z "$(find "${R}/cache" -name 'engnull_*' 2> /dev/null)" ]] && has 'removed the engine null cache of c00001.b001' "${R}/logs/meta/c00001.b001.err"; ok $? "meta removes the block's engine null cache once every analysis of the block is done"
     # resume with nothing to do: fast, block stages untouched
     n1="$(stat -c %Y "${R}/results/c00001/b001/engine_A.results.tsv.gz")"
     local_env bash "${SUBMIT}" --resume --backend local --out "${R}" > "${O}" 2>&1; rc=$?

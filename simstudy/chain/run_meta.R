@@ -90,6 +90,16 @@ tab <- table(sub(":.*$", "", calls$status))
 ss_log(sprintf("meta %s: %d calls (%s), %d rows -> %s", key, nrow(calls), paste(names(tab), tab, sep = " ", collapse = ", "), nrow(res), out_res))
 ss_mark_done(run, "meta", key, c(out_res, out_calls), list(input_hash = row$input_hash, upstream_fp = upstream_fp, n_calls = nrow(calls), n_ok = sum(calls$status == "ok"), groups_missing = paste(an$method_group[!an_done], collapse = ",")))
 
+# the engine's disk null-model cache of this block is not needed once every analyse task is done
+nc <- ch_null_cache_dir(run, opt$cell_id, opt$block)
+if (all(an_done) && dir.exists(nc) && identical(normalizePath(dirname(dirname(nc))), normalizePath(file.path(run, "cache")))) {
+    f <- list.files(nc, full.names = TRUE, all.files = TRUE, no.. = TRUE)
+    if (all(grepl("^engnull_[0-9a-f]+\\.rds(\\.[0-9]+\\.tmp)?$", basename(f)))) {
+        bytes <- sum(file.size(f)); unlink(f); if (!length(list.files(nc, all.files = TRUE, no.. = TRUE))) unlink(nc, recursive = TRUE)
+        ss_log(sprintf("removed the engine null cache of %s (%d file(s), %s)", key, length(f), format(structure(bytes, class = "object_size"), units = "auto")))
+    } else ss_log("WARN  the engine null cache of ", key, " holds other files; left in place: ", nc)
+}
+
 # keep_data = no: release the haplotype files of a block whose every analysis is done (the dataset can be simulated again)
 if (cfg$keep_data == "no" && all(an_done)) {
     hap <- file.path(ddir, c("hap_true.bin", "hap_obs.bin", "hapdose_obs.bin")); hap <- hap[file.exists(hap)]

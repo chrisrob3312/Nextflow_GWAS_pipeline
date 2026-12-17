@@ -197,5 +197,13 @@ writeLines("x", file.path(d, "_DONE"))
 p <- pend("t6"); ok(!1L %in% rows(p$a, "simulate", NA, 1L) == FALSE && sum(p$a$n_tasks[p$a$stage == "simulate"]) == 8L, "a dataset with later tasks to do stays in every array (its finished simulate task exits at once)")
 ok(identical(ch_tasks_done(run, "simulate", tl$simulate), c(TRUE, rep(FALSE, 7))), "ch_tasks_done is vectorised over a task list")
 
+# the engine's disk null cache of a dataset (run_analyse.R / run_meta.R)
+old_nc <- Sys.getenv("SS_ENGINE_CACHE_DIR", NA)
+Sys.unsetenv("SS_ENGINE_CACHE_DIR"); a1 <- ch_null_cache_setting(run, "c00002", 3L)
+Sys.setenv(SS_ENGINE_CACHE_DIR = "off"); a2 <- ch_null_cache_setting(run, "c00002", 3L)
+Sys.setenv(SS_ENGINE_CACHE_DIR = file.path(run, "elsewhere")); a3 <- ch_null_cache_setting(run, "c00002", 3L)
+if (is.na(old_nc)) Sys.unsetenv("SS_ENGINE_CACHE_DIR") else Sys.setenv(SS_ENGINE_CACHE_DIR = old_nc)
+ok(a1 == file.path(run, "cache", "c00002", "b003") && a2 == "" && a3 == file.path(run, "elsewhere"),
+   "engine null cache: <run>/cache/<cell>/b<BBB> by default, 'off' = memory only, a folder set by hand wins")
 cat(sprintf("\n%d passed, %d failed\n", npass, nfail))
 quit(status = if (nfail) 1L else 0L)
