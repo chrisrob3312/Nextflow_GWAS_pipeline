@@ -4,7 +4,7 @@
 #   design -> grid        ch_read_design(), ch_make_grid()
 #   run directory         ch_config(), ch_tasks(), ch_resources(), ch_stage_resources()
 #   checkpoints           ch_md5(), ch_task_done(), ch_released_path()
-#   timings               ch_read_timing(), ch_scaling(), ch_estimate()
+#   timings               ch_read_timing(), ch_scaling(), ch_estimate(), ch_fit_limits()
 # Nothing here fits a model or draws a random number.
 # ============================================================================
 CH_DIR <- file.path(SS_ROOT, "chain")
@@ -321,6 +321,27 @@ ch_estimate <- function(timing, stage, group, n, k, m, reps, res = ch_resources(
     list(sec = max(20, sec), mem_mb = if (is.finite(mem)) mem else NA_real_, n_exp = sc$n_exp, n_exp_from = sc$n_exp_from)
 }
 
+# --- partition limits (O1) --------------------------------------------------------------------------------------------
+# What a task asks Slurm for, from its estimate: --time = 2 x estimate + 10 min, --mem = 1.5 x estimate (rounded up to
+# 500 MB). Under a partition limit (submit.sh reads sinfo / scontrol, or SLURM_MAX_TIME / SLURM_MAX_MEM_MB of the site
+# file) the request is lowered to the limit as long as the estimate still has a margin: time x 1.25 + 10 min, memory
+# x 1.1. Beyond that the task does not fit and the planner stops before anything is submitted.
+CH_TIME_MARGIN_MIN <- 1.25; CH_MEM_MARGIN_MIN <- 1.1
+ch_request_time <- function(est_sec) max(20L, as.integer(ceiling((2 * est_sec + 600) / 60)))
+ch_request_mem <- function(est_mb) max(2000L, as.integer(ceiling(1.5 * est_mb / 500) * 500))
+ch_time_fits <- function(est_sec, max_min) max_min <= 0 | est_sec * CH_TIME_MARGIN_MIN + 600 <= max_min * 60
+ch_mem_fits <- function(est_mb, max_mb) max_mb <= 0 | is.na(est_mb) | est_mb * CH_MEM_MARGIN_MIN <= max_mb
+# ch_fit_limits(sec_per_rep, mem_mb, reps, max_time_min, max_mem_mb): the replicates per dataset of each cell under the
+# limits (fewer where a task of `reps` replicates would ask for more time than the partition gives; memory does not
+# depend on replicates) and which cells cannot fit even with one replicate. Vectorised over cells.
+ch_fit_limits <- function(sec_per_rep, mem_mb, reps, max_time_min = 0, max_mem_mb = 0) {
+    reps <- as.integer(reps)
+    if (max_time_min > 0) {
+        cap <- floor((max_time_min * 60 - 600) / (2 * sec_per_rep))       # replicates whose request fits in full
+        reps <- as.integer(pmax(1L, pmin(reps, cap)))
+    }
+    list(reps = reps, time_bad = !ch_time_fits(sec_per_rep, max_time_min), mem_bad = !ch_mem_fits(mem_mb, max_mem_mb))
+}
 
 # ch_sweep_factor(reg, sweeps, group, methods): how many times longer an analyse task of this method group runs on a cell
 # that also runs the rule-cutoff sweeps (lib/sweeps.tsv): (method calls + sweep calls) / method calls. It assumes a sweep

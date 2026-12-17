@@ -113,6 +113,14 @@ tiny <- data.table(stage = c("simulate", "analyse", "analyse", "analyse", "analy
 mem10k <- vapply(seq_len(nrow(tiny)), function(i) ch_estimate(tiny, tiny$stage[i], tiny$method_group[i], 10000, 7, if (tiny$stage[i] == "simulate") 3020 else 1020, 2)$mem_mb, 0)
 ok(all(mem10k < 16000) && all(ceiling(1.5 * mem10k / 500) * 500 <= 16000) && mem10k[3] > 714 && mem10k[1] < 2000,
    sprintf("O2: a tiny timing (n 300) scaled to n 10,000: memory %s MB (engine and simulate requests under 16 GB)", paste(round(mem10k), collapse = ", ")))
+# O1: requests and partition limits
+ok(ch_request_time(1800) == 70L && ch_request_mem(1000) == 2000L && ch_request_mem(3000) == 4500L, "ch_request_time / ch_request_mem: 2 x estimate + 10 min, 1.5 x estimate in 500 MB steps")
+fl <- ch_fit_limits(c(1000, 4000, 8000, 20000), c(1000, 1000, 1000, 15000), reps = c(10, 10, 1, 2), max_time_min = 180, max_mem_mb = 16000)
+ok(identical(fl$reps, c(5L, 1L, 1L, 1L)) && identical(fl$time_bad, c(FALSE, FALSE, FALSE, TRUE)) && identical(fl$mem_bad, c(FALSE, FALSE, FALSE, TRUE)),
+   "ch_fit_limits: 3 h -> 5 and 1 replicates per dataset where 10 do not fit; one replicate of 8000 s fits (x 1.25 + 10 min), of 20000 s does not; 15 GB x 1.1 > 16 GB")
+fl0 <- ch_fit_limits(c(1000, 1e6), c(1, 1e6), reps = c(10, 3))
+ok(identical(fl0$reps, c(10L, 3L)) && !any(fl0$time_bad) && !any(fl0$mem_bad), "ch_fit_limits without limits changes nothing")
+ok(is.na(ch_estimate(tt, "analyse", "cmp_r", 4000, 3, 1020, 2)$sec), "ch_estimate: NA for a method group that was not measured (the planner then uses the default)")
 ok(suppressWarnings(fails(ch_read_timing(file.path(tmp, "grid.tsv")))), "a file that is not a timing table is refused")
 reg0 <- ss_registry(); sw0 <- ss_sweeps(); ea <- reg0$method_id[reg0$method_group == "engine_A" & reg0$needs == ""]
 ok(isTRUE(all.equal(ch_sweep_factor(reg0, sw0, "engine_A"), 1 + sum(vapply(sw0$methods, function(p) sum(grepl(p, ea)), 0L)) / length(ea))) && ch_sweep_factor(reg0, sw0, "engine_A") > 1,

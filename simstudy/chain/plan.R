@@ -14,8 +14,16 @@
 # dataset (reps_per_block) are set so that the slowest analysis task of the cell lasts about --target_min minutes, and
 # n_blocks follows so that the cell keeps at least as many replicates as the design asked for. --min_blocks keeps
 # several independent genotype draws per cell. A cell that also runs the rule-cutoff sweeps is counted longer by
-# (method calls + sweep calls) / method calls of each method group: the timing run measures cells without sweeps. Without --timing the design's own block size and the default times of
-# chain/resources.tsv are used.
+# (method calls + sweep calls) / method calls of each method group: the timing run measures cells without sweeps. Without
+# --timing the design's own block size and the default times of chain/resources.tsv are used. The cost model is
+# ch_estimate() of chain_lib.R.
+#
+# Partition limits (--max_time_min, --max_mem_mb; submit.sh reads them from sinfo / scontrol or the site file): no task
+# asks for more. At init a cell whose tasks would be longer than the limit gets fewer replicates per dataset (and more
+# datasets, same replicates in all); a cell where ONE replicate of some task is already too long or too big STOPS the
+# plan, naming the cell and the estimate, before anything is written. At pending each array's --time / --mem is
+# lowered to the limit where its estimate fits with a margin; a fixed SS_TIME_<STAGE> / SS_MEM_<STAGE> above the limit,
+# or a measured task that does not fit, stops it.
 # ============================================================================
 SS_ROOT <- normalizePath(file.path(dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))[1])), ".."))
 source(file.path(SS_ROOT, "lib", "ss_lib.R")); source(file.path(SS_ROOT, "chain", "chain_lib.R"))
@@ -35,6 +43,8 @@ opt <- ss_parse_args(list(
     make_option("--target_min", type = "double", default = 30, help = "init, with --timing: minutes one analysis task should last [%default]"),
     make_option("--min_blocks", type = "integer", default = 5L, help = "init, with --timing: fewest datasets per cell [%default]"),
     make_option("--keep_data", type = "character", default = "", help = "init: yes | no [the design's]"),
+    make_option("--max_time_min", type = "double", default = 0, help = "init, pending: the partition's time limit per job, minutes (0 = none) [%default]"),
+    make_option("--max_mem_mb", type = "double", default = 0, help = "init, pending: the partition's memory per job (node), MB (0 = none) [%default]"),
     make_option("--code_version", type = "character", default = "", help = "init: the file that records the code snapshot's commit (code/VERSION)"),
     make_option("--stamp", type = "character", default = NA, help = "pending: a name for this submission's files"),
     make_option("--stages", type = "character", default = paste(CH_STAGES, collapse = ","), help = "pending: stages to submit [%default]"),
@@ -77,7 +87,10 @@ if (opt$action == "init") {
     sweep_fac <- vapply(setNames(nm = groups), function(gr) ch_sweep_factor(reg, ss_sweeps(), gr, opt$methods), 0)
     cell_fac <- function(gr, ci) ifelse(g$design[ci] %in% sweep_designs, sweep_fac[[gr]], 1)
     # block size from measured times
-    timing <- if (nzchar(opt$timing)) ch_read_timing(opt$timing) else NULL
+    tsrc <- opt$timing
+    tlabel <- if (nzchar(tsrc)) paste("scaled from", tsrc) else "DEFAULT times of chain/resources.tsv, not measured"
+    timing <- if (nzchar(tsrc)) ch_read_timing(tsrc) else NULL
+    if (opt$max_time_min < 0 || opt$max_mem_mb < 0) ss_stop("--max_time_min and --max_mem_mb must be >= 0")
     sizing <- NULL
     if (!is.null(timing) && is.na(opt$grid)) {
         if (opt$target_min <= 0 || opt$min_blocks < 1) ss_stop("--target_min must be > 0 and --min_blocks >= 1")
@@ -90,9 +103,53 @@ if (opt$action == "init") {
         sizing <- data.table(cell_id = g$cell_id, sec_per_replicate = round(per_rep, 1), reps_per_block_design = num("reps_per_block"), n_blocks_design = num("n_blocks"),
                              reps_per_block = reps_new, n_blocks = blocks_new, replicates = reps_new * blocks_new, est_task_min = round(per_rep * reps_new / 60, 1))
         g[, `:=`(reps_per_block = as.character(reps_new), n_blocks = as.character(blocks_new))]
-        ss_fwrite(sizing, file.path(run, "record", "block_sizing.tsv"))
         ss_log(sprintf("block size from %s: replicates per dataset %s (median %g), %d datasets in all; slowest task about %.0f min", opt$timing,
                        paste(range(reps_new), collapse = ".."), stats::median(reps_new), sum(blocks_new), max(sizing$est_task_min)))
+    }
+    # partition limits (O1): per cell, the seconds and MB of one replicate of each block task
+    if (!is.null(timing) && (opt$max_time_min > 0 || opt$max_mem_mb > 0)) {
+        what <- c(list(c("simulate", NA)), lapply(groups, function(gr) c("analyse", gr)), list(c("meta", NA)))
+        ce <- rbindlist(lapply(seq_len(nrow(g)), function(i) rbindlist(lapply(what, function(w) {
+            e <- ch_estimate(timing, w[1], w[2], num("n")[i], num("k_anc")[i], if (w[1] == "simulate") m_all[i] else m_tested[i], 1)
+            data.table(ci = i, cell_id = g$cell_id[i], n = num("n")[i], k_anc = num("k_anc")[i], task = if (is.na(w[2])) w[1] else w[2],
+                       sec = e$sec * (if (w[1] == "analyse") cell_fac(w[2], i) else 1), mem = e$mem_mb) }))))
+        ce <- ce[!is.na(sec)]
+        if (nrow(ce)) {
+            pc <- ce[, .(sec = max(sec), mem = suppressWarnings(max(mem, na.rm = TRUE))), by = .(ci, cell_id)]
+            pc[!is.finite(mem), mem := NA_real_]
+            fl <- ch_fit_limits(pc$sec, pc$mem, num("reps_per_block")[pc$ci], opt$max_time_min, opt$max_mem_mb)
+            bad <- ce[(!ch_time_fits(sec, opt$max_time_min)) | (!ch_mem_fits(mem, opt$max_mem_mb))]
+            if (nrow(bad)) {
+                bad <- bad[order(-sec)]
+                lines <- sprintf("  %s (n %g, K %g) %s: about %.1f h and %.1f GB for ONE replicate", bad$cell_id, bad$n, bad$k_anc, bad$task, bad$sec / 3600, bad$mem / 1024)
+                ss_stop("these tasks do not fit the partition (", if (opt$max_time_min > 0) paste0("time limit ", ch_hms(opt$max_time_min)) else "no time limit", ", ",
+                        if (opt$max_mem_mb > 0) sprintf("memory %.0f MB", opt$max_mem_mb) else "no memory limit", "; a task needs its estimate x ", CH_TIME_MARGIN_MIN,
+                        " + 10 min and memory x ", CH_MEM_MARGIN_MIN, ") even with one replicate per dataset, so nothing was planned or submitted:\n",
+                        paste(utils::head(lines, 20), collapse = "\n"), if (length(lines) > 20) sprintf("\n  ... and %d more", length(lines) - 20) else "",
+                        "\nThe estimates are ", tlabel, ". Use a partition with longer jobs or more memory (SLURM_PARTITION; SLURM_MAX_TIME / SLURM_MAX_MEM_MB ",
+                        "in ~/gwas_site.sh if sinfo reports the wrong limit), leave those cells out (a design without them), or measure them (--timing).")
+            }
+            old <- num("reps_per_block")[pc$ci]; cut <- fl$reps < old
+            if (any(cut)) {
+                if (is.null(sizing)) sizing <- data.table(cell_id = g$cell_id, sec_per_replicate = NA_real_, reps_per_block_design = num("reps_per_block"), n_blocks_design = num("n_blocks"),
+                                                          reps_per_block = NA_real_, n_blocks = NA_real_, replicates = NA_real_, est_task_min = NA_real_)
+                tot <- (num("n_blocks") * num("reps_per_block"))[pc$ci[cut]]
+                data.table::set(g, i = pc$ci[cut], j = "n_blocks", value = as.character(ceiling(tot / fl$reps[cut])))
+                data.table::set(g, i = pc$ci[cut], j = "reps_per_block", value = as.character(fl$reps[cut]))
+                ss_log(sprintf("partition time limit %s: %d cell(s) split into more datasets with fewer replicates each (%s); no task asks for more than the limit",
+                               ch_hms(opt$max_time_min), sum(cut), paste(utils::head(sprintf("%s %d -> %d per dataset", pc$cell_id[cut], as.integer(old[cut]), fl$reps[cut]), 6), collapse = ", ")))
+            }
+            if (!is.null(sizing)) {
+                sizing$limited_by <- ""; sizing$limited_by[pc$ci[cut]] <- "partition time"
+                sizing$sec_per_replicate[pc$ci] <- round(pc$sec, 1)
+            }
+        }
+    }
+    if (!is.null(sizing)) {
+        sizing[, `:=`(reps_per_block = num("reps_per_block"), n_blocks = num("n_blocks"))]
+        sizing[, `:=`(replicates = reps_per_block * n_blocks, est_task_min = round(sec_per_replicate * reps_per_block / 60, 1))]
+        if (!"limited_by" %in% names(sizing)) sizing$limited_by <- ""
+        ss_fwrite(sizing, file.path(run, "record", "block_sizing.tsv"))
     }
     ss_fwrite(g, file.path(run, "grid.tsv")); gt <- ss_read_grid(file.path(run, "grid.tsv"))
     ss_log(sprintf("grid: %d cells, %d datasets", nrow(gt), sum(gt$n_blocks)))
@@ -137,7 +194,8 @@ if (opt$action == "init") {
     stubs <- if (any(grepl("^TEST STUBS", ver))) "yes" else "no"
     cfg <- list(run_dir = normalizePath(run), preset = if (!is.na(opt$preset)) opt$preset else "custom", design = design$path, design_what = design$what, backend = opt$backend,
                 method_groups = paste(groups, collapse = ","), methods = opt$methods, traits = paste(traits, collapse = ","), sweeps = design$sweeps, keep_data = keep_data,
-                smoke_tiny = design$smoke_tiny, seed = gt$seed[1], timing = opt$timing, target_min = opt$target_min, min_blocks = opt$min_blocks,
+                smoke_tiny = design$smoke_tiny, seed = gt$seed[1], timing = tsrc,
+                target_min = opt$target_min, min_blocks = opt$min_blocks, max_time_min = opt$max_time_min, max_mem_mb = opt$max_mem_mb,
                 cells = nrow(gt), blocks = nrow(blocks), tasks_simulate = nrow(t_sim), tasks_analyse = nrow(t_an), tasks_meta = nrow(t_meta))
     ss_write_kv(cfg, file.path(run, "config.tsv"))
     ss_write_kv(list(run_id = paste0(basename(normalizePath(run)), "_", format(Sys.time(), "%Y%m%d_%H%M%S")), code_commit = commit, code_dirty = dirty, test_stubs = stubs,
@@ -147,8 +205,9 @@ if (opt$action == "init") {
     ss_fwrite(ss_software_table(reg$requires), file.path(run, "record", "software.tsv"))
     ss_fwrite(rbindlist(lapply(sort(unique(gt$k_anc)), function(k) cbind(K = k, ss_applicability_matrix(reg, K = k)))), file.path(run, "record", "applicability.tsv"))
     cpu_h <- sum(t_sim$est_sec * t_sim$cpus, t_an$est_sec * t_an$cpus, t_meta$est_sec * t_meta$cpus) / 3600
-    ss_log(sprintf("tasks: simulate %d, analyse %d (%s), meta %d; about %.0f CPU-hours (%s)", nrow(t_sim), nrow(t_an), paste(groups, collapse = ", "), nrow(t_meta), cpu_h,
-                   if (is.null(timing)) "DEFAULT times of chain/resources.tsv, not measured" else paste("scaled from", opt$timing)))
+    all_t <- rbind(t_sim, t_an, t_meta); slow <- all_t[which.max(all_t$est_sec)]
+    ss_log(sprintf("tasks: simulate %d, analyse %d (%s), meta %d; about %.0f CPU-hours, slowest task %s about %.1f h (%s)", nrow(t_sim), nrow(t_an), paste(groups, collapse = ", "),
+                   nrow(t_meta), cpu_h, slow$task_key, slow$est_sec / 3600, tlabel))
     quit(status = 0)
 }
 
@@ -187,12 +246,31 @@ if (opt$action == "pending") {
     }
     chunks <- split(brow, ceiling(seq_along(brow) / opt$array_max))
     rows <- list(); add <- function(...) rows[[length(rows) + 1L]] <<- data.table(...)
+    if (opt$max_time_min < 0 || opt$max_mem_mb < 0) ss_stop("--max_time_min and --max_mem_mb must be >= 0")
+    over <- character(0); notes <- character(0)
     limits <- function(stage, group, tasks) {            # cpus, memory (MB), time (min) of one job or array
         r <- ch_stage_resources(stage, group, res)
         est <- suppressWarnings(max(tasks$est_sec, na.rm = TRUE)); mem <- suppressWarnings(max(tasks$est_mem_mb, na.rm = TRUE))
-        measured <- nzchar(cfg$timing) && stage %in% CH_BLOCK_STAGES
-        time_min <- if (r$time_fixed || !measured || !is.finite(est)) r$time_min else max(20L, as.integer(ceiling((2 * est + 600) / 60)))
-        mem_mb <- if (r$mem_fixed || !measured || !is.finite(mem)) r$mem_mb else max(2000L, as.integer(ceiling(1.5 * mem / 500) * 500))
+        measured <- !is.null(cfg$timing) && nzchar(cfg$timing) && stage %in% CH_BLOCK_STAGES
+        time_min <- if (r$time_fixed || !measured || !is.finite(est)) r$time_min else ch_request_time(est)
+        mem_mb <- if (r$mem_fixed || !measured || !is.finite(mem)) r$mem_mb else ch_request_mem(mem)
+        what <- paste0(stage, if (!is.na(group)) paste0(" / ", group) else "")
+        worst <- if (nrow(tasks) && any(is.finite(tasks$est_sec))) tasks$task_key[which.max(tasks$est_sec)] else stage
+        # partition limits (O1): never ask for more than the partition gives
+        if (opt$max_time_min > 0 && time_min > opt$max_time_min) {
+            if (r$time_fixed) over <<- c(over, sprintf("%s: SS_TIME_%s asks for %s, the partition gives %s (lower SS_TIME_%s)", what, toupper(stage), ch_hms(time_min), ch_hms(opt$max_time_min), toupper(stage)))
+            else if (measured && is.finite(est)) {
+                if (ch_time_fits(est, opt$max_time_min)) time_min <- as.integer(opt$max_time_min)
+                else over <<- c(over, sprintf("%s: task %s is estimated at %.1f h, too long for the partition's %s (estimate x %g + 10 min must fit)", what, worst, est / 3600, ch_hms(opt$max_time_min), CH_TIME_MARGIN_MIN))
+            } else { notes <<- c(notes, sprintf("%s: default --time %s lowered to the partition's %s (not measured)", what, ch_hms(time_min), ch_hms(opt$max_time_min))); time_min <- as.integer(opt$max_time_min) }
+        }
+        if (opt$max_mem_mb > 0 && mem_mb > opt$max_mem_mb) {
+            if (r$mem_fixed) over <<- c(over, sprintf("%s: SS_MEM_%s asks for %d MB, the partition gives %.0f MB (lower SS_MEM_%s)", what, toupper(stage), as.integer(mem_mb), opt$max_mem_mb, toupper(stage)))
+            else if (measured && is.finite(mem)) {
+                if (ch_mem_fits(mem, opt$max_mem_mb)) mem_mb <- as.integer(opt$max_mem_mb)
+                else over <<- c(over, sprintf("%s: task %s is estimated at %.0f MB, more than the partition's %.0f MB (estimate x %g must fit)", what, worst, mem, opt$max_mem_mb, CH_MEM_MARGIN_MIN))
+            } else { notes <<- c(notes, sprintf("%s: default --mem %d MB lowered to the partition's %.0f MB (not measured)", what, as.integer(mem_mb), opt$max_mem_mb)); mem_mb <- as.integer(opt$max_mem_mb) }
+        }
         list(cpus = r$cpus, mem_mb = mem_mb, time_min = time_min)
     }
     # smoke runs once per run; summarise, report and collect run again whenever they are submitted (their inputs grew)
@@ -213,6 +291,10 @@ if (opt$action == "pending") {
         if ("meta" %in% stages) wr("meta", NA_character_)
     }
     for (st in c("summarise", "report", "collect")) one(st)
+    if (length(over)) ss_stop("the partition's limits are smaller than these jobs need, so nothing was submitted:\n  ", paste(unique(over), collapse = "\n  "),
+                              "\nUse a partition with longer jobs or more memory (SLURM_PARTITION; SLURM_MAX_TIME / SLURM_MAX_MEM_MB in ~/gwas_site.sh if sinfo ",
+                              "reports the wrong limit), or plan the run again under the limit (a new --out: init splits replicates to fit).")
+    for (nt in unique(notes)) ss_log("NOTE: ", nt)
     out <- if (length(rows)) rbindlist(rows) else data.table(stage = character(0), method_group = character(0), chunk = integer(0), rows_file = character(0), n_tasks = integer(0),
                                                              cpus = integer(0), mem_mb = integer(0), time_min = integer(0), est_sec_max = numeric(0))
     ss_fwrite(out, file.path(pdir, paste0(opt$stamp, ".arrays.tsv")))

@@ -1,0 +1,11 @@
+#!/bin/bash
+# TEST STUB of sinfo (tests/chain): "-o %l" prints the partition's time limit (SS_STUB_MAXTIME, default infinite);
+# "-o %m" prints node memory in MB (SS_STUB_NODEMEM, default "512000"; several values: one line each).
+# SS_STUB_SINFO_FAIL=1: exits 1, as sinfo does for a partition or controller it cannot reach.
+set -euo pipefail
+if [[ "${SS_STUB_SINFO_FAIL:-0}" == 1 ]]; then echo "sinfo: error: (stub) unable to contact slurm controller" >&2; exit 1; fi
+case "$*" in
+    *%l*) echo "${SS_STUB_MAXTIME:-infinite}" ;;
+    *%m*) tr ' ' '\n' <<< "${SS_STUB_NODEMEM:-512000}" ;;
+    *) echo "sinfo stub: unexpected arguments: $*" >&2; exit 1 ;;
+esac

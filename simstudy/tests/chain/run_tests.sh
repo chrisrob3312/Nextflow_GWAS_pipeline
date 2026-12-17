@@ -72,7 +72,7 @@ fi
 # ----------------------------------------------------------------------------------------------------------------------
 if want cli; then
     echo "== cli"
-    for f in chain/submit.sh chain/submit_chain.sh chain/stage.sh chain/status.sh chain/smoke_tests.sh tests/chain/run_tests.sh tests/chain/stubs/bin/sbatch tests/chain/stubs/bin/squeue tests/chain/stubs/bin/sacctmgr tests/chain/stubs/bin/scontrol tests/chain/stubs/bin/sacct; do
+    for f in chain/submit.sh chain/submit_chain.sh chain/stage.sh chain/status.sh chain/smoke_tests.sh tests/chain/run_tests.sh tests/chain/stubs/bin/sbatch tests/chain/stubs/bin/squeue tests/chain/stubs/bin/sacctmgr tests/chain/stubs/bin/scontrol tests/chain/stubs/bin/sacct tests/chain/stubs/bin/sinfo; do
         check "bash -n ${f}" bash -n "${SSDIR}/${f}"
     done
     if command -v shellcheck > /dev/null 2>&1; then
@@ -181,6 +181,34 @@ if want dry; then
     [[ "${rc}" == 0 ]] && has 'block size from' "${D}"; ok $? "--timing: the block size is set from the measured times"
     # 1500 s per replicate -> 1 replicate per dataset, 4 datasets per cell = 16 tasks; time = 2 x 1500 s + 10 min = 60 min; memory 1.5 x 3906 MB -> 6000
     line 3 | grep -q -- 'ss_engine_A' && line 3 | grep -q -- '--array=1-16%50' && line 3 | grep -q -- '--time=3:49:00' && line 3 | grep -q -- '--mem=6000M'; ok $? "--timing: 1500 s per replicate -> 1 replicate per dataset (16 tasks); --time 3:49:00 = twice the slowest task (the centre cell with its sweeps, 1500 s x 83/19) + 10 min; --mem 6000M"
+    # O1: partition limits. The planner never asks for more than the partition gives; it splits replicates where that
+    # makes a task fit, and stops, naming the cell, where one replicate does not fit.
+    tdry() { slurm_env "${S}" "$@" bash "${SUBMIT}" --preset tiny --dry_run --method_groups engine_A --timing "${W}/timing.tsv" --target_min 30 --min_blocks 1 --out "${W}/run_dry" > "${D}" 2>&1; }
+    maxtime() { grep -E '^\[DRY-RUN\] sbatch' "${D}" | grep -oE -- '--time=[0-9]+:[0-9]+:[0-9]+' | sed 's/--time=//' | awk -F: '{ m = $1 * 60 + $2; if (m > x) x = m } END { print x + 0 }'; }
+    tdry SS_STUB_MAXTIME=3:00:00; rc=$?; grep -E '^\[DRY-RUN\] sbatch' "${D}" > "${W}/dry.lines"
+    [[ "${rc}" == 0 ]] && has 'Partition limits: time 3:00:00 per job \(sinfo\)' "${D}" && [[ "$(maxtime)" == 180 ]] && line 3 | grep -q -- '--time=3:00:00'; ok $? "O1: sinfo time limit 3:00:00: no job asks for more; engine_A (estimate 3:49:00, fits with the margin) asks for 3:00:00"
+    has 'NOTE: summarise: default --time 8:00:00 lowered' "${D}"; ok $? "O1: a stage without a measurement keeps its default time only up to the limit, and says so"
+    tdry SS_STUB_MAXTIME=1:30:00; rc=$?
+    [[ "${rc}" != 0 ]] && has 'do not fit the partition' "${D}" && has 'c00001 \(n 300, K 3\) engine_A: about 1.8 h' "${D}" && ! has '^\[DRY-RUN\] sbatch' "${D}"; ok $? "O1: time limit 1:30:00: STOP before any sbatch, naming the cell, the method group and the estimate of one replicate"
+    tdry SS_STUB_MAXTIME=4-00:00:00 SS_STUB_MAXMEMPERNODE=4000; rc=$?
+    [[ "${rc}" != 0 ]] && has 'memory 4000 MB' "${D}" && has 'engine_A: about .* and 3.8 GB for ONE replicate' "${D}" && ! has '^\[DRY-RUN\] sbatch' "${D}"; ok $? "O1: scontrol MaxMemPerNode 4000 MB < 1.1 x the 3906 MB estimate: STOP before any sbatch"
+    tdry SS_STUB_MAXTIME=4-00:00:00 SS_STUB_MAXMEMPERNODE=4500; rc=$?; grep -E '^\[DRY-RUN\] sbatch' "${D}" > "${W}/dry.lines"
+    [[ "${rc}" == 0 ]] && has 'memory 4500 MB per job \(scontrol MaxMemPerNode\)' "${D}" && line 3 | grep -q -- '--mem=4500M' && ! grep -qE -- '--mem=([5-9][0-9]{3}|[0-9]{5,})M' "${W}/dry.lines"; ok $? "O1: MaxMemPerNode 4500 MB: engine_A asks for 4500M, not 6000M; no job asks for more"
+    tdry SS_STUB_MAXTIME=infinite SS_STUB_NODEMEM="64000 128000+"; grep -E '^\[DRY-RUN\] sbatch' "${D}" > "${W}/dry.lines"
+    has 'memory 128000 MB per job \(sinfo' "${D}" && line 3 | grep -q -- '--time=3:49:00'; ok $? "O1: no MaxMemPerNode: the largest node of sinfo %m (128000+ read as 128000); an infinite time limit changes nothing"
+    slurm_env "${S}" SS_STUB_SINFO_FAIL=1 bash "${SUBMIT}" --preset tiny --dry_run --out "${W}/run_dry" > "${D}" 2>&1; rc=$?
+    [[ "${rc}" == 1 ]] && has 'STOP: sinfo could not report partition stubpart' "${D}" && ! has '^\[DRY-RUN\] sbatch' "${D}"; ok $? "O1: sinfo failing is a STOP (its limit is unknown), not a silent pass"
+    cp "${W}/home/gwas_site.sh" "${W}/site_saved.sh"; printf 'export SLURM_MAX_TIME=0-03:00\nexport SLURM_MAX_MEM_MB=5000\n' >> "${W}/home/gwas_site.sh"
+    tdry SS_STUB_MAXTIME=4-00:00:00; rc=$?; grep -E '^\[DRY-RUN\] sbatch' "${D}" > "${W}/dry.lines"
+    cp "${W}/site_saved.sh" "${W}/home/gwas_site.sh"
+    [[ "${rc}" == 0 ]] && has 'time 3:00:00 per job \(SLURM_MAX_TIME of' "${D}" && has 'memory 5000 MB per job \(SLURM_MAX_MEM_MB of' "${D}" && [[ "$(maxtime)" == 180 ]] && line 3 | grep -q -- '--mem=5000M'; ok $? "O1: SLURM_MAX_TIME / SLURM_MAX_MEM_MB of the site file (0-03:00 = 3 h) replace what sinfo reports"
+    SS_TIME_ANALYSE=5:00:00 slurm_env "${S}" SS_STUB_MAXTIME=4:00:00 bash "${SUBMIT}" --preset tiny --dry_run --out "${W}/run_dry" > "${D}" 2>&1; rc=$?
+    [[ "${rc}" != 0 ]] && has 'SS_TIME_ANALYSE asks for 5:00:00, the partition gives 4:00:00' "${D}" && ! has '^\[DRY-RUN\] sbatch' "${D}"; ok $? "O1: SS_TIME_ANALYSE above the partition limit: STOP naming the variable"
+    slurm_env "${S}" SS_STUB_MAXTIME=3:00:00 bash "${SUBMIT}" --preset tiny --dry_run --out "${W}/run_dry" > "${D}" 2>&1; rc=$?
+    [[ "${rc}" == 0 ]] && [[ "$(maxtime)" == 180 ]] && has 'NOTE: analyse / cmp_ext: default --time 6:00:00 lowered' "${D}"; ok $? "O1: without timings: the default times are lowered to the limit with a NOTE"
+    # a task of 4 replicates (--target_min 600) does not fit 3 hours (2 x 4 x 1500 s + 10 min); 3 replicates do -> 2 datasets
+    slurm_env "${S}" SS_STUB_MAXTIME=3:00:00 bash "${SUBMIT}" --preset tiny --dry_run --method_groups engine_A --timing "${W}/timing.tsv" --target_min 600 --min_blocks 1 --out "${W}/run_dry" > "${D}" 2>&1; rc=$?
+    [[ "${rc}" == 0 ]] && has 'split into more datasets with fewer replicates each .*c00002 4 -> 3 per dataset' "${D}" && [[ "$(maxtime)" -le 180 ]]; ok $? "O1: a cell whose task would exceed the limit is split: 4 replicates per dataset -> 3 (2 datasets), same replicates in all"
     [[ ! -e "${S}/sbatch.log" && ! -e "${W}/run_dry" ]]; ok $? "after every dry run: still nothing submitted, nothing created"
 fi
 

@@ -106,7 +106,7 @@ With `--timing <record/timing.tsv>`:
 - The number of datasets follows, so the cell keeps at least the replicates the design asked for.
   `--min_blocks` (default 5) keeps several independent genotype draws per cell.
 - Each array's `--time` is twice the longest estimate plus 10 minutes; `--mem` is 1.5 times the largest
-  estimated peak (in 500 MB steps).
+  estimated peak (in 500 MB steps), both never more than the partition allows (below).
 - A cell that also runs the rule-cutoff sweeps (the centre and the special cells in `stage1`) is counted
   longer: (method calls + sweep calls) / method calls of its method group, about 4.4 for the engine groups.
   This assumes a sweep call costs what the method's own call costs; the timing run has no sweeps.
@@ -133,6 +133,22 @@ From the measured task of the same stage and method group nearest in people and 
   scales to the 35 to 43 h measured for one n 10,000 smoke task of two replicates), `m_exp` 0.5;
   `cmp_r` 1.5, `cmp_ext` 1.2; `simulate` and `meta` 1 and 1. They are rough: a site's own smoke run
   (`--timing <smoke run>/record/timing.tsv`) replaces them.
+
+### Partition limits
+
+`submit.sh` reads the partition's limits and the planner never asks for more:
+
+- time per job: `sinfo -h -p $SLURM_PARTITION -o %l`; memory per job: `MaxMemPerNode` of
+  `scontrol show partition`, else the largest node of `sinfo -o %m`. `SLURM_MAX_TIME` (minutes, `H:MM:SS`,
+  `D-HH:MM:SS`) and `SLURM_MAX_MEM_MB` in `~/gwas_site.sh` replace them. If `sinfo` fails, it stops.
+- At planning, a cell whose task would ask for more time than the limit gets fewer replicates per dataset and
+  more datasets (the same replicates in all; `record/block_sizing.tsv`, column `limited_by`).
+- A cell where ONE replicate of some task does not fit (estimate x 1.25 + 10 min over the time limit, or
+  estimate x 1.1 over the memory) stops the run before anything is submitted. The message names each such
+  cell, its people and backgrounds, the method group and the estimate.
+- At submission each array's request is lowered to the limit when its estimate fits with that margin. A fixed
+  `SS_TIME_<STAGE>` / `SS_MEM_<STAGE>` above the limit stops it; a default time or memory (nothing measured) is
+  lowered to the limit with a NOTE.
 
 ## Checkpoints and resume
 

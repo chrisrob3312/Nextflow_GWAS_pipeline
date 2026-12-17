@@ -33,15 +33,20 @@
 # Environment: SS_THROTTLE (array tasks running at once per array, default 50), SS_EXT_THREADS (cpus of a cmp_ext task,
 # default 4), SS_CPUS_<GROUP>, SS_TIME_<STAGE> (minutes or H:MM:SS), SS_MEM_<STAGE> (MB, or 8G), SS_ENV_<GROUP> (conda env
 # name of a method group), SS_TOOL_<NAME> (a comparator program's path). Put them in ~/gwas_site.sh to keep them.
+# SLURM_MAX_TIME (minutes, H:MM:SS or D-HH:MM:SS) and SLURM_MAX_MEM_MB replace the partition limits sinfo / scontrol report.
 #
 # What it does, in order
 #   1. sources ~/gwas_site.sh and stops, naming it, if a variable it needs is missing (SLURM_PARTITION, SLURM_ACCOUNT,
 #      GWAS_SCRATCH, GWAS_ENVS_DIR, GWAS_CONDA_MODULE; --backend local needs only --out or GWAS_SCRATCH);
-#   2. copies simstudy/, bin/, envs.tsv and envs/ into <run>/code and runs ONLY from that copy;
-#   3. plans the run (chain/plan.R): grid.tsv, tasks/<stage>.tsv, config.tsv, record/run.tsv, software.tsv,
-#      applicability.tsv; with --resume, reads the done markers and lists what is missing;
-#   4. checks the site's per-user submit limit against what it would queue and STOPS before submitting if it does not fit;
-#   5. submits, every array throttled (%SS_THROTTLE) and split identically at the site's MaxArraySize:
+#   2. reads the partition's limits (time per job: sinfo %l; memory: scontrol MaxMemPerNode, else the largest node of
+#      sinfo %m; SLURM_MAX_TIME / SLURM_MAX_MEM_MB of the site file replace them) and STOPS if sinfo fails;
+#   3. copies simstudy/, bin/, envs.tsv and envs/ into <run>/code and runs ONLY from that copy;
+#   4. plans the run (chain/plan.R): grid.tsv, tasks/<stage>.tsv, config.tsv, record/run.tsv, software.tsv,
+#      applicability.tsv; with --resume, reads the done markers and lists what is missing. No job asks for more than
+#      the partition's limits: cells whose tasks would run longer get fewer replicates per dataset; a cell where ONE
+#      replicate does not fit STOPS the run before anything is submitted, naming the cell and the estimate;
+#   5. checks the site's per-user submit limit against what it would queue and STOPS before submitting if it does not fit;
+#   6. submits, every array throttled (%SS_THROTTLE) and split identically at the site's MaxArraySize:
 #        smoke                               one job: the tests and the tiny design end to end
 #        simulate   array, cell x block      --dependency=afterok:smoke
 #        analyse    one array per method group, same task order   --dependency=aftercorr:simulate (task i waits for dataset i)
@@ -50,7 +55,7 @@
 #        report     one job                  --dependency=afterok:summarise
 #        collect    one job, the last        --dependency=afterany:<every job>: failure table, timings, status; mail END / FAIL
 #      Every job id goes to <run>/record/JOBS. If sbatch refuses a job it stops there and prints the scancel line;
-#   6. prints the job ids, the run directory and where the results will be.
+#   7. prints the job ids, the run directory and where the results will be.
 # ============================================================================
 set -Eeuo pipefail
 # shellcheck disable=SC2154  # rc is set inside the trap itself
@@ -86,7 +91,7 @@ while [[ $# -gt 0 ]]; do
         __seed) SEED="${2:?--seed needs a number}"; shift ;;
         __keep_data) KEEP_DATA="${2:?--keep_data needs yes or no}"; shift ;;
         __mail_user) MAIL_TO="${2:?--mail_user needs an address}"; shift ;;
-        -h|__help) sed -n '2,53p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -h|__help) sed -n '2,58p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) echo "ERROR: unknown option '$1' (see --help)" >&2; exit 2 ;;
     esac
     shift
@@ -143,6 +148,60 @@ case "${OUT}" in /*) ;; *) OUT="$(pwd)/${OUT}" ;; esac
 [[ -z "${TIMING}" ]] || case "${TIMING}" in /*) ;; *) TIMING="$(pwd)/${TIMING}" ;; esac
 [[ -z "${DESIGN}" ]] || case "${DESIGN}" in /*) ;; *) DESIGN="$(pwd)/${DESIGN}" ;; esac
 CODE="${OUT}/code"
+
+# ---------------------------------------------------------------------------
+# 2. Partition limits (O1): the planner never asks for more than these
+# ---------------------------------------------------------------------------
+# slurm_minutes VALUE: a Slurm time (minutes, MM:SS, H:MM:SS, D-H, D-H:MM, D-H:MM:SS) in whole minutes, rounded down;
+# 0 for infinite / UNLIMITED; exit 1 when it is not a time
+slurm_minutes() {
+    local v="$1" d=0 h=0 m=0 s=0 a b c rest x
+    case "${v,,}" in ""|infinite|unlimited|n/a) echo 0; return 0 ;; esac
+    if [[ "${v}" == *-* ]]; then
+        d="${v%%-*}"; rest="${v#*-}"; IFS=: read -r a b c <<< "${rest}"; h="${a:-0}"; m="${b:-0}"; s="${c:-0}"
+    else
+        IFS=: read -r a b c <<< "${v}"
+        if [[ -n "${c}" ]]; then h="${a}"; m="${b}"; s="${c}"; elif [[ -n "${b}" ]]; then m="${a}"; s="${b}"; else m="${a}"; fi
+    fi
+    for x in "${d}" "${h}" "${m}" "${s}"; do [[ "${x}" =~ ^[0-9]+$ ]] || return 1; done
+    echo $(( 10#${d} * 1440 + 10#${h} * 60 + 10#${m} ))
+}
+MAX_TIME_MIN=0; MAX_MEM_MB=0; TIME_FROM="none (--backend local)"; MEM_FROM="none (--backend local)"
+if [[ "${BACKEND}" == slurm ]]; then
+    if [[ -n "${SLURM_MAX_TIME:-}" ]]; then
+        MAX_TIME_MIN="$(slurm_minutes "${SLURM_MAX_TIME}")" || { echo "STOP: SLURM_MAX_TIME=${SLURM_MAX_TIME} (${SITE}) is not a time: minutes, H:MM:SS or D-HH:MM:SS" >&2; exit 1; }
+        TIME_FROM="SLURM_MAX_TIME of ${SITE}"
+    elif command -v sinfo > /dev/null 2>&1; then
+        if ! t="$(sinfo -h -p "${SLURM_PARTITION}" -o '%l')"; then
+            echo "STOP: sinfo could not report partition ${SLURM_PARTITION} (its message is above), so its time limit is unknown. Nothing was submitted." >&2
+            echo "      Check SLURM_PARTITION, or set SLURM_MAX_TIME (e.g. 2-00:00:00) in ${SITE}." >&2; exit 1
+        fi
+        t="$(awk 'NF { print $1; exit }' <<< "${t}")"
+        [[ -n "${t}" ]] || { echo "STOP: sinfo knows no partition ${SLURM_PARTITION}. Check SLURM_PARTITION in ${SITE}. Nothing was submitted." >&2; exit 1; }
+        MAX_TIME_MIN="$(slurm_minutes "${t}")" || { echo "STOP: sinfo gave the time limit of ${SLURM_PARTITION} as '${t}', which is not a time; set SLURM_MAX_TIME in ${SITE}" >&2; exit 1; }
+        TIME_FROM="sinfo"
+    else
+        TIME_FROM="not checked (no sinfo here; SLURM_MAX_TIME in ${SITE} sets it)"
+    fi
+    if [[ -n "${SLURM_MAX_MEM_MB:-}" ]]; then
+        [[ "${SLURM_MAX_MEM_MB}" =~ ^[0-9]+$ ]] || { echo "STOP: SLURM_MAX_MEM_MB=${SLURM_MAX_MEM_MB} (${SITE}) must be a whole number of MB" >&2; exit 1; }
+        MAX_MEM_MB="${SLURM_MAX_MEM_MB}"; MEM_FROM="SLURM_MAX_MEM_MB of ${SITE}"
+    else
+        mm=""
+        if command -v scontrol > /dev/null 2>&1; then
+            if ! pinfo="$(scontrol show partition "${SLURM_PARTITION}")"; then echo "STOP: scontrol show partition ${SLURM_PARTITION} failed (its message is above). Nothing was submitted." >&2; exit 1; fi
+            mm="$(tr ' ' '\n' <<< "${pinfo}" | awk -F= '$1 == "MaxMemPerNode" { print $2; exit }')"
+            if [[ "${mm}" =~ ^[0-9]+$ ]]; then MAX_MEM_MB="${mm}"; MEM_FROM="scontrol MaxMemPerNode"; else mm=""; fi
+        fi
+        if [[ -z "${mm}" ]] && command -v sinfo > /dev/null 2>&1; then
+            if ! nm="$(sinfo -h -p "${SLURM_PARTITION}" -o '%m')"; then echo "STOP: sinfo could not report the node memory of ${SLURM_PARTITION} (its message is above). Nothing was submitted." >&2; exit 1; fi
+            nm="$(tr -d '+' <<< "${nm}" | awk '$1 ~ /^[0-9]+$/ && $1 > m { m = $1 } END { if (m) print m }')"
+            if [[ -n "${nm}" ]]; then MAX_MEM_MB="${nm}"; MEM_FROM="sinfo (the largest node of the partition)"; else MEM_FROM="not reported by sinfo"; fi
+        elif [[ -z "${mm}" ]]; then MEM_FROM="not checked (no sinfo here; SLURM_MAX_MEM_MB in ${SITE} sets it)"; fi
+    fi
+    echo "Partition limits: time $( (( MAX_TIME_MIN > 0 )) && printf '%d:%02d:00' $(( MAX_TIME_MIN / 60 )) $(( MAX_TIME_MIN % 60 )) || echo none) per job (${TIME_FROM}); memory $( (( MAX_MEM_MB > 0 )) && echo "${MAX_MEM_MB} MB" || echo none) per job (${MEM_FROM})"
+fi
+LIMIT_ARGS=(--max_time_min "${MAX_TIME_MIN}" --max_mem_mb "${MAX_MEM_MB}")
 
 # R for the planning: the pinned gwas-r env when it is installed (as every job uses), else an Rscript on PATH.
 # SS_ACTIVATE=0 (the smoke job's tiny run, the tests) keeps whatever R is already on PATH.
@@ -249,7 +308,7 @@ else
     if [[ -s "${OUT}/config.tsv" ]]; then
         echo "STOP: ${OUT} already holds a run (config.tsv). Use --resume to finish it, or --out <new directory>." >&2; exit 1
     fi
-    INIT=(--action init --backend "${BACKEND}" --target_min "${TARGET_MIN}" --min_blocks "${MIN_BLOCKS}")
+    INIT=(--action init --backend "${BACKEND}" --target_min "${TARGET_MIN}" --min_blocks "${MIN_BLOCKS}" "${LIMIT_ARGS[@]}")
     if [[ -n "${PRESET}" ]]; then INIT+=(--preset "${PRESET}"); else INIT+=(--design "${DESIGN}"); fi
     [[ -z "${SEED}" ]] || INIT+=(--seed "${SEED}")
     [[ -z "${GROUPS_SEL}" ]] || INIT+=(--method_groups "${GROUPS_SEL}")
@@ -297,7 +356,7 @@ if [[ "${BACKEND}" == slurm ]] && command -v scontrol > /dev/null 2>&1; then
     [[ "$m" =~ ^[0-9]+$ ]] && (( m > 1 )) && ARRAY_MAX=$(( m - 1 ))
 fi
 [[ "${BACKEND}" == slurm ]] || ARRAY_MAX=1000000
-PEND_OUT="$(Rscript "${PLAN_CODE}/simstudy/chain/plan.R" --action pending --run_dir "${PLAN_RUN}" --stamp "${STAMP}" --stages "${STAGES}" --max_tasks "${MAX_TASKS}" --array_max "${ARRAY_MAX}")"
+PEND_OUT="$(Rscript "${PLAN_CODE}/simstudy/chain/plan.R" --action pending --run_dir "${PLAN_RUN}" --stamp "${STAMP}" --stages "${STAGES}" --max_tasks "${MAX_TASKS}" --array_max "${ARRAY_MAX}" "${LIMIT_ARGS[@]}")"
 PEND_LINE="$(grep '^PENDING' <<< "${PEND_OUT}")"
 BLOCKS_NOW="$(sed 's/.*blocks_now=\([0-9]*\).*/\1/' <<< "${PEND_LINE}")"
 ARRAY_TASKS="$(sed 's/.*array_tasks=\([0-9]*\).*/\1/' <<< "${PEND_LINE}")"; N_JOBS="$(sed 's/.*jobs=\([0-9]*\).*/\1/' <<< "${PEND_LINE}")"; HELD="$(sed 's/.*held=\([0-9]*\).*/\1/' <<< "${PEND_LINE}")"
