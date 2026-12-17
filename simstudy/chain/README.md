@@ -107,6 +107,9 @@ With `--timing <record/timing.tsv>`:
   `--min_blocks` (default 5) keeps several independent genotype draws per cell.
 - Each array's `--time` is twice the longest estimate plus 10 minutes; `--mem` is 1.5 times the largest
   measured peak, scaled by people x variants.
+- A cell that also runs the rule-cutoff sweeps (the centre and the special cells in `stage1`) is counted
+  longer: (method calls + sweep calls) / method calls of its method group, about 4.4 for the engine groups.
+  This assumes a sweep call costs what the method's own call costs; the timing run has no sweeps.
 - The choice per cell is written to `record/block_sizing.tsv`.
 - Without `--timing`, the design's block size and the defaults of `resources.tsv` are used, and the log says
   the times are defaults, not measurements.

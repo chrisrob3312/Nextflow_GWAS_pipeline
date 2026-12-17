@@ -13,7 +13,8 @@
 # Block size from measured times (--timing, the record/timing.tsv of a smoke run): for every cell the replicates per
 # dataset (reps_per_block) are set so that the slowest analysis task of the cell lasts about --target_min minutes, and
 # n_blocks follows so that the cell keeps at least as many replicates as the design asked for. --min_blocks keeps
-# several independent genotype draws per cell. Without --timing the design's own block size and the default times of
+# several independent genotype draws per cell. A cell that also runs the rule-cutoff sweeps is counted longer by
+# (method calls + sweep calls) / method calls of each method group: the timing run measures cells without sweeps. Without --timing the design's own block size and the default times of
 # chain/resources.tsv are used.
 # ============================================================================
 SS_ROOT <- normalizePath(file.path(dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))[1])), ".."))
@@ -71,13 +72,17 @@ if (opt$action == "init") {
     num <- function(col) as.numeric(g[[col]])
     m_tested <- num("m_null") + num("n_causal"); m_all <- m_tested + num("m_bg")
 
+    # cells that also run the rule-cutoff sweeps take longer: (method calls + sweep calls) / method calls, per method group
+    sweep_designs <- setdiff(sp(design$sweeps), "none")
+    sweep_fac <- vapply(setNames(nm = groups), function(gr) ch_sweep_factor(reg, ss_sweeps(), gr, opt$methods), 0)
+    cell_fac <- function(gr, ci) ifelse(g$design[ci] %in% sweep_designs, sweep_fac[[gr]], 1)
     # block size from measured times
     timing <- if (nzchar(opt$timing)) ch_read_timing(opt$timing) else NULL
     sizing <- NULL
     if (!is.null(timing) && is.na(opt$grid)) {
         if (opt$target_min <= 0 || opt$min_blocks < 1) ss_stop("--target_min must be > 0 and --min_blocks >= 1")
         total <- num("n_blocks") * num("reps_per_block")
-        per_rep <- vapply(seq_len(nrow(g)), function(i) { e <- vapply(groups, function(gr) ch_estimate(timing, "analyse", gr, num("n")[i], num("k_anc")[i], m_tested[i], 1)$sec, 0)
+        per_rep <- vapply(seq_len(nrow(g)), function(i) { e <- vapply(groups, function(gr) ch_estimate(timing, "analyse", gr, num("n")[i], num("k_anc")[i], m_tested[i], 1)$sec * cell_fac(gr, i), 0)
             if (all(is.na(e))) NA_real_ else max(e, na.rm = TRUE) }, 0)
         if (anyNA(per_rep)) ss_stop(opt$timing, " has no analyse task of the planned method groups (", paste(groups, collapse = ", "), "): it cannot size the blocks")
         reps_new <- pmax(1, pmin(floor(opt$target_min * 60 / per_rep), floor(total / pmin(opt$min_blocks, total))))
@@ -96,18 +101,18 @@ if (opt$action == "init") {
     res <- ch_resources()
     reg_md5 <- ch_md5_file(file.path(SS_ROOT, "lib", "registry.tsv")); sw_md5 <- ch_md5_file(file.path(SS_ROOT, "lib", "sweeps.tsv"))
     cell_key <- do.call(paste, c(gt[, f$factor, with = FALSE], sep = "|"))
-    sweep_designs <- setdiff(sp(design$sweeps), "none")
     sim_hash <- ch_md5(paste("simulate", cell_key))
     blocks <- gt[, .(block = seq_len(n_blocks)), by = .(cell_id)]
     blocks[, `:=`(ci = match(cell_id, gt$cell_id), block_row = .I)]
     blocks[, task_key := paste(cell_id, ss_block_tag(block), sep = ".")]
     est <- function(stage, group, ci) {
         r <- ch_stage_resources(stage, group, res)
-        if (is.null(timing)) return(list(sec = rep(r$est_sec, length(ci)), mem = rep(NA_real_, length(ci)), cpus = r$cpus))
+        fac <- if (stage == "analyse") cell_fac(group, ci) else rep(1, length(ci))
+        if (is.null(timing)) return(list(sec = r$est_sec * fac, mem = rep(NA_real_, length(ci)), cpus = r$cpus))
         u <- unique(ci); e <- lapply(u, function(i) ch_estimate(timing, stage, group, gt$n[i], gt$k_anc[i], if (stage == "simulate") m_all[i] else m_tested[i], gt$reps_per_block[i]))
         sec <- vapply(e, `[[`, 0, "sec"); mem <- vapply(e, `[[`, 0, "mem_mb")
         sec[is.na(sec)] <- r$est_sec
-        list(sec = sec[match(ci, u)], mem = mem[match(ci, u)], cpus = r$cpus)
+        list(sec = sec[match(ci, u)] * fac, mem = mem[match(ci, u)], cpus = r$cpus)
     }
     mk <- function(stage, group, hash) { e <- est(stage, group, blocks$ci)
         data.table(task = NA_integer_, task_key = if (is.na(group)) blocks$task_key else paste(blocks$task_key, group, sep = "."), cell_id = blocks$cell_id, block = blocks$block,

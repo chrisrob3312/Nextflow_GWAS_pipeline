@@ -96,6 +96,11 @@ ok(isTRUE(all.equal(e$sec, 600 * 2 * 5)) && isTRUE(all.equal(e$mem_mb, 2e6 / 102
 ok(isTRUE(all.equal(ch_estimate(tt, "analyse", "engine_A", 9000, 3, 1020, 2)$sec, 2000 * 0.9)), "ch_estimate: scaled from the measured task nearest in sample size")
 ok(is.na(ch_estimate(tt, "analyse", "cmp_r", 4000, 3, 1020, 2)$sec), "ch_estimate: NA for a method group that was not measured (the planner then uses the default)")
 ok(suppressWarnings(fails(ch_read_timing(file.path(tmp, "grid.tsv")))), "a file that is not a timing table is refused")
+reg0 <- ss_registry(); sw0 <- ss_sweeps(); ea <- reg0$method_id[reg0$method_group == "engine_A" & reg0$needs == ""]
+ok(isTRUE(all.equal(ch_sweep_factor(reg0, sw0, "engine_A"), 1 + sum(vapply(sw0$methods, function(p) sum(grepl(p, ea)), 0L)) / length(ea))) && ch_sweep_factor(reg0, sw0, "engine_A") > 1,
+   "ch_sweep_factor: (method calls + sweep calls) / method calls of the group")
+ok(ch_sweep_factor(reg0, sw0, "cmp_ext") == 1 && ch_sweep_factor(reg0, sw0, "engine_A", "eng\\.mega\\.base") == 1 && ch_sweep_factor(reg0, sw0[0], "engine_A") == 1,
+   "ch_sweep_factor: 1 for a group without swept methods, for a selection without them, and without sweeps")
 run <- file.path(tmp, "run_sized")
 o <- rs("plan.R", c("--action", "init", "--run_dir", run, "--preset", "stage1", "--backend", "local", "--method_groups", "engine_A,cmp_ext", "--timing", tf, "--target_min", "30", "--min_blocks", "5"))
 ok(rc(o) == 0L && file.exists(file.path(run, "record", "block_sizing.tsv")), "plan.R init with --timing writes record/block_sizing.tsv")
@@ -105,8 +110,17 @@ if (file.exists(file.path(run, "record", "block_sizing.tsv"))) {
     ok(all(bs$n_blocks >= 5L), "block sizing keeps --min_blocks datasets per cell")
     ok(all(bs$est_task_min <= 30 + 1e-9 | bs$reps_per_block == 1L), "block sizing: the slowest analysis task is within the target, or the block is one replicate")
     ok(identical(g$reps_per_block, as.integer(bs$reps_per_block)) && identical(g$n_blocks, as.integer(bs$n_blocks)), "the planned grid carries the new block sizes")
-    centre <- bs[1]; ok(centre$reps_per_block == 3L && centre$n_blocks == 67L, sprintf("centre cell: 594 s per replicate (engine_A, the slowest) -> 3 replicates per dataset, 67 datasets (got %d, %d)", centre$reps_per_block, centre$n_blocks))
-    ta <- ch_tasks(run, "analyse"); ok(all(ta$est_sec[ta$cell_id == "c00001" & ta$method_group == "engine_A"] == round(600 * (2020 / 1020) * 3 / 2)), "tasks/analyse.tsv est_sec comes from the timing table")
+    # stage1 runs the rule-cutoff sweeps on the centre and the special cells: those tasks are counted longer
+    fa <- ch_sweep_factor(ss_registry(), ss_sweeps(), "engine_A")
+    plain <- which(g$stepped == "admix_spread")[1]; pb <- bs[plain]
+    ok(pb$reps_per_block == 3L && pb$n_blocks == 67L, sprintf("a cell without sweeps: 594 s per replicate (engine_A, the slowest) -> 3 replicates per dataset, 67 datasets (got %d, %d)", pb$reps_per_block, pb$n_blocks))
+    ta <- ch_tasks(run, "analyse")
+    ok(all(ta$est_sec[ta$cell_id == g$cell_id[plain] & ta$method_group == "engine_A"] == round(600 * (2020 / 1020) * 3 / 2)), "tasks/analyse.tsv est_sec comes from the timing table")
+    centre <- bs[1]
+    ok(isTRUE(all.equal(centre$sec_per_replicate, round(594.1176 * fa, 1), tolerance = 1e-3)) && centre$reps_per_block == 1L && centre$n_blocks == 200L,
+       sprintf("the centre cell also runs the sweeps: %.1f x longer per replicate -> 1 replicate per dataset, 200 datasets (got %d, %d)", fa, centre$reps_per_block, centre$n_blocks))
+    ok(all(abs(ta$est_sec[ta$cell_id == "c00001" & ta$method_group == "engine_A"] - 600 * (2020 / 1020) / 2 * fa) <= 1) &&
+       all(ta$est_sec[ta$cell_id == "c00001" & ta$method_group == "cmp_ext"] == round(300 * (2020 / 1020) / 2)), "est_sec of a sweep cell: longer for the swept group, unchanged for a group without swept methods")
 }
 # ---- the plan of a run -------------------------------------------------------------------------------------------------------
 run <- file.path(tmp, "run_plan"); o <- rs("plan.R", c("--action", "init", "--run_dir", run, "--preset", "tiny", "--backend", "local"))

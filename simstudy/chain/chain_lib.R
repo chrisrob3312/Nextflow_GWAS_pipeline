@@ -265,3 +265,14 @@ ch_estimate <- function(timing, stage, group, n, k, m, reps) {
     mem <- suppressWarnings(max(t$max_rss_kb[near] / 1024 * pmax(1, (n / t$n[near]) * (m / ms[near])), na.rm = TRUE))
     list(sec = max(20, sec), mem_mb = if (is.finite(mem)) mem else NA_real_)
 }
+
+# ch_sweep_factor(reg, sweeps, group, methods): how many times longer an analyse task of this method group runs on a cell
+# that also runs the rule-cutoff sweeps (lib/sweeps.tsv): (method calls + sweep calls) / method calls. It assumes a sweep
+# call costs what the method's own call costs (the timing run measures cells without sweeps). 1 when no method of the
+# group is swept. methods: the run's --methods selection ("" = every method of the group).
+ch_sweep_factor <- function(reg, sweeps, group, methods = "") {
+    ids <- reg$method_id[reg$method_group == group & reg$needs == ""]
+    if (!is.null(methods) && !is.na(methods) && nzchar(methods)) ids <- ids[Reduce(`|`, lapply(ch_csv(methods), function(p) grepl(paste0("^(", p, ")$"), ids)))]
+    if (!length(ids) || is.null(sweeps) || !nrow(sweeps)) return(1)
+    1 + sum(vapply(sweeps$methods, function(pat) sum(grepl(pat, ids)), 0L)) / length(ids)
+}

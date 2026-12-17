@@ -173,7 +173,7 @@ if want dry; then
     grep -E '^\[DRY-RUN\] sbatch' "${D}" > "${W}/dry.lines"
     [[ "${rc}" == 0 ]] && has 'block size from' "${D}"; ok $? "--timing: the block size is set from the measured times"
     # 1500 s per replicate -> 1 replicate per dataset, 4 datasets per cell = 16 tasks; time = 2 x 1500 s + 10 min = 60 min; memory 1.5 x 3906 MB -> 6000
-    line 3 | grep -q -- 'ss_engine_A' && line 3 | grep -q -- '--array=1-16%50' && line 3 | grep -q -- '--time=1:00:00' && line 3 | grep -q -- '--mem=6000M'; ok $? "--timing: 1500 s per replicate -> 1 replicate per dataset (16 tasks), --time 1:00:00, --mem 6000M"
+    line 3 | grep -q -- 'ss_engine_A' && line 3 | grep -q -- '--array=1-16%50' && line 3 | grep -q -- '--time=3:49:00' && line 3 | grep -q -- '--mem=6000M'; ok $? "--timing: 1500 s per replicate -> 1 replicate per dataset (16 tasks); --time 3:49:00 = twice the slowest task (the centre cell with its sweeps, 1500 s x 83/19) + 10 min; --mem 6000M"
     [[ ! -e "${S}/sbatch.log" && ! -e "${W}/run_dry" ]]; ok $? "after every dry run: still nothing submitted, nothing created"
 fi
 
