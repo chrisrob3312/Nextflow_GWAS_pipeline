@@ -1,0 +1,267 @@
+# ============================================================================
+# simstudy/chain/chain_lib.R: what the chain's R scripts share (source after lib/ss_lib.R)
+# ============================================================================
+#   design -> grid        ch_read_design(), ch_make_grid()
+#   run directory         ch_config(), ch_tasks(), ch_resources(), ch_stage_resources()
+#   checkpoints           ch_md5(), ch_task_done(), ch_released_path()
+#   timings               ch_read_timing(), ch_estimate()
+# Nothing here fits a model or draws a random number.
+# ============================================================================
+CH_DIR <- file.path(SS_ROOT, "chain")
+CH_STAGES <- c("smoke", "simulate", "analyse", "meta", "summarise", "report", "collect")
+CH_BLOCK_STAGES <- c("simulate", "analyse", "meta")          # one task per cell x block (x method group)
+CH_ANALYSE_GROUPS <- setdiff(SS_METHOD_GROUPS, "meta")       # engine_A engine_B cmp_r cmp_ext
+CH_SCALE_FACTORS <- c("n", "m_null", "m_bg", "n_blocks", "reps_per_block", "seed")   # what a preset may rescale
+CH_TASK_COLS <- c("task", "task_key", "cell_id", "block", "method_group", "est_sec", "block_row", "cpus", "est_mem_mb", "input_hash")
+
+# --- hashing ----------------------------------------------------------------------------------------------------------
+# md5 of each string (vectorised). digest when installed; otherwise one small file per string and tools::md5sum.
+ch_md5 <- function(x) {
+    x <- as.character(x)
+    if (!length(x)) return(character(0))
+    if (requireNamespace("digest", quietly = TRUE)) return(vapply(x, function(s) digest::digest(s, algo = "md5", serialize = FALSE), "", USE.NAMES = FALSE))
+    d <- tempfile("ch_md5_"); dir.create(d); on.exit(unlink(d, recursive = TRUE))
+    f <- file.path(d, seq_along(x)); for (i in seq_along(x)) writeBin(charToRaw(x[i]), f[i])
+    unname(tools::md5sum(f))
+}
+ch_md5_file <- function(path) if (file.exists(path)) unname(tools::md5sum(path)) else NA_character_
+
+# --- designs ----------------------------------------------------------------------------------------------------------
+# A design is a key / value table (chain/designs/<name>.tsv, columns key value what):
+#   what            one line saying what the design is for
+#   set.<factor>    a new centre value. Only the size factors (n, m_null, m_bg, n_blocks, reps_per_block) and seed:
+#                   a design rescales the study and picks cells, it never moves the centre of a scientific factor
+#   oat             all | none | factor[:step|step],factor...    the one-factor-at-a-time cells
+#   interactions    all | none | stage1 | only:stage2 | id,id    rows of chain/interactions.tsv
+#   specials        all | none | stage1 | only:stage2 | id,id    rows of chain/specials.tsv
+#   sweeps          none | centre,special,...   the designs (grid column "design") whose cells also run lib/sweeps.tsv
+#   keep_data       yes | no     no: a block's haplotype files are deleted once it is analysed
+#   smoke_tiny      yes | no     yes: the smoke job also runs the tiny design end to end
+# "stage1" picks the rows tagged stage1; "all" picks stage1 and stage2; "only:stage2" the rows tagged stage2 alone.
+ch_design_path <- function(preset) file.path(CH_DIR, "designs", paste0(preset, ".tsv"))
+ch_presets <- function() sub("\\.tsv$", "", list.files(file.path(CH_DIR, "designs"), pattern = "\\.tsv$"))
+ch_read_design <- function(path) {
+    if (!file.exists(path)) ss_stop("design file not found: ", path, " (presets: ", paste(ch_presets(), collapse = ", "), ")")
+    d <- data.table::fread(path, sep = "\t", header = TRUE, quote = "", colClasses = "character", na.strings = NULL, fill = TRUE)
+    if (!identical(names(d)[1:2], c("key", "value"))) ss_stop(path, ": the first two columns must be key and value")
+    if (anyDuplicated(d$key)) ss_stop(path, ": duplicated key ", paste(unique(d$key[duplicated(d$key)]), collapse = ", "))
+    kv <- as.list(setNames(trimws(d$value), d$key))
+    known <- c("what", "oat", "interactions", "specials", "sweeps", "keep_data", "smoke_tiny")
+    bad <- setdiff(names(kv)[!grepl("^set\\.", names(kv))], known)
+    if (length(bad)) ss_stop(path, ": unknown key(s) ", paste(bad, collapse = ", "), " (known: ", paste(known, collapse = ", "), ", set.<factor>)")
+    set <- kv[grepl("^set\\.", names(kv))]; names(set) <- sub("^set\\.", "", names(set))
+    bad <- setdiff(names(set), CH_SCALE_FACTORS)
+    if (length(bad)) ss_stop(path, ": set.", bad[1], " is not allowed: a design may only rescale ", paste(CH_SCALE_FACTORS, collapse = ", "),
+                             " (INTERFACES.md section 2); put other settings in chain/specials.tsv")
+    def <- list(what = "", oat = "none", interactions = "none", specials = "none", sweeps = "none", keep_data = "yes", smoke_tiny = "yes")
+    kv <- utils::modifyList(def, kv[names(kv) %in% known])
+    for (k in c("keep_data", "smoke_tiny")) if (!kv[[k]] %in% c("yes", "no")) ss_stop(path, ": ", k, " must be yes or no")
+    sw <- setdiff(strsplit(kv$sweeps, ",", fixed = TRUE)[[1]], "none")
+    if (!all(sw %in% SS_GRID_DESIGNS)) ss_stop(path, ": sweeps must be none or a list of ", paste(SS_GRID_DESIGNS, collapse = ", "))
+    c(kv, list(set = set, path = path))
+}
+.ch_pick_rows <- function(sel, tab, file) {
+    if (sel == "none" || !nzchar(sel)) return(tab[0])
+    if (sel == "all") return(tab)
+    if (sel == "stage1") return(tab[tab$stage == "stage1"])
+    if (grepl("^only:", sel)) { st <- sub("^only:", "", sel); if (!st %in% tab$stage) ss_stop(file, ": no row tagged ", st); return(tab[tab$stage == st]) }
+    ids <- strsplit(sel, ",", fixed = TRUE)[[1]]
+    miss <- setdiff(ids, tab$id); if (length(miss)) ss_stop(file, " has no row with id ", paste(miss, collapse = ", "))
+    tab[match(ids, tab$id)]
+}
+.ch_read_tab <- function(path, cols) {
+    t <- data.table::fread(path, sep = "\t", header = TRUE, quote = "", colClasses = "character", na.strings = NULL)
+    if (!identical(names(t), cols)) ss_stop(path, ": columns must be ", paste(cols, collapse = " "))
+    if (anyDuplicated(t$id)) ss_stop(path, ": duplicated id")
+    if (!all(t$stage %in% c("stage1", "stage2"))) ss_stop(path, ": stage must be stage1 or stage2")
+    t
+}
+# same value? numbers are compared as numbers ("0.50" is "0.5"), text as text
+.ch_same <- function(a, b, type) if (type == "chr") a == b else isTRUE(all.equal(as.numeric(a), as.numeric(b)))
+.ch_norm <- function(v, type) if (type == "chr") v else format(as.numeric(v), digits = 15, trim = TRUE, scientific = FALSE, drop0trailing = TRUE)
+
+# ch_make_grid(design, seed): the grid of a design, a data.table with the columns of ss_grid_cols(), validated.
+# Order: the centre, the one-factor cells in the order of lib/grid_factors.tsv, the interactions in the order of
+# chain/interactions.tsv, the special cells in the order of chain/specials.tsv. Two rows with the same factor values
+# are one cell (the first is kept), so an interaction's edge that is already a one-factor cell is not simulated twice.
+ch_make_grid <- function(design, seed = NULL, interactions = file.path(CH_DIR, "interactions.tsv"), specials = file.path(CH_DIR, "specials.tsv"),
+                         factors = ss_grid_factors()) {
+    f <- factors; type <- setNames(f$type, f$factor)
+    centre <- setNames(as.list(f$centre), f$factor)
+    for (k in names(design$set)) centre[[k]] <- design$set[[k]]
+    if (!is.null(seed) && !is.na(seed)) centre$seed <- as.character(as.integer(seed))
+    check_step <- function(fac, step, where) {
+        if (!fac %in% f$factor) ss_stop(where, ": '", fac, "' is not a factor of lib/grid_factors.tsv")
+        if (type[[fac]] != "chr" && is.na(suppressWarnings(as.numeric(step)))) ss_stop(where, ": '", step, "' is not a number (factor ", fac, ")")
+        if (type[[fac]] == "int" && as.numeric(step) != round(as.numeric(step))) ss_stop(where, ": ", fac, " must be a whole number, got ", step)
+    }
+    rows <- list(); add <- function(cell, design_name) {
+        diff <- names(centre)[!mapply(.ch_same, cell[names(centre)], centre, type[names(centre)])]
+        rows[[length(rows) + 1L]] <<- c(list(design = if (!length(diff)) "centre" else design_name, stepped = if (!length(diff)) "none" else paste(diff, collapse = "+")), cell[names(centre)])
+    }
+    add(centre, "centre")
+    # one factor at a time
+    oat <- design$oat
+    if (oat != "none" && nzchar(oat)) {
+        want <- if (oat == "all") lapply(setNames(nm = f$factor[nzchar(f$steps)]), function(x) NULL) else {
+            parts <- strsplit(strsplit(oat, ",", fixed = TRUE)[[1]], ":", fixed = TRUE)
+            setNames(lapply(parts, function(p) if (length(p) > 1) strsplit(p[2], "|", fixed = TRUE)[[1]] else NULL), vapply(parts, `[`, "", 1))
+        }
+        for (fac in f$factor[f$factor %in% names(want)]) {
+            steps <- want[[fac]] %||% ss_factor_steps(f, fac)
+            if (!length(steps)) ss_stop(design$path, ": oat names ", fac, ", which has no steps in lib/grid_factors.tsv")
+            for (s in steps) { check_step(fac, s, design$path); cell <- centre; cell[[fac]] <- s; add(cell, "oat") }
+        }
+        miss <- setdiff(names(want), f$factor); if (length(miss)) ss_stop(design$path, ": oat names unknown factor(s) ", paste(miss, collapse = ", "))
+    }
+    # interactions: every combination of the listed steps of two factors
+    it <- .ch_pick_rows(design$interactions, .ch_read_tab(interactions, c("id", "factor_a", "steps_a", "factor_b", "steps_b", "stage", "what")), interactions)
+    for (i in seq_len(nrow(it))) for (a in strsplit(it$steps_a[i], "|", fixed = TRUE)[[1]]) for (b in strsplit(it$steps_b[i], "|", fixed = TRUE)[[1]]) {
+        check_step(it$factor_a[i], a, paste0(interactions, " row ", it$id[i])); check_step(it$factor_b[i], b, paste0(interactions, " row ", it$id[i]))
+        cell <- centre; cell[[it$factor_a[i]]] <- a; cell[[it$factor_b[i]]] <- b; add(cell, "interaction")
+    }
+    # special cells
+    sp <- .ch_pick_rows(design$specials, .ch_read_tab(specials, c("id", "stage", "settings", "what")), specials)
+    for (i in seq_len(nrow(sp))) {
+        kv <- strsplit(strsplit(sp$settings[i], ";", fixed = TRUE)[[1]], "=", fixed = TRUE)
+        if (any(vapply(kv, length, 1L) != 2L)) ss_stop(specials, " row ", sp$id[i], ": settings must be factor=value;factor=value")
+        cell <- centre; for (p in kv) { check_step(p[1], p[2], paste0(specials, " row ", sp$id[i])); cell[[p[1]]] <- p[2] }
+        add(cell, "special")
+    }
+    g <- data.table::rbindlist(lapply(rows, function(r) data.table::as.data.table(lapply(r, as.character))))
+    for (fac in f$factor) data.table::set(g, j = fac, value = vapply(g[[fac]], .ch_norm, "", type = type[[fac]], USE.NAMES = FALSE))
+    # a cell that differs from the centre in ONE factor is a one-factor cell whatever list it came from
+    g[design != "centre" & !grepl("+", stepped, fixed = TRUE) & design == "interaction", design := "oat"]
+    key <- do.call(paste, c(g[, f$factor, with = FALSE], sep = "\r"))
+    # ... and a cell that is ALSO a special cell is labelled special (the controls keep their name and their sweeps)
+    g[key %in% key[design == "special"] & design != "centre", design := "special"]
+    n_dup <- sum(duplicated(key)); g <- g[!duplicated(key)]
+    g <- cbind(data.table::data.table(cell_id = ss_cell_id(seq_len(nrow(g)))), g)
+    data.table::setcolorder(g, ss_grid_cols(f))
+    typed <- data.table::copy(g)
+    for (i in seq_len(nrow(f))) data.table::set(typed, j = f$factor[i], value = switch(f$type[i], int = as.integer, num = as.numeric, chr = as.character)(typed[[f$factor[i]]]))
+    prob <- ss_validate_grid(typed, f)
+    if (length(prob)) ss_stop("the design ", design$path, " does not give a valid grid:\n  ", paste(prob, collapse = "\n  "))
+    attr(g, "n_duplicates_dropped") <- n_dup
+    g[]
+}
+
+# --- run directory ----------------------------------------------------------------------------------------------------
+ch_config <- function(run_dir) {
+    f <- file.path(run_dir, "config.tsv"); if (!file.exists(f)) ss_stop(run_dir, " is not a run directory (no config.tsv)")
+    ss_read_kv(f)
+}
+ch_csv <- function(x) if (is.null(x) || is.na(x) || !nzchar(x)) character(0) else strsplit(x, ",", fixed = TRUE)[[1]]
+ch_tasks <- function(run_dir, stage) {
+    f <- file.path(run_dir, "tasks", paste0(stage, ".tsv"))
+    if (!file.exists(f)) ss_stop("no task list for stage '", stage, "' in ", run_dir, " (tasks/", stage, ".tsv)")
+    t <- data.table::fread(f, sep = "\t", header = TRUE, quote = "", na.strings = "NA",
+                           colClasses = list(character = c("task_key", "cell_id", "method_group", "input_hash")))
+    if (!identical(names(t), CH_TASK_COLS)) ss_stop(f, ": columns must be ", paste(CH_TASK_COLS, collapse = " "))
+    t[]
+}
+ch_task_row <- function(run_dir, stage, task) {
+    t <- ch_tasks(run_dir, stage); task <- as.integer(task)
+    hit <- which(t[["task"]] == task)            # outside the bracket: inside it a bare 'task' would be the column
+    r <- t[hit]
+    if (nrow(r) != 1L) ss_stop("stage ", stage, " has no task ", task, " (tasks 1..", nrow(t), ")")
+    r
+}
+ch_resources <- function(path = file.path(CH_DIR, "resources.tsv")) {
+    r <- data.table::fread(path, sep = "\t", header = TRUE, quote = "", na.strings = "NA", colClasses = list(character = c("stage", "method_group", "env", "path_envs", "why")))
+    need <- c("stage", "method_group", "cpus", "mem_mb", "time_min", "est_sec", "env", "path_envs", "why")
+    if (!identical(names(r), need)) ss_stop(path, ": columns must be ", paste(need, collapse = " "))
+    r[is.na(path_envs), path_envs := ""]
+    r[]
+}
+# the resources of one stage (and method group), after the environment's overrides:
+#   SS_CPUS_<GROUP or STAGE>, SS_EXT_THREADS (cmp_ext), SS_MEM_<STAGE> (MB, or with a G / M suffix), SS_TIME_<STAGE> (minutes or H:MM:SS)
+ch_stage_resources <- function(stage, method_group = NA_character_, res = ch_resources()) {
+    # computed outside the bracket: inside it the bare names stage and method_group would be the table's own columns
+    hit <- which(res[["stage"]] == stage & (if (is.na(method_group)) is.na(res[["method_group"]]) else !is.na(res[["method_group"]]) & res[["method_group"]] == method_group))
+    r <- res[hit]
+    if (nrow(r) != 1L) ss_stop("chain/resources.tsv has no single row for stage ", stage, if (!is.na(method_group)) paste0(" / ", method_group))
+    out <- as.list(r)
+    env_num <- function(name) { v <- Sys.getenv(name, ""); if (!nzchar(v)) return(NA_real_); n <- suppressWarnings(as.numeric(v)); if (is.na(n) || n < 1) ss_stop(name, "=", v, ": a whole number >= 1"); n }
+    v <- env_num(paste0("SS_CPUS_", toupper(if (is.na(method_group)) stage else method_group))); if (!is.na(v)) out$cpus <- as.integer(v)
+    if (!is.na(method_group) && method_group == "cmp_ext") { v <- env_num("SS_EXT_THREADS"); if (!is.na(v)) out$cpus <- as.integer(v) }
+    m <- Sys.getenv(paste0("SS_MEM_", toupper(stage)), "")
+    if (nzchar(m)) { out$mem_mb <- ch_parse_mem(m); out$mem_fixed <- TRUE } else out$mem_fixed <- FALSE
+    t <- Sys.getenv(paste0("SS_TIME_", toupper(stage)), "")
+    if (nzchar(t)) { out$time_min <- ch_parse_time(t); out$time_fixed <- TRUE } else out$time_fixed <- FALSE
+    out
+}
+ch_parse_mem <- function(x) {
+    m <- regmatches(x, regexec("^([0-9.]+)([GgMm]?)[Bb]?$", x))[[1]]
+    if (length(m) != 3) ss_stop("memory '", x, "': a number of MB, or with a G or M suffix (8G, 6000M)")
+    as.integer(ceiling(as.numeric(m[2]) * if (toupper(m[3]) == "G") 1024 else 1))
+}
+ch_parse_time <- function(x) {
+    if (grepl("^[0-9]+$", x)) return(as.integer(x))
+    p <- suppressWarnings(as.numeric(strsplit(x, ":", fixed = TRUE)[[1]]))
+    if (length(p) != 3 || anyNA(p)) ss_stop("time '", x, "': minutes, or H:MM:SS")
+    as.integer(ceiling(p[1] * 60 + p[2] + p[3] / 60))
+}
+ch_hms <- function(min) sprintf("%d:%02d:00", as.integer(min) %/% 60L, as.integer(min) %% 60L)
+
+# --- checkpoints ------------------------------------------------------------------------------------------------------
+# A task is done when its marker is valid (lib: marker + every listed file at the listed size) AND the marker carries
+# the hash of the task's inputs as the task list has it now. Changing a cell's factors, the methods, the traits or the
+# sweeps changes the hash, so --resume runs that task again instead of trusting an output made from other inputs.
+ch_marker_hash <- function(run_dir, stage, task_key) {
+    f <- ss_done_path(run_dir, stage, task_key); if (!file.exists(f)) return(NA_character_)
+    d <- tryCatch(ss_read_kv(f), error = function(e) NULL)
+    if (is.null(d) || is.null(d$input_hash)) NA_character_ else d$input_hash
+}
+ch_released_path <- function(run_dir, task_key) file.path(run_dir, "done", "simulate", paste0(task_key, ".released"))
+ch_task_done <- function(run_dir, stage, task_key, input_hash) {
+    if (ss_is_done(run_dir, stage, task_key)) { h <- ch_marker_hash(run_dir, stage, task_key); return(!is.na(h) && identical(h, input_hash)) }
+    FALSE
+}
+# vectorised over a task table: TRUE where done
+ch_tasks_done <- function(run_dir, stage, tasks) {
+    if (!nrow(tasks)) return(logical(0))
+    has <- file.exists(ss_done_path(run_dir, stage, tasks$task_key))
+    out <- has
+    for (i in which(has)) out[i] <- ch_task_done(run_dir, stage, tasks$task_key[i], tasks$input_hash[i])
+    out
+}
+# a simulate task whose haplotype files were deleted on purpose (keep_data = no) counts as done while every analyse and
+# meta task of its block is done; when a new method group needs the data, the dataset is simulated again from its seed
+ch_simulate_released_ok <- function(run_dir, row) {
+    f <- ch_released_path(run_dir, row$task_key); if (!file.exists(f)) return(FALSE)
+    kv <- tryCatch(ss_read_kv(f), error = function(e) NULL)
+    if (is.null(kv) || !identical(kv$input_hash, row$input_hash)) return(FALSE)
+    for (st in c("analyse", "meta")) {
+        if (!file.exists(file.path(run_dir, "tasks", paste0(st, ".tsv")))) next
+        t <- ch_tasks(run_dir, st); t <- t[t$block_row == row$block_row]
+        if (nrow(t) && !all(ch_tasks_done(run_dir, st, t))) return(FALSE)
+    }
+    TRUE
+}
+
+# --- timings ----------------------------------------------------------------------------------------------------------
+CH_TIMING_COLS <- c("stage", "method_group", "task_key", "cell_id", "block", "n", "k_anc", "m_all", "m_tested", "reps", "cpus", "wall_sec", "max_rss_kb", "exit")
+ch_read_timing <- function(path) {
+    if (!file.exists(path)) ss_stop("timing file not found: ", path)
+    t <- data.table::fread(path, sep = "\t", header = TRUE, quote = "", na.strings = "NA", colClasses = list(character = c("stage", "method_group", "task_key", "cell_id")))
+    miss <- setdiff(CH_TIMING_COLS, names(t)); if (length(miss)) ss_stop(path, ": not a timing table (missing ", paste(miss, collapse = ", "), ")")
+    t <- t[!is.na(t$wall_sec) & !is.na(t$exit) & t$exit == 0 & t$stage %in% CH_BLOCK_STAGES]
+    if (!nrow(t)) ss_stop(path, ": no successful simulate / analyse / meta task with a wall time")
+    t[]
+}
+# ch_estimate(timing, stage, group, n, k, m, reps): seconds and MB of one task, scaled from the measured task of the same
+# stage and group that is nearest in sample size and number of backgrounds. Time scales with people x variants x
+# replicates (simulate: variants = all, analyse / meta: the tested ones); memory with people x variants. A floor of
+# 20 s covers start-up. Returns list(sec, mem_mb), NA where the timing file has no task of that stage and group.
+ch_estimate <- function(timing, stage, group, n, k, m, reps) {
+    ..s <- stage; t <- timing[timing$stage == ..s]
+    if (!is.na(group)) t <- t[!is.na(t$method_group) & t$method_group == group]
+    if (!nrow(t)) return(list(sec = NA_real_, mem_mb = NA_real_))
+    ms <- if (stage == "simulate") t$m_all else t$m_tested
+    d <- abs(log(n / t$n)) + abs(k - t$k_anc) / 2
+    near <- which(d == min(d))
+    sec <- max(pmax(20, t$wall_sec[near]) * (n / t$n[near]) * (m / ms[near]) * (reps / t$reps[near]))
+    mem <- suppressWarnings(max(t$max_rss_kb[near] / 1024 * pmax(1, (n / t$n[near]) * (m / ms[near])), na.rm = TRUE))
+    list(sec = max(20, sec), mem_mb = if (is.finite(mem)) mem else NA_real_)
+}

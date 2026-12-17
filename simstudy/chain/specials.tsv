@@ -1,0 +1,11 @@
+id	stage	settings	what
+clean	stage1	fam_share=0;h2_bg=0;fst=0;af_gap_local=0;baseline_anc=0;maf=0.20;maf_pattern=similar;prevalence=0.50;event_rate=0.60	clean control: no relatives, no ancestry differences, common variant, balanced outcome; every version of every method must agree here
+fault_relatives	stage1	fam_share=0.50;h2_bg=0.5	planted fault: half the people in families and a trait that follows kinship; a method without a relatedness term must be inflated here
+fault_sparse	stage1	maf=0.005;prevalence=0.01;event_rate=0.05	planted fault: rare variant, 1 % cases, 5 % events; the normal-approximation p must fail here
+fault_local_het	stage1	fst=0.15;af_gap_local=0.20;baseline_anc=1.5	planted fault: strong frequency differences with a baseline that depends on ancestry; a pooled-frequency saddlepoint must fail here
+fault_mrd	stage1	mrd_zero_share=0.90;quant_shape=heavy;maf=0.005	planted fault: 90 % of MRD at zero, heavy tails, rare variant; the plain linear p must fail here
+small_minority_relatives	stage1	minority_share=0.02;fam_share=0.30;fam_minority_enrich=0.75	the owner's case: a 2 % minority background with three quarters of its carriers in families
+felix_design	stage1	n=10000;fam_share=0.50	the FELIX paper's design: N 10,000, half in families (quantitative and binary 10 % come from this one dataset)
+felix_design_rare	stage1	n=10000;fam_share=0.50;prevalence=0.01	the FELIX paper's design at 1 % prevalence, where it reports Tractor-Mix inflated
+realistic	stage1	dosage_noise=0.20;la_error=0.05	every data-quality problem at once (imputation noise, local-ancestry call error): what to expect on real data; not part of any curve
+fault_group_variance	stage2	var_anc_ratio=4;minority_share=0.05	planted fault: residual variance four times larger on a 5 % background; a single residual variance must fail here

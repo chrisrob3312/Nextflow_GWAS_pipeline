@@ -1,0 +1,8 @@
+key	value	what
+what	stage1	the main study: the centre, every factor one step at a time, the stage-1 interactions and the special cells
+oat	all	every factor with steps in lib/grid_factors.tsv
+interactions	stage1	the interactions tagged stage1 in chain/interactions.tsv
+specials	stage1	the special cells tagged stage1 in chain/specials.tsv
+sweeps	centre,special	rule-cutoff sweeps on the centre and the special cells
+keep_data	yes	
+smoke_tiny	yes	
