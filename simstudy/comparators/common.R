@@ -28,7 +28,11 @@ cmp_exec <- function(prog, argv, log, what = basename(prog), env = character(0))
     t0 <- proc.time()[["elapsed"]]
     st <- suppressWarnings(system2(prog, shQuote(as.character(argv)), stdout = log, stderr = log, env = env))
     if (!identical(as.integer(st), 0L)) {
-        tail_txt <- if (file.exists(log)) paste(utils::tail(readLines(log, warn = FALSE), 6), collapse = " | ") else "no log"
+        # the status column keeps 200 characters (ss_failed): lines that name an error go first, then the log's tail,
+        # so a program that prints progress before its error still says why it stopped
+        lg <- if (file.exists(log)) trimws(readLines(log, warn = FALSE)) else character(0); lg <- lg[nzchar(lg)]
+        err <- grep("error|fail|cannot|can't|invalid|not converge", lg, value = TRUE, ignore.case = TRUE)
+        tail_txt <- if (length(lg)) paste(unique(c(utils::head(err, 2), utils::tail(lg, 4))), collapse = " | ") else "no log"
         ss_stop(what, " exited with status ", st, ": ", tail_txt)
     }
     proc.time()[["elapsed"]] - t0
