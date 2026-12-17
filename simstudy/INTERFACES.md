@@ -233,7 +233,8 @@ Registry columns: `method_id`, `family`, `method_group`, `mode`, `analysis`, `tr
   frequency differences exist; it is a check of the study, never a candidate.
 - Engine arguments (names fixed; all are plain arguments of `ss_engine`'s `args`): `features`, `pooling`,
   `spa_cutoff` (2), `spa_skew_eps` (NA = off), `firth_events` (10), `refit_p` (1e-4), `bg_min_count` (10),
-  `mac_min` (10), `groupvar_p` (0.01: rule R6, `melded` on a quantitative trait fits a residual variance per ancestry
+  `mac_min` (10), `refit_replaces` (`all` for the single feature `firth`, `effect` otherwise; `melded` and `double`
+  always keep the scan p and report the refit p as `p_refit=` in `rule_other`), `groupvar_p` (0.01: rule R6, `melded` on a quantitative trait fits a residual variance per ancestry
   group only when the Brown-Forsythe test of equal residual spread gives a p below it), `dosage` (FALSE: hard calls),
   `variants`. Automatic rules are allowed only like this: documented,
   the cutoff an argument, and the row's `rule_*` column saying whether it fired. A correction the user must switch

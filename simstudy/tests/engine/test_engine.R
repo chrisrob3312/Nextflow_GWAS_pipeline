@@ -231,15 +231,31 @@ if (section("rules")) {
     sw <- run_gwas(dsR, "binary", 1, "local", "spamixlocal", spa_cutoff = "0")
     check("arguments given as text (the sweeps file) are read as numbers", identical(sw$p, s0$p))
     check("the joint test of a genotype-side saddlepoint is the sum of its backgrounds' chi-squares (rule_other joint=sum), p_base keeps the model K-df test", all(grepl("joint=sum", s0[test == "joint"]$rule_other)) && all(!is.na(s0[test == "joint" & status == "ok"]$p_base)))
-    fl <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0.2, firth_events = 1e6); fn <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0.2, firth_events = 0); f0 <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0)
+    fl <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0.2, firth_events = 1e6, refit_replaces = "effect"); fn <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0.2, firth_events = 0); f0 <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0)
     check("refit_p (R3): variants with a p below it are refitted (rule_refit 1) and only those; 0 switches the refit off for the run and says so (rule_refit 0)",
           sum(fl[test == "total"]$rule_refit) > 3 && sum(fl[test == "total"]$rule_refit) < 0.6 * nrow(fl[test == "total"]) && all(f0$rule_refit == 0))
     check("firth_events (R2): the refit is Firth's when the carrier events are below it (rule_firth 1), ordinary above unless the ordinary fit diverges (bin/tractor_model.R's own fallback)",
           all(fl[rule_refit == 1 & test == "total"]$rule_firth == 1) && mean(fn[rule_refit == 1 & test == "total"]$rule_firth) < 0.5 && all(fl[rule_refit == 0]$rule_firth == 0))
     rf <- fl[test == "total" & rule_refit == 1]; bb <- b[test == "total"][match(rf$variant_id, variant_id)]
-    check("refit: beta and se come from the refit, the p stays the scan p, the refit p is in rule_other (p_refit=)", all(rf$p == bb$p) && any(abs(rf$beta - bb$beta) > 1e-6) && all(grepl("p_refit=", rf$rule_other)))
-    fa <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0.2, refit_replaces = "all"); ra <- fa[test == "total" & rule_refit == 1]
-    check("refit_replaces = 'all': the refit p replaces the scan p", any(ra$p != b[test == "total"][match(ra$variant_id, variant_id)]$p))
+    check("refit_replaces = 'effect': beta and se come from the refit, the p stays the scan p, the refit p is in rule_other (p_refit=)", all(rf$p == bb$p) && any(abs(rf$beta - bb$beta) > 1e-6) && all(grepl("p_refit=", rf$rule_other)))
+    fa <- run_gwas(dsR, "binary", 1, "local", "firth", refit_p = 0.2); ra <- fa[test == "total" & rule_refit == 1]
+    check("S2: the feature 'firth' on its own replaces the scan p by the refit p (default refit_replaces = 'all' for it), at every refitted variant",
+          nrow(ra) > 3 && all(ra$p != b[test == "total"][match(ra$variant_id, variant_id)]$p) && all(abs(ra$p - as.numeric(sub(".*p_refit=([^;]+).*", "\\1", ra$rule_other))) / ra$p < 1e-5))
+    ml <- run_gwas(dsR, "binary", 1, "local", "melded", refit_p = 0.2, refit_replaces = "all"); mr <- ml[test == "total" & rule_refit == 1]; m0 <- run_gwas(dsR, "binary", 1, "local", "melded", refit_p = 0)
+    check("S2: melded keeps one p rule whatever refit_replaces says: the scan p (saddlepoint where R1 fired); the refit fills beta / se and p_refit=",
+          nrow(mr) > 3 && identical(mr$p, m0[test == "total"][match(mr$variant_id, variant_id)]$p) && all(grepl("p_refit=", mr$rule_other)))
+    # S2: type I error of the firth feature alone, rare variants (maf 0.006-0.015), 3 % cases / 5 % events
+    dsF2 <- eng_test_dataset(dsdir("firth"), n = 1500, K = 3, m = 2000, maf = c(0.006, 0.015), prevalence = 0.03, event_rate = 0.05, seed = 61)
+    vf <- dsF2$variants$variant_id[dsF2$idx$null]
+    for (tr in c("binary", "tte")) {
+        b0 <- run_gwas(dsF2, tr, 1, "mega", "base", variants = vf); f0 <- run_gwas(dsF2, tr, 1, "mega", "firth", variants = vf, refit_p = 0.01)
+        mm <- merge(b0, f0, by = c("variant_id", "test")); ch <- mm[p.x != p.y]
+        a0 <- rate(b0, "total", 0.001); a1 <- rate(f0, "total", 0.001); l1 <- lim(0.001, a1[2])
+        check(sprintf("S2: %s, maf ~0.01, firth alone (refit_p 0.01): the p changes at exactly the %d refitted variants; type I at 0.001 %s (base %s, upper limit %s), not above base",
+                      tr, sum(f0$rule_refit == 1), fmt(a1[1]), fmt(a0[1]), fmt(l1[2])),
+              nrow(ch) > 0 && setequal(ch$variant_id, f0[rule_refit == 1]$variant_id) && a1[1] <= l1[2] && a1[1] <= a0[1] && rate(f0, "total", 0.01)[1] <= lim(0.01, a1[2])[2])
+    }
+    drop(dsF2)
     m <- run_gwas(dsR, "tte", 1, "local", "melded", refit_p = 0.05)
     check("melded: one saddlepoint, fed by the pair CGF with local + global frequencies (af=both, rel=pairs50), GATE-style variance, Firth and ACAT in the same call",
           all(grepl("af=both", m$rule_other)) && all(grepl("rel=pairs50", m$rule_other)) && all(grepl("var=model", m$rule_other)) && all(c("acat", "primary") %in% m$test) && sum(m$rule_refit == 1) > 0)

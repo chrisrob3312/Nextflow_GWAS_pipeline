@@ -143,14 +143,20 @@ eng_cache_stats <- function() list(fit = .ENG_CACHE$n_fit %||% 0L, memory = .ENG
 
 run_gwas <- function(dataset, trait, rep = 1L, mode = c("stratified", "mega", "local"), features = "melded",
                      spa_cutoff = 2, spa_skew_eps = NA, firth_events = 10, refit_p = 1e-4, bg_min_count = 10, mac_min = 10, groupvar_p = 0.01,
-                     dosage = FALSE, variants = NULL, null_backend = "auto", refit_replaces = c("effect", "all"),
+                     dosage = FALSE, variants = NULL, null_backend = "auto", refit_replaces = NULL,
                      af_min_mac = 20, af_slope_p = 0.05, p_se = TRUE, min_n = 30, min_events = 10, block_size = NULL,
                      null_cache_dir = Sys.getenv("SS_ENGINE_CACHE_DIR", ""), settings = NULL, verbose = FALSE) {
     if (!is.null(settings)) {                                                    # a settings file fills in what was not given
         kv <- ss_read_kv(settings); given <- names(as.list(match.call()))[-1]
         for (k in setdiff(intersect(names(kv), names(formals(run_gwas))), c(given, "dataset", "settings"))) assign(k, kv[[k]])
     }
-    mode <- match.arg(mode); refit_replaces <- match.arg(refit_replaces)
+    mode <- match.arg(mode)
+    # which p a refit at a hit writes (S2): the single feature 'firth' exists to show what the refit does, so on its own
+    # the refit p IS the p ("all"); everywhere else the refit fills beta / se and the p stays the scan p ("effect").
+    # melded / double keep ONE p rule whatever is asked: the scan p (the saddlepoint where R1 fired); the refit p is in
+    # rule_other (p_refit=)
+    refit_replaces <- if (features %in% c("melded", "double")) "effect" else if (is.null(refit_replaces) || identical(refit_replaces, "") || identical(refit_replaces, "NA"))
+                          (if (features == "firth") "all" else "effect") else match.arg(refit_replaces, c("effect", "all"))
     ds <- if (inherits(dataset, "ss_dataset")) dataset else ss_open_dataset(dataset)
     if (!trait %in% names(SS_TRAITS)) ss_stop("unknown trait '", trait, "'")
     type <- SS_TRAITS[[trait]]; pooling <- c(stratified = "strat", mega = "mega", local = "la")[[mode]]
@@ -186,7 +192,7 @@ ss_engine <- function(ds, trait, mode, args) {
              spa_cutoff = args$spa_cutoff %||% 2, spa_skew_eps = args$spa_skew_eps %||% NA, firth_events = args$firth_events %||% 10,
              refit_p = args$refit_p %||% 1e-4, bg_min_count = args$bg_min_count %||% 10, mac_min = args$mac_min %||% 10, groupvar_p = args$groupvar_p %||% 0.01,
              dosage = args$dosage %||% FALSE, variants = args$variants, null_backend = args$null_backend %||% "auto",
-             refit_replaces = args$refit_replaces %||% "effect", af_min_mac = args$af_min_mac %||% 20, af_slope_p = args$af_slope_p %||% 0.05,
+             refit_replaces = args$refit_replaces, af_min_mac = args$af_min_mac %||% 20, af_slope_p = args$af_slope_p %||% 0.05,
              p_se = args$p_se %||% TRUE, min_n = args$min_n %||% 30, min_events = args$min_events %||% 10, block_size = args$block_size,
              null_cache_dir = args$null_cache_dir %||% Sys.getenv("SS_ENGINE_CACHE_DIR", ""))
 }
