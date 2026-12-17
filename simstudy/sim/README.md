@@ -90,6 +90,11 @@ Rscript simstudy/tests/sim/test_sim.R                       # 89 checks, about a
     as the engine's GRM frailty model assumes. `gamma`, `positive_stable`, `two_point` (a 20 % high-risk class) and
     `heavy` (log frailty t with 3 df) replace its distribution at the same variance and hand the values out in the
     Gaussian part's rank order (a Gaussian copula), so relatives stay alike. `none` draws nothing extra.
+  - `visit_detection` (interval censoring): `3mo` / `6mo` = visits every 3 / 6 months from entry; an event is seen
+    at the first visit at or after it (or at the last contact, if that comes first), and the last event-free visit is
+    written as `tte_left__r<NNN>`. `3mo_jitter` moves each visit by up to a quarter of the interval. Censoring and
+    competing events stay exact (`tte_left = tte_time`). The time unit (the median follow-up) is
+    `--visit_unit_months` months (48).
   - `competing_rate`: a second Weibull clock; its scale is solved for that share of event code 2.
   - `--delayed_entry` (argument): that share of people enter late; their event time is drawn given event-free at
     entry. Adds the columns `tte_entry__r<NNN>` to `pheno.tsv.gz`.

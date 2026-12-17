@@ -47,7 +47,8 @@ ss_validate_grid <- function(g, f = ss_grid_factors()) {
     enum <- list(fam_structure = c("sibpair", "parent_child", "trio", "nuclear4", "threegen", "mixed"), maf_pattern = c("similar", "differ"),
                  effect_pattern = c("shared", "graded", "focal", "opposite"), censoring = c("uniform", "admin", "anc_dependent"),
                  nonph = c("none", "early", "late", "delayed_converging", "smooth"), quant_shape = c("normal", "skew", "heavy"),
-                 frailty_misfit = c("none", "gamma", "positive_stable", "two_point", "heavy"))
+                 frailty_misfit = c("none", "gamma", "positive_stable", "two_point", "heavy"),
+                 visit_detection = c("off", "3mo", "6mo", "3mo_jitter"))
     for (p in names(enum)) if (!all(g[[p]] %in% enum[[p]])) add(p, " must be one of ", paste(enum[[p]], collapse = ", "))
     if (any(g$frailty_misfit != "none" & num("h2_bg") <= 0)) add("frailty_misfit other than none needs h2_bg > 0 (the frailty is the polygenic part)")
     am <- g$admix_mean[g$admix_mean != "auto"]

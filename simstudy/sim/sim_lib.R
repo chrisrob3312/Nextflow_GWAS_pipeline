@@ -327,7 +327,7 @@ ss_sim_effects <- function(variant_ids, K, effect_pattern, effect_quant, effect_
 # has its own Weibull clock from entry. Censoring: uniform (entry + U(0, c)), admin (entry + c), anc_dependent
 # (entry + U(0, c) exp(-q_K): the focal background's people are followed for less time). c, and the competing clock's
 # scale, are solved so that the shares with the event and with the competing event are the requested ones.
-.ss_sim_tte <- function(lp0, g, qK, x1, event_rate, censoring, nonph, competing_rate, shape, delayed_entry) {
+.ss_sim_tte <- function(lp0, g, qK, x1, event_rate, censoring, nonph, competing_rate, shape, delayed_entry, visit = "off", visit_unit_months = 48) {
     n <- length(lp0); E <- rexp(n); U <- runif(n); E2 <- rexp(n)
     A <- numeric(n); if (delayed_entry > 0) { late <- runif(n) < delayed_entry; A[late] <- runif(sum(late)) * log(2)^(1 / shape) }
     H0 <- function(t) t^shape; H0i <- function(h) h^(1 / shape)
@@ -362,8 +362,30 @@ ss_sim_effects <- function(variant_ids, K, effect_pattern, effect_quant, effect_
     s <- solve(Tev)
     time <- pmin(Tev, s$T2, s$C); code <- ifelse(Tev <= s$C & Tev < s$T2, 1L, ifelse(s$T2 < Tev & s$T2 <= s$C, 2L, 0L))
     sc <- stats::median(time); time <- time / sc; A <- A / sc; tstar <- tstar / sc; tstar2 <- tstar2 / sc       # time unit: the median follow-up
+    left <- NULL
+    if (visit != "off") { vv <- .ss_tte_visits(time, code, A, pmin(s$C, s$T2) / sc, visit, visit_unit_months); time <- vv$time; left <- vv$left }
     entry <- floor(A * 1e6) / 1e6; time <- pmax(round(time, 6), entry + 1e-6)
-    list(time = time, event = code, entry = entry, tstar = tstar, tstar2 = tstar2)
+    if (!is.null(left)) left <- pmin(pmax(round(left, 6), entry), time)
+    list(time = time, event = code, entry = entry, tstar = tstar, tstar2 = tstar2, left = left)
+}
+# .ss_tte_visits(): interval censoring by scheduled visits (visit_detection). An event of interest is only seen at the
+# first visit at or after it; the last visit before it (event-free) is kept as `left`. Visits every 3 or 6 months from
+# entry; "_jitter": each visit moves by U(-1/4, 1/4) of the interval. The time unit (the median follow-up) is
+# visit_unit_months months. The last contact (censoring or the competing event) also counts as a visit, so the event
+# is never seen after it. Competing events and censoring stay exact (left = time).
+.ss_tte_visits <- function(time, code, A, last_contact, visit, unit_months) {
+    D <- switch(sub("_jitter$", "", visit), `3mo` = 3, `6mo` = 6, ss_stop("unknown visit_detection '", visit, "'")) / unit_months
+    left <- time; ev <- which(code == 1L); if (!length(ev)) return(list(time = time, left = left))
+    Te <- time[ev]; a <- A[ev]; j0 <- ceiling((Te - a) / D - 1e-12); j0[j0 < 1] <- 1
+    if (!grepl("_jitter$", visit)) { rt <- a + j0 * D; lt <- a + (j0 - 1) * D }
+    else {                                                     # candidate visits j0 - 2 .. j0 + 1 bracket the event whatever the jitter
+        J <- outer(j0, -2:1, "+"); U <- matrix(runif(length(ev) * 4, -D / 4, D / 4), ncol = 4)
+        Vt <- a + J * D + U; Vt[J < 1] <- NA; Vt[J == 0] <- a[row(J)[J == 0]]
+        lt <- pmax(a, apply(ifelse(!is.na(Vt) & Vt < Te, Vt, -Inf), 1, max))
+        rt <- apply(ifelse(!is.na(Vt) & Vt >= Te, Vt, Inf), 1, min)
+    }
+    time[ev] <- pmin(rt, pmax(last_contact[ev], Te)); left[ev] <- lt
+    list(time = time, left = left)
 }
 # .ss_tte_piecewise(): event times under a cumulative hazard whose genetic log hazard ratio changes with time, by exact
 # inversion. Three segments [0, b1), [b1, b2), [b2, Inf); on segment j the hazard of person i is
@@ -428,13 +450,14 @@ ss_sim_effects <- function(variant_ids, K, effect_pattern, effect_quant, effect_
 #     score: 0.01 + a normal(1, 0.3) shape truncated at 0, and mrd_tail_share of them carry an extra 4-6 SD.
 #   binary: 1 when linear predictor + logistic noise exceeds the threshold that gives exactly `prevalence` cases
 #     (a liability-threshold model whose conditional log odds ratio per allele is beta).
-#   tte: .ss_sim_tte(); its polygenic part is the log frailty, whose distribution frailty_misfit can change (F08c,
+#   tte: .ss_sim_tte(); visit_detection other than "off" adds tte_left__r<NNN> (.ss_tte_visits); its polygenic part is the log frailty, whose distribution frailty_misfit can change (F08c,
 #     .ss_frailty_misfit; "none" keeps it Gaussian and draws no extra random numbers).
 # X: data.table(x1, x2); qK: true global proportion of the focal background; G: named list of n-vectors (causal part
 # per trait); prs: n x (4 * reps) or NULL, columns ordered trait within replicate.
 ss_sim_phenotypes <- function(iid, X, qK, G, prs, reps, baseline_anc = 0.5, h2_bg = 0.3, var_anc_ratio = 1, quant_shape = "normal",
                               mrd_zero_share = 0.75, prevalence = 0.1, event_rate = 0.18, censoring = "uniform", nonph = "none",
-                              competing_rate = 0, tte_shape = 1.2, delayed_entry = 0, mrd_exact_zero = 0.5, mrd_tail_share = 0.02, frailty_misfit = "none") {
+                              competing_rate = 0, tte_shape = 1.2, delayed_entry = 0, mrd_exact_zero = 0.5, mrd_tail_share = 0.02, frailty_misfit = "none",
+                              visit_detection = "off", visit_unit_months = 48) {
     n <- length(iid); tr <- names(SS_TRAITS)
     if (h2_bg < 0 || h2_bg >= 1) ss_stop("h2_bg must be in [0, 1)")
     if (h2_bg > 0 && is.null(prs)) ss_stop("h2_bg > 0 needs background variants (m_bg > 0) to carry the polygenic part")
@@ -455,10 +478,11 @@ ss_sim_phenotypes <- function(iid, X, qK, G, prs, reps, baseline_anc = 0.5, h2_b
         lb <- lp0 + poly("binary") + G$binary + rlogis(n); ncase <- as.integer(round(prevalence * n))
         binary <- as.integer(rank(-lb, ties.method = "first") <= ncase)
         ft <- poly("tte"); if (frailty_misfit != "none" && h2_bg > 0) ft <- .ss_frailty_misfit(ft, psd[["tte"]]^2, frailty_misfit)
-        tt <- .ss_sim_tte(lp0 + ft, G$tte, qK, X$x1, event_rate, censoring, nonph, competing_rate, tte_shape, delayed_entry)
+        tt <- .ss_sim_tte(lp0 + ft, G$tte, qK, X$x1, event_rate, censoring, nonph, competing_rate, tte_shape, delayed_entry, visit_detection, visit_unit_months)
         tag <- sprintf("r%03d", r)
         o <- list(round(quant, 5), round(mrd, 6), binary, tt$time, tt$event); names(o) <- paste0(c("quant__", "mrd__", "binary__", "tte_time__", "tte_event__"), tag)
         if (delayed_entry > 0) o[[paste0("tte_entry__", tag)]] <- tt$entry
+        if (visit_detection != "off") o[[paste0("tte_left__", tag)]] <- tt$left
         out[[r]] <- o
         stat[[r]] <- c(prevalence = mean(binary), event_rate = mean(tt$event == 1L), competing_rate = mean(tt$event == 2L), mrd_zero_share = mean(mrd < 0.01), tstar = tt$tstar, tstar2 = tt$tstar2)
     }
@@ -498,13 +522,14 @@ ss_sim_estimate_kinship <- function(bg_dose, qhat, bg_alt, bg_cnt, min_kinship =
 #   kinship_est_min  smallest estimated kinship kept (0.04)
 #   chr_morgans (1.5), tte_shape (1.2), mrd_exact_zero (0.5), mrd_tail_share (0.02), af_min (1e-4)
 #   chunk_variants   variants drawn and written at a time (256); part of the dataset's definition, see ss_sim_genotypes()
+#   visit_unit_months  the time unit (the median follow-up) in months, which places the visits of visit_detection (48)
 #   force            simulate again even when the folder is already finished
 # Seeds: ss_seed(cell$seed, cell number, block, 1) for people, variants and genotypes, stream 2 for the phenotypes: the
 # dataset is a pure function of (grid row, block, the arguments above), on any machine.
 # Value (invisible): the dataset folder.
 ss_simulate_block <- function(cell, block, out_dir, gen_admix = 10, delayed_entry = 0, estimate_kinship = FALSE, kinship_est_min = 0.04,
                               chr_morgans = 1.5, tte_shape = 1.2, mrd_exact_zero = 0.5, mrd_tail_share = 0.02, af_min = 1e-4,
-                              chunk_variants = 256L, force = FALSE) {
+                              chunk_variants = 256L, visit_unit_months = 48, force = FALSE) {
     cell <- as.list(cell); block <- as.integer(block); t0 <- proc.time()[["elapsed"]]
     miss <- setdiff(ss_grid_cols(), names(cell)); if (length(miss)) ss_stop("the cell lacks grid column(s): ", paste(miss, collapse = ", "))
     if (any(lengths(cell[ss_grid_cols()]) != 1L)) ss_stop("ss_simulate_block takes exactly one grid row")
@@ -555,13 +580,13 @@ ss_simulate_block <- function(cell, block, out_dir, gen_admix = 10, delayed_entr
     assign(".Random.seed", rng2, envir = globalenv())
     ph <- ss_sim_phenotypes(iid, X, Q[, K], G, gg$prs, reps, cell$baseline_anc, cell$h2_bg, cell$var_anc_ratio, cell$quant_shape, cell$mrd_zero_share,
                             cell$prevalence, cell$event_rate, cell$censoring, cell$nonph, cell$competing_rate, tte_shape, delayed_entry, mrd_exact_zero, mrd_tail_share,
-                            cell$frailty_misfit)
+                            cell$frailty_misfit, cell$visit_detection, visit_unit_months)
     gcol <- cell[ss_grid_cols()]; names(gcol) <- paste0("grid.", names(gcol))
     rl <- colMeans(ph$realised, na.rm = TRUE)
     meta <- c(list(cell_id = cell$cell_id, block = block, seed = seed1, n = n, m = m, K = K, anc_labels = paste0("anc", seq_len(K), collapse = ","),
                    groups = paste(sort(unique(group)), collapse = ","), reps = reps, traits = paste(tr, collapse = ","), covariates = "x1,x2,sex",
                    dosage_noise = cell$dosage_noise, la_error = cell$la_error, generator = SS_SIM_GENERATOR), gcol,
-              list(sim.seed_pheno = seed2, sim.gen_admix = gen_admix, sim.delayed_entry = delayed_entry, sim.chr_morgans = chr_morgans, sim.tte_shape = tte_shape,
+              list(sim.seed_pheno = seed2, sim.gen_admix = gen_admix, sim.delayed_entry = delayed_entry, sim.chr_morgans = chr_morgans, sim.tte_shape = tte_shape, sim.visit_unit_months = visit_unit_months,
                    sim.mrd_exact_zero = mrd_exact_zero, sim.mrd_tail_share = mrd_tail_share, sim.af_min = af_min, sim.chunk_variants = chunk_variants, sim.estimate_kinship = as.integer(estimate_kinship),
                    sim.q_mean = paste(signif(q_mean, 8), collapse = ","), sim.q_mean_family = paste(signif(pp$q_mean_family, 8), collapse = ","),
                    sim.q_mean_single = paste(signif(pp$q_mean_single, 8), collapse = ","), sim.fam_templates = paste(names(pp$mix), collapse = ","),
@@ -570,7 +595,7 @@ ss_simulate_block <- function(cell, block, out_dir, gen_admix = 10, delayed_entr
                    sim.la_error_realised = signif(gg$la_error_realised, 6), sim.dosage_r2_realised = signif(gg$dosage_r2_realised, 6),
                    sim.prevalence_realised = signif(rl[["prevalence"]], 6), sim.event_rate_realised = signif(rl[["event_rate"]], 6),
                    sim.competing_rate_realised = signif(rl[["competing_rate"]], 6), sim.mrd_zero_share_realised = signif(rl[["mrd_zero_share"]], 6),
-                   sim.pheno_extra_columns = if (delayed_entry > 0) "tte_entry" else "none",
+                   sim.pheno_extra_columns = if (delayed_entry > 0 || cell$visit_detection != "off") paste(c(if (delayed_entry > 0) "tte_entry", if (cell$visit_detection != "off") "tte_left"), collapse = ",") else "none",
                    sim.tte_change_point = if (cell$nonph == "none") "none" else if (cell$nonph %in% c("early", "late")) paste(signif(ph$realised[, "tstar"], 6), collapse = ",")
                                            else paste(signif(ph$realised[, "tstar"], 6), signif(ph$realised[, "tstar2"], 6), sep = "/", collapse = ",")))
     ss_write_dataset_tables(out_dir, meta, samples, variants, truth, pp$kinship, ph$pheno)

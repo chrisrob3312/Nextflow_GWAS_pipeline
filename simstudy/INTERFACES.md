@@ -59,7 +59,7 @@ Folder `<run>/data/<cell_id>/b<BBB>/` (`ss_data_dir(run, cell_id, block)`); read
 | `variants.tsv` | one row per variant, sorted by `chr`, `pos`; the variant order of the haplotype files. `variant_id` (`v000001`...), `chr` (1..22), `pos`, `set` (`bg` polygenic background and step-1 / GRM markers; `null` no effect on any trait, unlinked to every causal variant: type I error; `causal`: power), `af_1..af_K` (true ALT frequency on each background), `af_obs` (observed ALT frequency in the sample). REF is `G`, ALT is `A` wherever a tool wants letters. |
 | `truth.tsv` | one row per trait x causal variant x background: `trait`, `variant_id`, `k` (1..K), `beta` (per-ALT-allele effect on background k on the trait's linear-predictor scale: SD units for `quant`, latent SD units for `mrd`, log odds for `binary`, log hazard for `tte`), `pattern` (`shared`, `graded`, `focal`, `opposite`, `null`). |
 | `kinship.tsv` | sparse, upper triangle with the diagonal: `i`, `j` (sample row numbers, `i <= j`), `kinship` (self 0.5), `ibd1`, `ibd2` (probabilities of sharing 1 and 2 alleles identical by descent; diagonal 0 and 1; `kinship = ibd1/4 + ibd2/2`). Unrelated pairs are left out. Pedigree-expected values. |
-| `pheno.tsv.gz` | wide: `iid`, then for every replicate `r` = 001..`reps`: `quant__r<r>`, `mrd__r<r>` (>= 0, zero-heavy), `binary__r<r>` (0/1), `tte_time__r<r>` (> 0), `tte_event__r<r>` (0 censored, 1 event of interest, 2 competing event). No missing values. |
+| `pheno.tsv.gz` | wide: `iid`, then for every replicate `r` = 001..`reps`: `quant__r<r>`, `mrd__r<r>` (>= 0, zero-heavy), `binary__r<r>` (0/1), `tte_time__r<r>` (> 0), `tte_event__r<r>` (0 censored, 1 event of interest, 2 competing event). No missing values. Optional extra columns, listed in the meta key `sim.pheno_extra_columns`: `tte_entry__r<r>` (entry time, left truncation; simulator argument `delayed_entry`) and `tte_left__r<r>` (only when the grid factor `visit_detection` is not `off`: the last event-free visit; with `tte_event = 1` the event lies in (`tte_left`, `tte_time`], `tte_time` being the visit that found it; otherwise `tte_left = tte_time`). |
 | `hap_true.bin` | the truth. Raw bytes, no header, exactly `n * 2 * m`, in R array order `dim = c(n, 2, m)`: for each variant, `n` bytes of haplotype 1 then `n` bytes of haplotype 2. Byte = `allele + 2 * (background - 1)` (allele 0 REF / 1 ALT; background 1..K). |
 | `hap_obs.bin` | the same layout: what an analysis may use. Backgrounds with the local-ancestry call error applied; alleles = the truth when `dosage_noise = 0`, else the best-guess call. |
 | `hapdose_obs.bin` | only when `dosage_noise > 0`. Same layout; byte = `round(250 * P(ALT))` for that haplotype, 0..250. |
@@ -101,7 +101,7 @@ against it until the simulator exists.
 
 `<run>/grid.tsv`: one row per cell. Columns, in this order: `cell_id` (`c00001`, `c00002`, ... in row order),
 `design` (`centre`, `oat`, `interaction`, `special`), `stepped` (`none`, a factor name, or `a+b` for an interaction),
-then the 37 factors of `lib/grid_factors.tsv` in its order (`ss_grid_cols()`; `ss_read_grid(path)` reads and
+then the 38 factors of `lib/grid_factors.tsv` in its order (`ss_grid_cols()`; `ss_read_grid(path)` reads and
 validates):
 
 | factor | centre | steps | meaning |
@@ -129,6 +129,7 @@ validates):
 | `event_rate` | 0.18 | 0.05, 0.10, 0.18, 0.30, 0.60 | time to event: share with the event |
 | `censoring`, `nonph`, `competing_rate` | uniform, none, 0 | uniform / admin / anc_dependent; none / early / late / delayed_converging / smooth; 0, 0.1, 0.3 | censoring, non-proportional hazards (F16 shapes: `sim/README.md`), competing events |
 | `frailty_misfit` | none | special cells only: gamma, positive_stable, two_point, heavy | time to event (F08c): distribution of the log frailty (the polygenic part) at the same variance and kinship rank order; `none` = Gaussian, what the GRM frailty model assumes; needs `h2_bg > 0` |
+| `visit_detection` | off | 3mo, 6mo, 3mo_jitter | time to event: an event is seen only at the next scheduled visit (interval censoring); adds `tte_left__r<r>` to `pheno.tsv.gz` |
 | `quant_shape`, `mrd_zero_share` | normal, 0.75 | normal / skew / heavy; 0.60, 0.75, 0.90 | shape of `quant`; zero share of `mrd` |
 | `dosage_noise`, `la_error` | 0, 0 | 0, 0.05, 0.10, 0.20; 0, 0.02, 0.05, 0.10 | imputation noise (1 - r2); local-ancestry call error |
 | `m_null`, `m_bg` | 2000, 2000 | | null variants tested; background variants |

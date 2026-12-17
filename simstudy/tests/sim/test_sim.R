@@ -229,6 +229,22 @@ e <- ss_pheno(T6$ds, "tte", 1); i1 <- seq(1, 1500, 2)
 ok(!length(T6$valid) && abs(mean(e$event) - 0.18) <= 1.5 / 3000 && T6$ds$samples$fid[1] == T6$ds$samples$fid[2] && cor(e$event[i1], e$event[i1 + 1]) > 0.04,
    sprintf("frailty_misfit two_point in a cell with sibs: valid, event rate as asked, sibs' events still correlated (%.3f)", cor(e$event[i1], e$event[i1 + 1])))
 unlink(T6$dir, recursive = TRUE)
+# visit_detection: the same cell with exact times and with visits (no jitter draws nothing, so the exact times are the same)
+V0 <- sim("t_v0", m_bg = 30, m_null = 30, event_rate = 0.3); V3 <- sim("t_v3", m_bg = 30, m_null = 30, event_rate = 0.3, visit_detection = "3mo")
+V6 <- sim("t_v6", m_bg = 30, m_null = 30, event_rate = 0.3, visit_detection = "6mo", .args = list(delayed_entry = 0.3)); Vj <- sim("t_vj", m_bg = 30, m_null = 30, event_rate = 0.3, visit_detection = "3mo_jitter")
+p0 <- fread(file.path(V0$dir, "pheno.tsv.gz")); p3 <- fread(file.path(V3$dir, "pheno.tsv.gz")); p6 <- fread(file.path(V6$dir, "pheno.tsv.gz")); pj <- fread(file.path(Vj$dir, "pheno.tsv.gz"))
+ev <- p0$tte_event__r001 == 1; D3 <- 3 / 48; gap <- p3$tte_time__r001 - p3$tte_left__r001; k3 <- p3$tte_time__r001[ev] / D3
+ok(!length(V3$valid) && !"tte_left__r001" %in% names(p0) && all(c("tte_left__r001", "tte_left__r002") %in% names(p3)) && identical(p0$tte_event__r001, p3$tte_event__r001) &&
+   all(p3$tte_left__r001[ev] < p0$tte_time__r001[ev] + 1e-6 & p0$tte_time__r001[ev] <= p3$tte_time__r001[ev] + 1e-6) && identical(p3$tte_time__r001[!ev], p0$tte_time__r001[!ev]) && all(gap[!ev] == 0),
+   "visit_detection 3mo: same events; each exact event time lies in (tte_left, tte_time]; censored times unchanged with tte_left = tte_time")
+ok(mean(abs(k3 - round(k3)) < 1e-4) > 0.9 && all(gap[ev] <= D3 + 1e-6) && mean(abs(gap[ev] - D3) < 1e-4) > 0.9 && ss_read_kv(file.path(V3$dir, "dataset.meta.tsv"))$sim.pheno_extra_columns == "tte_left",
+   sprintf("visit_detection 3mo: %.0f %% of events found on a 3-month visit (the rest at the last contact), the interval is one visit apart; recorded in the meta", 100 * mean(abs(k3 - round(k3)) < 1e-4)))
+e6 <- p6$tte_event__r001 == 1; g6 <- (p6$tte_time__r001 - p6$tte_left__r001)[e6]
+ok(!length(V6$valid) && all(p6$tte_left__r001 >= p6$tte_entry__r001) && all(p6$tte_time__r001 > p6$tte_entry__r001) && mean(abs(g6 - 6 / 48) < 1e-4) > 0.85 && all(g6 <= 6 / 48 + 1e-6) &&
+   ss_read_kv(file.path(V6$dir, "dataset.meta.tsv"))$sim.pheno_extra_columns == "tte_entry,tte_left", "visit_detection 6mo with delayed entry: visits counted from entry, 6-month intervals, both extra columns recorded")
+gj <- (pj$tte_time__r001 - pj$tte_left__r001)[pj$tte_event__r001 == 1]
+ok(!length(Vj$valid) && all(gj > 0) && all(gj <= 1.5 * D3 + 1e-6) && sd(gj) > 0.1 * D3 && abs(median(gj) - D3) < 0.25 * D3, sprintf("visit_detection 3mo_jitter: intervals vary (SD %.3f of a 3-month step), at most 1.5 steps", sd(gj) / D3))
+unlink(c(V0$dir, V3$dir, V6$dir, Vj$dir), recursive = TRUE)
 T4 <- sim("t_entry", m_bg = 30, m_null = 30, event_rate = 0.3, .args = list(delayed_entry = 0.4)); p4 <- fread(file.path(T4$dir, "pheno.tsv.gz"))
 ok(!length(T4$valid) && all(c("tte_entry__r001", "tte_entry__r002") %in% names(p4)) && all(p4$tte_time__r001 > p4$tte_entry__r001) && abs(mean(p4$tte_entry__r001 > 0) - 0.4) < 0.04 && abs(mean(p4$tte_event__r001) - 0.3) <= 1.5 / nrow(p4),
    "delayed_entry 0.4: tte_entry columns, entry before the exit time for everyone, event rate as asked; still a valid dataset")
