@@ -18,7 +18,9 @@
 # The effect allele: with PLINK .bed input REGENIE takes the LAST allele of the .bim as reference unless --ref-first is
 # given ("--ref-first use the first allele as the reference for BGEN or PLINK bed/bim/fam input [default assumes the
 # last allele is the reference]"), so ALLELE1 = .bim column 5 = ALT. The parser checks ALLELE1 anyway.
-# Arguments (args): bsize1 (100), bsize2 (400), mac_min (10), firth_p (0.05), rint (FALSE), dosage (FALSE).
+# Arguments (args): bsize1 (100), bsize2 (400), mac_min (10), firth_p (0.05), rint (FALSE), dosage (FALSE),
+#   step1_mac_min (5): step 1 uses only the background markers with at least this many minor-allele copies in the
+#   stratum (REGENIE stops on a monomorphic one); rule_other step1_markers / step1_dropped_low_mac say how many.
 # Status: executed for real in tests/cmp/test_real_tools.R with regenie v4.1 (quant, mrd, binary, tte).
 # ============================================================================
 if (!exists("SS_CMP_COMMON")) sys.source(file.path(SS_ROOT, "comparators", "common.R"), envir = globalenv())
@@ -64,7 +66,12 @@ ss_cmp_regenie <- function(ds, trait, mode, args) {
         common <- c("--keep", kf, "--phenoFile", f, "--phenoColList", ycol, if (type == "tte") c("--eventColList", "event"),
                     if (length(cov)) c("--covarFile", f, "--covarColList", paste(cov, collapse = ",")), tflag, if (cmp_flag(args$rint) && type == "quantitative") "--apply-rint",
                     "--threads", thr)
-        cmp_exec(regenie, c("--step", 1, "--bed", step1, common, "--bsize", as.integer(cmp_num(args$bsize1, 100)), "--lowmem", "--lowmem-prefix", paste0(pre, "_tmp"), "--out", paste0(pre, "_s1")),
+        # step 1 stops ("SNP ... has low variance") on a background marker that is monomorphic in the stratum: give it only
+        # the markers with at least step1_mac_min minor-allele copies among the stratum's people
+        mb <- cmp_mac(ds, ds$idx$bg, keep)$mac; use <- mb >= cmp_num(args$step1_mac_min, 5)
+        if (sum(use) < 2) return(ss_status("not_applicable", sprintf("regenie step 1: %d of %d background markers have >= %g minor-allele copies in the stratum", sum(use), length(mb), cmp_num(args$step1_mac_min, 5))))
+        ext <- cmp_write_table(data.table::data.table(id = ds$variants$variant_id[ds$idx$bg[use]]), paste0(pre, ".step1.extract"), header = FALSE)
+        cmp_exec(regenie, c("--step", 1, "--bed", step1, "--extract", ext, common, "--bsize", as.integer(cmp_num(args$bsize1, 100)), "--lowmem", "--lowmem-prefix", paste0(pre, "_tmp"), "--out", paste0(pre, "_s1")),
                  paste0(pre, ".step1.stdout"), "regenie step 1")
         pred <- paste0(pre, "_s1_pred.list")
         if (!file.exists(pred) || file.size(pred) == 0) { lg <- if (file.exists(paste0(pre, "_s1.log"))) readLines(paste0(pre, "_s1.log"), warn = FALSE) else character(0)
@@ -73,7 +80,7 @@ ss_cmp_regenie <- function(ds, trait, mode, args) {
                             if (type != "quantitative") c("--firth", "--approx", "--pThresh", cmp_num(args$firth_p, 0.05)), "--out", paste0(pre, "_s2")),
                  paste0(pre, ".step2.stdout"), "regenie step 2")
         r <- cmp_parse_regenie(cmp_need_file(paste0(pre, "_s2_", ycol, ".regenie"), "regenie step 2"), binary = type != "quantitative")
-        r[, rule_other := cmp_kv(input = if (is.null(pg)) "hardcall" else "dosage", version = pr$version, step1_markers = length(ds$idx$bg))]
+        r[, rule_other := cmp_kv(input = if (is.null(pg)) "hardcall" else "dosage", version = pr$version, step1_markers = sum(use), step1_dropped_low_mac = sum(!use))]
         r
     })
 }
