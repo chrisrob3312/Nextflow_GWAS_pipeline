@@ -24,7 +24,7 @@ h2_bg	num	0.3	0|0.3|0.5	polygenic background (share of liability variance that f
 prevalence	num	0.10	0.01|0.05|0.10|0.20|0.50	binary trait: share of cases
 event_rate	num	0.18	0.05|0.10|0.18|0.30|0.60	time to event: share with the event of interest
 censoring	chr	uniform	uniform|admin|anc_dependent	censoring: uniform, administrative (one end date), or dependent on global ancestry
-nonph	chr	none	none|early|late	non-proportional hazards: the genetic hazard ratio acts only early or only late
+nonph	chr	none	none|early|late|delayed_converging|smooth	non-proportional hazards (F16): the genetic hazard ratio acts only early or only late (break at the median event time); delayed_converging: none before the 25 % event quantile, full to the 75 %, then -0.25 x (converging tails); smooth: full before the 25 % quantile, fading linearly in log time to none at the 75 %
 competing_rate	num	0	0|0.1|0.3	share with a competing event (event code 2)
 quant_shape	chr	normal	normal|skew|heavy	residual shape of the quant trait: normal, skewed, heavy-tailed
 mrd_zero_share	num	0.75	0.60|0.75|0.90	mrd trait: share at zero or in (0, 0.01); the rest positive, roughly normal with extreme tails

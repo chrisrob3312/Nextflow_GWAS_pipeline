@@ -46,7 +46,7 @@ ss_validate_grid <- function(g, f = ss_grid_factors()) {
     if (any(num("minority_share") * num("k_anc") > 1 + 1e-9)) add("minority_share cannot exceed 1 / k_anc (it is the SMALLEST background's share)")
     enum <- list(fam_structure = c("sibpair", "parent_child", "trio", "nuclear4", "threegen", "mixed"), maf_pattern = c("similar", "differ"),
                  effect_pattern = c("shared", "graded", "focal", "opposite"), censoring = c("uniform", "admin", "anc_dependent"),
-                 nonph = c("none", "early", "late"), quant_shape = c("normal", "skew", "heavy"))
+                 nonph = c("none", "early", "late", "delayed_converging", "smooth"), quant_shape = c("normal", "skew", "heavy"))
     for (p in names(enum)) if (!all(g[[p]] %in% enum[[p]])) add(p, " must be one of ", paste(enum[[p]], collapse = ", "))
     am <- g$admix_mean[g$admix_mean != "auto"]
     if (length(am)) { okm <- mapply(function(s, k) { v <- suppressWarnings(as.numeric(strsplit(s, ",")[[1]])); length(v) == k && !anyNA(v) && abs(sum(v) - 1) < 1e-6 && all(v > 0) },

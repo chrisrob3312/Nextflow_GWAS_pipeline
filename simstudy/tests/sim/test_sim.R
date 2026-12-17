@@ -198,6 +198,22 @@ for (np in c("early", "late")) { T3 <- sim(paste0("t_", np), n = 6000, nonph = n
     be <- coef(coxph(Surv(pmin(e$time, ts), e$event * (e$time <= ts)) ~ g + X))[1]; late <- e$time > ts; bl <- coef(coxph(Surv(e$time[late], e$event[late]) ~ g[late] + X[late, ]))[1]
     ok(!length(T3$valid) && abs(mean(e$time[e$event == 1] <= ts) - 0.5) < 0.1 && if (np == "early") be > 0.4 && abs(bl) < 0.1 else abs(be) < 0.1 && bl > 0.4, sprintf("nonph %s: log hazard ratio %.2f before and %.2f after the change point (truth 0.5 on the %s side, 0 on the other)", np, be, bl, np))
     unlink(T3$dir, recursive = TRUE) }
+# F16 shapes: the per-allele log hazard ratio in the three windows cut at the recorded t25 and t75
+for (np in c("delayed_converging", "smooth")) { T3 <- sim(paste0("t_", np), n = 6000, nonph = np, n_causal = 10, maf = 0.2, maf_pattern = "similar", effect_tte = 0.5, event_rate = 0.6, h2_bg = 0, fam_share = 0, m_bg = 10, m_null = 10, reps_per_block = 1)
+    ds <- T3$ds; e <- ss_pheno(ds, "tte", 1); g <- rowSums(ss_dose(ss_read_hap(ds, ds$idx$causal, "true"))); cp <- ss_read_kv(file.path(ds$dir, "dataset.meta.tsv"))$sim.tte_change_point
+    ts <- as.numeric(strsplit(cp, "/", fixed = TRUE)[[1]]); d <- data.frame(time = e$time, event = e$event, g = g, q3 = ds$samples$q_3, x1 = ds$samples$x1, x2 = ds$samples$x2)
+    sp <- survSplit(Surv(time, event) ~ ., data = d, cut = ts, episode = "ep"); bw <- coef(coxph(Surv(tstart, time, event) ~ g:factor(ep) + q3 + x1 + x2, data = sp))[paste0("g:factor(ep)", 1:3)]
+    want <- if (np == "delayed_converging") c(0, 0.5, -0.125) else c(0.5, NA, 0)
+    okw <- if (np == "delayed_converging") all(abs(bw - want) < 0.1) else abs(bw[1] - 0.5) < 0.1 && abs(bw[3]) < 0.1 && bw[2] > 0.08 && bw[2] < 0.42
+    ok(!length(T3$valid) && length(ts) == 2L && ts[1] < ts[2] && okw && abs(mean(e$event) - 0.6) <= 1.5 / ds$n,
+       sprintf("nonph %s: log hazard ratio %.2f / %.2f / %.2f before t25, between, after t75 (truth %s); t25/t75 recorded; event rate as asked", np, bw[1], bw[2], bw[3],
+               if (np == "smooth") "0.5 / fading / 0" else "0 / 0.5 / -0.125"))
+    unlink(T3$dir, recursive = TRUE) }
+pw <- .ss_tte_piecewise(rep(2, 5), c(-1, -0.5, 0, 0.5, 1), rep(0, 5), c(0.1, 0.5, 1, 2, 4), 1.2, c(0.3, 1), c(1, 1, 1), c(0, 0, 0))
+ok(isTRUE(all.equal(pw, (c(0.1, 0.5, 1, 2, 4) / (2 * exp(c(-1, -0.5, 0, 0.5, 1))))^(1 / 1.2))), "the piecewise inversion with a constant weight is the Weibull inversion")
+sm <- .ss_tte_piecewise(rep(1, 3), c(1.5, 1.5, 1.5), rep(0, 3), c(0.2, 1, 3), 1.2, c(0.5, 2), c(1, 1 + log(0.5) / log(4), 0), c(0, -1 / log(4), 0))
+Hn <- function(t) integrate(function(s) exp(1.5 * pmin(1, pmax(0, 1 - log(s / 0.5) / log(4)))) * 1.2 * s^0.2, 0, t)$value
+ok(max(abs(sapply(sm, Hn) - c(0.2, 1, 3))) < 1e-5, "the smooth shape's closed-form inversion agrees with numerical integration of its hazard")
 T4 <- sim("t_entry", m_bg = 30, m_null = 30, event_rate = 0.3, .args = list(delayed_entry = 0.4)); p4 <- fread(file.path(T4$dir, "pheno.tsv.gz"))
 ok(!length(T4$valid) && all(c("tte_entry__r001", "tte_entry__r002") %in% names(p4)) && all(p4$tte_time__r001 > p4$tte_entry__r001) && abs(mean(p4$tte_entry__r001 > 0) - 0.4) < 0.04 && abs(mean(p4$tte_event__r001) - 0.3) <= 1.5 / nrow(p4),
    "delayed_entry 0.4: tte_entry columns, entry before the exit time for everyone, event rate as asked; still a valid dataset")

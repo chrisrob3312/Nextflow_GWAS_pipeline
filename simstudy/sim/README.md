@@ -80,6 +80,12 @@ Rscript simstudy/tests/sim/test_sim.R                       # 89 checks, about a
     ancestry). The scale is solved so that exactly `event_rate` of the people have the event.
   - `nonph` `early` / `late`: the genetic effect acts only before / only after the change point (the median event
     time), recorded as `sim.tte_change_point`.
+  - `nonph` `delayed_converging` (F16): no genetic effect before the 25 % event-time quantile, the full effect up to
+    the 75 % quantile, then -0.25 x the effect (the survival curves converge again; Lin et al.'s delayed effect with
+    converging tails). `smooth`: the full effect before the 25 % quantile, fading linearly in log time to none at the
+    75 % quantile, nothing after: no jump for a piecewise test to find. Both quantiles come from the proportional-
+    hazards draw and are recorded as `t25/t75` in `sim.tte_change_point`. Drawn by exact inversion of the piecewise
+    cumulative hazard.
   - `competing_rate`: a second Weibull clock; its scale is solved for that share of event code 2.
   - `--delayed_entry` (argument): that share of people enter late; their event time is drawn given event-free at
     entry. Adds the columns `tte_entry__r<NNN>` to `pheno.tsv.gz`.

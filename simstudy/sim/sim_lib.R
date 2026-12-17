@@ -315,7 +315,14 @@ ss_sim_effects <- function(variant_ids, K, effect_pattern, effect_quant, effect_
 # One time-to-event replicate. Cumulative hazard of person i: a_i H0(min(t, tstar)) + b_i (H0(t) - H0(tstar))+, with
 # H0(t) = t^shape, a_i = exp(lp0 + g_i [effect on early]), b_i = exp(lp0 + g_i [effect on late]); nonph "none": a = b;
 # "early" / "late": the genetic part (centred) acts only before / only after tstar, the median event time of the
-# proportional-hazards draw, so the per-allele log hazard ratio is beta on one side and 0 on the other. The event time is drawn
+# proportional-hazards draw, so the per-allele log hazard ratio is beta on one side and 0 on the other.
+# The two smooth-or-three-piece shapes (F16) use t25 and t75, the 25 % and 75 % event-time quantiles of the
+# proportional-hazards draw, and act on the centred genetic part gc through a weight w(t) (log HR(t) = beta w(t)):
+#   "delayed_converging": w = 0 before t25, 1 from t25 to t75, -0.25 after t75 (Lin et al. 2020's delayed effect with
+#                         converging tails; their HR 0.99 -> 0.48 -> 1.2 has the same 0 / 1 / -0.25 ratio on the log scale)
+#   "smooth":             w = 1 before t25, falling linearly in log t to 0 at t75, 0 after: a continuous fading
+#                         effect with no jump, so no piecewise test gains from knowing a break point.
+# Both are drawn by exact inversion of the piecewise cumulative hazard (.ss_tte_piecewise). The event time is drawn
 # conditional on being event-free at entry (left truncation), so delayed entry needs no rejection. A competing event
 # has its own Weibull clock from entry. Censoring: uniform (entry + U(0, c)), admin (entry + c), anc_dependent
 # (entry + U(0, c) exp(-q_K): the focal background's people are followed for less time). c, and the competing clock's
@@ -339,8 +346,13 @@ ss_sim_effects <- function(variant_ids, K, effect_pattern, effect_quant, effect_
         if (!is.finite(lc)) ss_stop("time to event: event_rate ", event_rate, " cannot be reached (too many competing events)")
         list(C = Cfun(lc), T2 = T2)
     }
-    a <- exp(lp0 + g); Tev <- H0i(H0(A) + E / a); tstar <- NA_real_
-    if (nonph != "none") {
+    a <- exp(lp0 + g); Tev <- H0i(H0(A) + E / a); tstar <- tstar2 <- NA_real_
+    if (nonph %in% c("delayed_converging", "smooth")) {
+        s0 <- solve(Tev); ev <- Tev <= s0$C & Tev < s0$T2; qq <- stats::quantile(Tev[ev], c(0.25, 0.75), names = FALSE); tstar <- qq[1]; tstar2 <- qq[2]
+        L <- log(tstar2 / tstar)
+        w <- if (nonph == "delayed_converging") list(a = c(0, 1, -0.25), c = c(0, 0, 0)) else list(a = c(1, 1 + log(tstar) / L, 0), c = c(0, -1 / L, 0))
+        Tev <- .ss_tte_piecewise(exp(lp0 + mean(g)), g - mean(g), A, E, shape, c(tstar, tstar2), w$a, w$c)
+    } else if (nonph != "none") {
         s0 <- solve(Tev); ev <- Tev <= s0$C & Tev < s0$T2; tstar <- stats::median(Tev[ev])
         gc <- g - mean(g)                                             # the mean genetic shift stays on throughout, so the change point stays near the median event
         a <- exp(lp0 + mean(g) + if (nonph == "early") gc else 0); b <- exp(lp0 + mean(g) + if (nonph == "late") gc else 0)
@@ -349,9 +361,33 @@ ss_sim_effects <- function(variant_ids, K, effect_pattern, effect_quant, effect_
     }
     s <- solve(Tev)
     time <- pmin(Tev, s$T2, s$C); code <- ifelse(Tev <= s$C & Tev < s$T2, 1L, ifelse(s$T2 < Tev & s$T2 <= s$C, 2L, 0L))
-    sc <- stats::median(time); time <- time / sc; A <- A / sc; tstar <- tstar / sc       # time unit: the median follow-up
+    sc <- stats::median(time); time <- time / sc; A <- A / sc; tstar <- tstar / sc; tstar2 <- tstar2 / sc       # time unit: the median follow-up
     entry <- floor(A * 1e6) / 1e6; time <- pmax(round(time, 6), entry + 1e-6)
-    list(time = time, event = code, entry = entry, tstar = tstar)
+    list(time = time, event = code, entry = entry, tstar = tstar, tstar2 = tstar2)
+}
+# .ss_tte_piecewise(): event times under a cumulative hazard whose genetic log hazard ratio changes with time, by exact
+# inversion. Three segments [0, b1), [b1, b2), [b2, Inf); on segment j the hazard of person i is
+#   base_i exp(gc_i w_j(s)) shape s^(shape - 1),  w_j(s) = wa[j] + wc[j] log(s)
+# so its integral is a power of s and inverts in closed form (k = shape + gc wc[j]; k = 0 gives a logarithm). wc[1]
+# must be 0 (the first segment starts at 0). The person is event-free at entry A and needs E (Exp(1)) more hazard.
+.ss_tte_piecewise <- function(base, gc, A, E, shape, brk, wa, wc) {
+    if (wc[1] != 0 || length(brk) != 2L || !(brk[1] < brk[2])) ss_stop("internal: .ss_tte_piecewise needs wc[1] = 0 and two increasing break points")
+    lo <- c(0, brk); hi <- c(brk, Inf); n <- length(base)
+    seg <- function(j, u, v) {                                     # integral of the hazard over [u, v] within segment j
+        r <- base * exp(gc * wa[j]) * shape; k <- shape + gc * wc[j]
+        out <- ifelse(abs(k) > 1e-10, r * (v^k - u^k) / ifelse(abs(k) > 1e-10, k, 1), r * log(v / u)); out[v <= u] <- 0; out }
+    inv <- function(j, u, h, idx) {                                # t in segment j with integral h from u
+        r <- (base * exp(gc * wa[j]) * shape)[idx]; k <- (shape + gc * wc[j])[idx]
+        ifelse(abs(k) > 1e-10, pmax(u^k + h * k / r, 0)^(1 / ifelse(abs(k) > 1e-10, k, 1)), u * exp(h / r)) }
+    HA <- numeric(n); for (j in 1:3) { v <- pmin(A, hi[j]); HA <- HA + ifelse(A > lo[j], seg(j, rep(lo[j], n), v), 0) }
+    rem <- HA + E; Tt <- rep(NA_real_, n)                          # walk the segments from time 0 on the total hazard
+    for (j in 1:3) {
+        cap <- if (j < 3) seg(j, rep(lo[j], n), rep(hi[j], n)) else rep(Inf, n)
+        here <- is.na(Tt) & rem <= cap
+        if (any(here)) Tt[here] <- inv(j, lo[j], rem[here], here)
+        rem[is.na(Tt)] <- rem[is.na(Tt)] - cap[is.na(Tt)]
+    }
+    pmax(Tt, A)
 }
 # ss_sim_phenotypes(): all four traits for every replicate. Linear predictor shared by the traits (each on its scale):
 #     baseline_anc * q_K + 0.2 x1 + 0.3 x2 + polygenic + sum over causal variants and backgrounds of beta * dose
@@ -395,7 +431,7 @@ ss_sim_phenotypes <- function(iid, X, qK, G, prs, reps, baseline_anc = 0.5, h2_b
         o <- list(round(quant, 5), round(mrd, 6), binary, tt$time, tt$event); names(o) <- paste0(c("quant__", "mrd__", "binary__", "tte_time__", "tte_event__"), tag)
         if (delayed_entry > 0) o[[paste0("tte_entry__", tag)]] <- tt$entry
         out[[r]] <- o
-        stat[[r]] <- c(prevalence = mean(binary), event_rate = mean(tt$event == 1L), competing_rate = mean(tt$event == 2L), mrd_zero_share = mean(mrd < 0.01), tstar = tt$tstar)
+        stat[[r]] <- c(prevalence = mean(binary), event_rate = mean(tt$event == 1L), competing_rate = mean(tt$event == 2L), mrd_zero_share = mean(mrd < 0.01), tstar = tt$tstar, tstar2 = tt$tstar2)
     }
     list(pheno = as.data.table(c(list(iid = iid), unlist(out, recursive = FALSE))), realised = do.call(rbind, stat))
 }
@@ -505,7 +541,8 @@ ss_simulate_block <- function(cell, block, out_dir, gen_admix = 10, delayed_entr
                    sim.prevalence_realised = signif(rl[["prevalence"]], 6), sim.event_rate_realised = signif(rl[["event_rate"]], 6),
                    sim.competing_rate_realised = signif(rl[["competing_rate"]], 6), sim.mrd_zero_share_realised = signif(rl[["mrd_zero_share"]], 6),
                    sim.pheno_extra_columns = if (delayed_entry > 0) "tte_entry" else "none",
-                   sim.tte_change_point = if (cell$nonph == "none") "none" else paste(signif(ph$realised[, "tstar"], 6), collapse = ",")))
+                   sim.tte_change_point = if (cell$nonph == "none") "none" else if (cell$nonph %in% c("early", "late")) paste(signif(ph$realised[, "tstar"], 6), collapse = ",")
+                                           else paste(signif(ph$realised[, "tstar"], 6), signif(ph$realised[, "tstar2"], 6), sep = "/", collapse = ",")))
     ss_write_dataset_tables(out_dir, meta, samples, variants, truth, pp$kinship, ph$pheno)
     if (estimate_kinship) ss_fwrite(ss_sim_estimate_kinship(gg$bg_dose, gg$qhat, gg$bg_alt, gg$bg_cnt, kinship_est_min), file.path(out_dir, "kinship_est.tsv"))
     ss_finish_dataset(out_dir)
