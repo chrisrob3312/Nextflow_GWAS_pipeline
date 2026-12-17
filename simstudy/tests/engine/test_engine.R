@@ -3,7 +3,7 @@
 # simstudy/tests/engine/test_engine.R: tests of the integrated engine (simstudy/engine/)
 # ============================================================================
 #   Rscript simstudy/tests/engine/test_engine.R [--only <sections>] [--tmp <dir>] [--keep]
-# Sections (comma-separated for --only): linalg, exact, today, reduce, kback, gate, spa, rules, calib, control, contract
+# Sections (comma-separated for --only): linalg, exact, today, reduce, kback, gate, spa, rules, calib, control, contract, cache
 # Every dataset is simulated inline (tests/engine/helpers.R, tests/fixture.R) with fixed seeds; nothing else is read.
 # Prints one line per check ("ok" / "FAIL") and "N passed, M failed"; exit 1 on any failure, 2 on a bad command line.
 # Needs R packages data.table, Matrix, survival (optparse for the command line). coxme is used when installed (one
@@ -14,12 +14,12 @@ SS_ROOT <- normalizePath(file.path(here, "..", ".."))
 source(file.path(SS_ROOT, "lib", "ss_lib.R")); source(file.path(SS_ROOT, "tests", "fixture.R")); source(file.path(here, "helpers.R"))
 suppressPackageStartupMessages(library(optparse))
 opt <- tryCatch(ss_parse_args(list(
-    make_option("--only", type = "character", default = "", help = "run these sections only (comma-separated): linalg, exact, today, reduce, kback, gate, spa, rules, calib, control, contract"),
+    make_option("--only", type = "character", default = "", help = "run these sections only (comma-separated): linalg, exact, today, reduce, kback, gate, spa, rules, calib, control, contract, cache"),
     make_option("--tmp", type = "character", default = "", help = "folder for the simulated datasets (default: a temporary folder)"),
     make_option("--keep", action = "store_true", default = FALSE, help = "keep the simulated datasets")),
     "Tests of the integrated engine: equivalence with lm / glm / coxph, the reductions, K = 2 and K = 5, the saddlepoint against a permutation distribution, the rules, null calibration, the negative control, the contract."),
     error = function(e) quit(status = 2))
-ALL <- c("linalg", "exact", "today", "reduce", "kback", "gate", "spa", "rules", "calib", "control", "contract")
+ALL <- c("linalg", "exact", "today", "reduce", "kback", "gate", "spa", "rules", "calib", "control", "contract", "cache")
 only <- if (nzchar(opt$only)) strsplit(opt$only, ",", fixed = TRUE)[[1]] else ALL
 if (length(setdiff(only, ALL))) { cat("unknown section(s):", paste(setdiff(only, ALL), collapse = ", "), "\n"); quit(status = 2) }
 source(file.path(SS_ROOT, "engine", "engine.R")); source(file.path(SS_ROOT, "engine", "today.R"))
@@ -328,6 +328,32 @@ if (section("contract")) {
     check("command line: --help lists every rule cutoff", all(sapply(c("spa_cutoff", "spa_skew_eps", "firth_events", "refit_p", "bg_min_count", "mac_min"), function(k) any(grepl(k, hp)))))
     if (!opt$keep) unlink(fx, recursive = TRUE)
 }
+# ---------------------------------------------------------------------------------------------------------------------
+if (section("cache")) {
+    dsH <- eng_test_dataset(dsdir("cache"), n = 300, K = 3, m = 40, npair = 40, fam_sd = 0.8, event_rate = 0.4, seed = 51)
+    eng_cache_clear(); fresh <- list()
+    for (f in c("base", "spagrm", "melded")) { eng_cache_clear(); fresh[[f]] <- run_gwas(dsH, "tte", 1, "mega", f, null_backend = "fallback") }
+    eng_cache_clear(); cached <- lapply(setNames(nm = c("base", "spagrm", "melded")), function(f) run_gwas(dsH, "tte", 1, "mega", f, null_backend = "fallback"))
+    st <- eng_cache_stats()
+    check(sprintf("null cache: three feature sets on one trait x replicate fit the time-to-event null once (fits %d, memory hits %d)", st$fit, st$memory),
+          st$fit == 1L && st$memory == 2L && grepl("null_cache=fit", cached$base$rule_other[1]) && grepl("null_cache=memory", cached$melded$rule_other[1]))
+    check("null cache: a cached null gives the same p, beta and se as a fresh fit, for every feature set",
+          all(vapply(names(fresh), function(f) identical(fresh[[f]]$p, cached[[f]]$p) && identical(fresh[[f]]$beta, cached[[f]]$beta) && identical(fresh[[f]]$se, cached[[f]]$se), NA)))
+    sr <- run_gwas(dsH, "tte", 1, "stratified", "base", null_backend = "fallback"); nfit <- sum(vapply(attr(sr, "null"), function(x) x$status == "ok", NA))
+    run_gwas(dsH, "quant", 1, "mega", "base"); run_gwas(dsH, "quant", 1, "mega", "groupvar")
+    check(sprintf("null cache: another pooling (each of %d fitted strata), another trait and another null option (groupvar) are separate entries", nfit), nfit >= 1L && eng_cache_stats()$fit == 1L + nfit + 2L)
+    v1 <- dsH$variants$variant_id[1:10]; v2 <- dsH$variants$variant_id[11:30]; n0 <- eng_cache_stats()$fit
+    b1 <- run_gwas(dsH, "tte", 1, "mega", "base", variants = v1, null_backend = "fallback"); b2 <- run_gwas(dsH, "tte", 1, "mega", "base", variants = v2, null_backend = "fallback")
+    check("null cache: variant blocks reuse the null and give the rows of the whole run", eng_cache_stats()$fit == n0 &&
+          isTRUE(all.equal(rbind(b1, b2)[order(variant_id)]$p, cached$base[variant_id %in% c(v1, v2)][order(variant_id)]$p, tolerance = 1e-10)))
+    cdir <- file.path(TMP, "nullcache"); dir.create(cdir)
+    eng_cache_clear(); d1 <- run_gwas(dsH, "tte", 1, "mega", "melded", null_backend = "fallback", null_cache_dir = cdir)
+    eng_cache_clear(); d2 <- run_gwas(dsH, "tte", 1, "mega", "melded", null_backend = "fallback", null_cache_dir = cdir)
+    check("null cache on disk: a second process (memory emptied) reads the null from null_cache_dir (null_cache=disk), same p",
+          length(list.files(cdir, "^engnull_.*\\.rds$")) == 1L && grepl("null_cache=disk", d2$rule_other[1]) && identical(d1$p, d2$p) && identical(d1$p, fresh$melded$p))
+    eng_cache_clear(); drop(dsH)
+}
+
 if (!opt$keep && !nzchar(opt$tmp)) unlink(TMP, recursive = TRUE)
 cat(sprintf("%d passed, %d failed\n", npass, nfail))
 quit(status = if (nfail > 0L) 1L else 0L)

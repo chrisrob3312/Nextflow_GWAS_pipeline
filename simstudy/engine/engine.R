@@ -74,11 +74,67 @@ eng_acat <- function(P) {
 .eng_num_arg <- function(x, default) { if (is.null(x) || (length(x) == 1 && (is.na(x) || identical(x, "NA") || identical(x, "")))) return(default); v <- suppressWarnings(as.numeric(x)); if (is.na(v)) stop("not a number: ", x); v }
 .eng_flag_arg <- function(x, default) { if (is.null(x)) return(default); if (is.logical(x)) return(isTRUE(x)); toupper(as.character(x)) %in% c("TRUE", "T", "1", "YES") }
 
+# --- the null-model cache ---------------------------------------------------------------------------------------------
+# A null model depends on the dataset, the trait, the replicate, the people analysed (the stratum, or everyone) and the
+# null-relevant options (per-group residual variance, backend), never on the variants or on any rule cutoff. So it is
+# fitted once per (dataset, trait, replicate, people, null options) and reused across feature sets, sweeps and variant
+# blocks within one R process (a chain task runs every method id of its group in one process). The score-variance
+# operator (eng_projector) and the related pairs are kept alongside. Keys are hashes of those inputs (the pheno file's
+# size and time stamp included, so a rewritten dataset is never served stale); the memory cache holds one dataset at a
+# time (a new dataset folder empties it) and at most 'ss.engine.cache_max' null models (option, default 400; a null is
+# a few MB at n = 10,000). The large Cox variance operators are kept for the 4 most recent nulls only.
+# Optional disk layer: null_cache_dir (run_gwas argument) or the environment variable SS_ENGINE_CACHE_DIR names a
+# folder shared by the processes of a run (e.g. engine_A's mega and engine_B's local-ancestry calls fit the same
+# everyone-null); each null is one <hash>.rds, written atomically. args$tmpdir is not used for it: the runner deletes
+# that folder after every call. Every row says where its null came from: null_cache=fit|memory|disk in rule_other.
+# eng_cache_clear() empties the memory cache; eng_cache_stats() counts fits and hits.
+.ENG_CACHE <- new.env(parent = emptyenv())
+eng_cache_clear <- function() { rm(list = ls(.ENG_CACHE, all.names = TRUE), envir = .ENG_CACHE); invisible(NULL) }
+eng_cache_stats <- function() list(fit = .ENG_CACHE$n_fit %||% 0L, memory = .ENG_CACHE$n_memory %||% 0L, disk = .ENG_CACHE$n_disk %||% 0L,
+                                   nulls = length(.ENG_CACHE$nul), projectors = length(.ENG_CACHE$proj))
+.eng_hash <- function(x) {
+    if (requireNamespace("digest", quietly = TRUE)) return(digest::digest(x, algo = "xxhash64"))
+    f <- tempfile("engkey"); on.exit(unlink(f)); saveRDS(x, f, compress = FALSE); unname(tools::md5sum(f))
+}
+.eng_cache_count <- function(what) assign(paste0("n_", what), (get0(paste0("n_", what), envir = .ENG_CACHE) %||% 0L) + 1L, envir = .ENG_CACHE)
+# fit() is called only on a miss; an error from it is cached too (the same inputs fail the same way)
+.eng_null_cached <- function(key, fit, dir = NULL) {
+    E <- .ENG_CACHE
+    if (!identical(E$dataset, key$dataset)) { eng_cache_clear(); E$dataset <- key$dataset; E$nul <- list(); E$proj <- list() }
+    h <- .eng_hash(key)
+    if (!is.null(E$nul[[h]])) { .eng_cache_count("memory"); return(list(nul = E$nul[[h]], hash = h, how = "memory")) }
+    f <- if (!is.null(dir) && nzchar(dir) && dir.exists(dir)) file.path(dir, paste0("engnull_", h, ".rds")) else NULL
+    nul <- NULL; how <- "fit"
+    if (!is.null(f) && file.exists(f)) { nul <- tryCatch(readRDS(f), error = function(e) NULL); if (!is.null(nul)) how <- "disk" }
+    if (is.null(nul)) {
+        nul <- tryCatch(fit(), error = function(e) e)
+        if (!is.null(f) && !inherits(nul, "error")) { tmp <- paste0(f, ".", Sys.getpid(), ".tmp")
+            ok <- tryCatch({ saveRDS(nul, tmp); file.rename(tmp, f) }, error = function(e) FALSE); if (!isTRUE(ok) && file.exists(tmp)) unlink(tmp) }
+    }
+    .eng_cache_count(how)
+    cap <- getOption("ss.engine.cache_max", 400L)
+    if (length(E$nul) >= cap) E$nul <- E$nul[-seq_len(length(E$nul) - cap + 1L)]
+    E$nul[[h]] <- nul
+    list(nul = nul, hash = h, how = how)
+}
+.eng_proj_cached <- function(h, nul, variance) {
+    E <- .ENG_CACHE; k <- paste(h, variance)
+    if (!is.null(E$proj[[k]])) return(E$proj[[k]])
+    P <- eng_projector(nul, variance)
+    if (length(E$proj) >= 4L) E$proj <- E$proj[-1L]
+    E$proj[[k]] <- P
+    P
+}
+.eng_dataset_key <- function(ds) {
+    f <- file.path(ds$dir, "pheno.tsv.gz"); fi <- file.info(f)
+    paste(normalizePath(ds$dir, mustWork = FALSE), ds$cell_id, ds$block, fi$size, format(fi$mtime, "%Y%m%d%H%M%OS3"), sep = "|")
+}
+
 run_gwas <- function(dataset, trait, rep = 1L, mode = c("stratified", "mega", "local"), features = "melded",
                      spa_cutoff = 2, spa_skew_eps = NA, firth_events = 10, refit_p = 1e-4, bg_min_count = 10, mac_min = 10,
                      dosage = FALSE, variants = NULL, null_backend = "auto", refit_replaces = c("effect", "all"),
                      af_min_mac = 20, af_slope_p = 0.05, p_se = TRUE, min_n = 30, min_events = 10, block_size = NULL,
-                     settings = NULL, verbose = FALSE) {
+                     null_cache_dir = Sys.getenv("SS_ENGINE_CACHE_DIR", ""), settings = NULL, verbose = FALSE) {
     if (!is.null(settings)) {                                                    # a settings file fills in what was not given
         kv <- ss_read_kv(settings); given <- names(as.list(match.call()))[-1]
         for (k in setdiff(intersect(names(kv), names(formals(run_gwas))), c(given, "dataset", "settings"))) assign(k, kv[[k]])
@@ -91,7 +147,8 @@ run_gwas <- function(dataset, trait, rep = 1L, mode = c("stratified", "mega", "l
               refit_p = .eng_num_arg(refit_p, 1e-4), bg_min_count = .eng_num_arg(bg_min_count, 10), mac_min = .eng_num_arg(mac_min, 10),
               dosage = .eng_flag_arg(dosage, FALSE), null_backend = null_backend, refit_replaces = refit_replaces,
               af_min_mac = .eng_num_arg(af_min_mac, 20), af_slope_p = .eng_num_arg(af_slope_p, 0.05), p_se = .eng_flag_arg(p_se, TRUE),
-              min_n = .eng_num_arg(min_n, 30), min_events = .eng_num_arg(min_events, 10), block_size = block_size, verbose = verbose)
+              min_n = .eng_num_arg(min_n, 30), min_events = .eng_num_arg(min_events, 10), block_size = block_size, verbose = verbose,
+              null_cache_dir = null_cache_dir, trait = trait, rep = as.integer(rep), dskey = .eng_dataset_key(ds))
     if (a$spa_cutoff < 0 || a$refit_p < 0 || a$refit_p > 1 || a$bg_min_count < 0 || a$mac_min < 0) ss_stop("run_gwas: a cutoff is out of range")
     plan <- eng_plan(features, type, pooling)
     if (!is.null(plan$not_applicable)) return(ss_status("not_applicable", plan$not_applicable))
@@ -119,7 +176,8 @@ ss_engine <- function(ds, trait, mode, args) {
              refit_p = args$refit_p %||% 1e-4, bg_min_count = args$bg_min_count %||% 10, mac_min = args$mac_min %||% 10,
              dosage = args$dosage %||% FALSE, variants = args$variants, null_backend = args$null_backend %||% "auto",
              refit_replaces = args$refit_replaces %||% "effect", af_min_mac = args$af_min_mac %||% 20, af_slope_p = args$af_slope_p %||% 0.05,
-             p_se = args$p_se %||% TRUE, min_n = args$min_n %||% 30, min_events = args$min_events %||% 10, block_size = args$block_size)
+             p_se = args$p_se %||% TRUE, min_n = args$min_n %||% 30, min_events = args$min_events %||% 10, block_size = args$block_size,
+             null_cache_dir = args$null_cache_dir %||% Sys.getenv("SS_ENGINE_CACHE_DIR", ""))
 }
 
 # rows of a subset that is not analysed (too small, or the null model failed): one row per variant x test, no p
@@ -134,13 +192,16 @@ ss_engine <- function(ds, trait, mode, args) {
     small <- n < a$min_n || (!is.null(ev) && (sum(ev == 1) < a$min_events || (type == "binary" && sum(ev == 0) < a$min_events)))
     if (small) return(list(rows = .eng_na_rows(ds, idx, stratum, tests, "not_applicable", n), info = list(status = "too small")))
     X <- Xall[keep, , drop = FALSE]
-    nul <- tryCatch(eng_null(type, y = if (type != "tte") ph$y[keep], time = if (type == "tte") ph$time[keep], event = if (type == "tte") ph$event[keep],
-                             X = X, grm = grm[keep, keep, drop = FALSE], group = ds$samples$group[keep], groupvar = plan$groupvar, backend = a$null_backend),
-                    error = function(e) e)
+    key <- list(dataset = a$dskey, trait = a$trait, rep = a$rep, type = type, keep = keep, groupvar = plan$groupvar && type == "quantitative",
+                backend = a$null_backend, version = 1L)
+    nc <- .eng_null_cached(key, function() eng_null(type, y = if (type != "tte") ph$y[keep], time = if (type == "tte") ph$time[keep], event = if (type == "tte") ph$event[keep],
+                                                   X = X, grm = grm[keep, keep, drop = FALSE], group = ds$samples$group[keep], groupvar = plan$groupvar, backend = a$null_backend),
+                           dir = a$null_cache_dir)
+    nul <- nc$nul
     if (inherits(nul, "error")) return(list(rows = .eng_na_rows(ds, idx, stratum, tests, ss_failed(paste0("null_model: ", conditionMessage(nul))), n), info = list(status = conditionMessage(nul))))
     Xc <- nul$X1[, colnames(nul$X1) != "(Intercept)", drop = FALSE]
     st <- list(ds = ds, keep = keep, stratum = stratum, n = n, K = K, la = la, type = type, plan = plan, a = a, nul = nul, ev = ev,
-               proj = eng_projector(nul, plan$variance), Xc = Xc, tests = tests,
+               proj = .eng_proj_cached(nc$hash, nul, plan$variance), Xc = Xc, tests = tests,
                Xa = if (plan$af %in% c("individual", "both", "stacked")) eng_clean_design(X[, grep("^qhat_", colnames(X)), drop = FALSE], intercept = TRUE) else NULL,
                pairs = if (plan$dep == "pairs") eng_pairs(ibd, keep, ds$samples) else NULL,
                share = if (la) as.matrix(ds$samples[keep, paste0("qhat_", seq_len(K)), with = FALSE]) else NULL)
@@ -160,7 +221,7 @@ ss_engine <- function(ds, trait, mode, args) {
     }
     st$tag <- sprintf("null=%s;tau=%s;var=%s;af=%s;rel=%s%s", if (grepl("^fallback", nul$backend)) "fallback" else if (grepl("^coxme", nul$backend)) "coxme" else "fixed",
                       format(signif(nul$tau, 4)), plan$variance, if (plan$spa == "geno") plan$af else "na",
-                      if (plan$spa == "geno") (if (is.null(st$pairs)) "indep" else paste0("pairs", st$pairs$P)) else "na", paste0(refit_how, if (!nul$converged) ";null_conv=0" else ""))
+                      if (plan$spa == "geno") (if (is.null(st$pairs)) "indep" else paste0("pairs", st$pairs$P)) else "na", paste0(refit_how, if (!nul$converged) ";null_conv=0" else "", ";null_cache=", nc$how))
     pcols <- if (la) 2L * K - 1L else 1L
     B <- a$block_size %||% max(20L, min(500L, as.integer(floor(1.2e7 / (n * (pcols + 2L))))))
     blocks <- split(idx, ceiling(seq_along(idx) / B))
