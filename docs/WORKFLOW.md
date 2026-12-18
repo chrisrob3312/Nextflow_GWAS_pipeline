@@ -46,7 +46,7 @@ flowchart TD
     META["META_ANALYSIS<br/>MR-MEGA across strata -> POOLED"]
     VIS["VISUALIZATION<br/>Manhattan, QQ, Miami"]
     FM["FINE_MAPPING<br/>PolyFun+SuSiE (within) / MultiSuSiE (one trait), MG-FLASH-FM (related traits), SuSiE-ME (multi)"]
-    COLOC["COLOCALIZATION (parallel)<br/>coloc.susie | HyPrColoc | OPERA<br/>on the QTL megaset"]
+    COLOC["COLOCALIZATION (parallel)<br/>coloc.susie | HyPrColoc | SMR<br/>QTL matched to the stratum;<br/>OPERA program (run_opera)"]
     H2["HERITABILITY<br/>LDSC (cov-LDSC, S-LDXR, r_admix via script)"]
     PRS["PRS_WORKFLOW<br/>PRS-CSx + GAUDI, DiscoDivas, SDPR_admix, MUSSEL, PROSPER<br/>validation: overall AND per stratum"]
     FUNC["FUNCTIONAL_ANNOT<br/>MAGMA, FUMA, LAVA, FLAMES"]
@@ -101,7 +101,7 @@ flowchart TD
 | `META_ANALYSIS` | sumstats grouped by trait across strata | MR-MEGA results, heterogeneity table; SLURM path: `bin/meta_analyze_strata.R` -> `POOLED.ivw_descriptive.sumstats.gz` | FM, H2, PRS, FUNC, GxG |
 | `FINE_MAPPING` | filtered sumstats, LD reference / cohort LD | credible sets, PIPs | COLOC |
 | `MULTISUSIE_PLAN` -> `MULTISUSIE_FIT` -> `MULTISUSIE_MERGE` (`modules/local/multisusie`; `single_trait_fm = 'multisusie'`, the default) | per survival / quantitative trait, each Tractor-GENESIS group's table, null model (`TRACTOR_GENESIS` keeps it when MultiSuSiE is selected) and VCF (`PLINK_TO_VCF`) | `windows.tsv`, `hits.tsv`, `inputs/`; one fit per window; `<trait>.multisusie.pip.tsv.gz`, `.credible_sets.tsv` (`docs/methods/MULTISUSIE.md`) | COLOC (credible sets) |
-| `COLOCALIZATION` (`COLOC_RUN` = `bin/run_colocalization.R`) | every ancestry-stratified GWAS (standard + Tractor-GENESIS) and the meta/POOLED GWAS; QTL megaset pooled by type (`curated_qtl_sources.yml` via `download_qtl_datasets.R`, `harmonize_qtl.R`); optional cohort LD | per GWAS: `.coloc_susie.tsv`, `.hyprcoloc.tsv`, `.opera.tsv`; per trait: `coloc_combined.tsv`, `coloc_consensus.tsv`, shared / divergent / meta-only tables, PP4 heatmap | REP |
+| `COLOCALIZATION` (`COLOC_RUN` = `bin/run_colocalization.R`) | every ancestry-stratified GWAS (standard + Tractor-GENESIS), tested against its stratum's QTL datasets (`SELECT_QTL_BY_ANCESTRY`, `bin/select_qtl_by_ancestry.py`), and the meta/POOLED GWAS (all datasets); QTL megaset pooled by type (`curated_qtl_sources.yml` via `download_qtl_datasets.R`, `harmonize_qtl.R`); optional cohort LD; with `run_opera`, the OPERA program per stratum (`OPERA_MAKE_BESD`, `OPERA_RUN`; LD reference per ancestry, `docs/methods/OPERA_QTL.md`) | per GWAS: `.coloc_susie.tsv`, `.hyprcoloc.tsv`, `.smr.tsv`, `.opera.tsv` (OPERA program only); per trait: `coloc_combined.tsv`, `coloc_consensus.tsv`, shared / divergent / meta-only tables, PP4 heatmap | REP |
 | `HERITABILITY` | sumstats, meta results, LD reference | LDSC h2 per stratum, genetic correlations (cov-LDSC, S-LDXR and r_admix run through `bin/estimate_heritability.R`; see docs/methods/HERITABILITY.md) | REP |
 | `PRS_WORKFLOW` (`PRS_METHOD` = `bin/calculate_prs_admixed.R`) | ancestry-specific sumstats per trait, LD reference, full-cohort genotypes, local ancestry, phenotype with PC-AiR PCs | per method: weights and `.sscore`; `<trait>.la_partial.scores.tsv` (Tractor dosages x Tractor-GENESIS betas: the part of each score on EUR / AFR / AMR haplotypes); `<trait>.validation.tsv` (OVERALL + one row per stratum, AUC / R2 / C-index); `prs_comparison.tsv`, `best_prs.tsv` (best overall and per stratum, disparity flags) | REP |
 | `FUNCTIONAL_ANNOT` | meta or filtered sumstats | MAGMA / FUMA / LAVA / FLAMES outputs | REP |
@@ -732,7 +732,7 @@ Nextflow modules and the SLURM scripts call:
 | Strata meta-analysis | `meta_analyze_strata.R` | (MR-MEGA in Nextflow) | step 2 |
 | MultiSuSiE fine-mapping across strata | `multisusie_inputs.R`, `multisusie_windows.py`, `run_multisusie.py`, `multisusie_merge.py` | `MULTISUSIE_PLAN`, `MULTISUSIE_FIT`, `MULTISUSIE_MERGE` (the Tractor-GENESIS groups) | `submit_multisusie.sh` (step 2c) |
 | PRS (6 methods, LA partial, stratified validation) | `calculate_prs_admixed.R` | `PRS_METHOD`, `PRS_LA_PARTIAL`, `PRS_VALIDATE_STRATIFIED` | `submit_prs_array.sh` |
-| Colocalization (coloc.susie, HyPrColoc, OPERA) | `run_colocalization.R` | `COLOC_RUN`, `COLOC_COMBINE` | step 4 |
+| Colocalization (coloc.susie, HyPrColoc, SMR; OPERA program) | `run_colocalization.R`, `opera_tools.py` | `COLOC_RUN`, `COLOC_COMBINE`, `OPERA_MAKE_BESD`, `OPERA_RUN` | step 4 (SMR; OPERA not run there) |
 | GxG interaction | `run_gxg_interaction.R` | `GXG_*` | `submit_gxg_array.sh` |
 | QC verdicts and sample accounting (sourced) | `qc_assert.R` | inside the scripts above (no gates) | inside the scripts above; gates via `qc_gate.sh` (section 10) |
 

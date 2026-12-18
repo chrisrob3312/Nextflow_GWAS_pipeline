@@ -3500,14 +3500,18 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
     relay test_coloc_run.sh bash "${C}/tests/test_coloc_run.sh" "${C}" "${W}/coloc_run"
     relay test_prepare_qtl_data.sh bash "${C}/tests/test_prepare_qtl_data.sh" "${C}" "${W}/prepare_qtl"
     relay test_coloc_divergence.sh bash "${C}/tests/test_coloc_divergence.sh" "${C}" "${W}/coloc_div"
+    # 18 Dec 2026: OPERA through bin/opera_tools.py (a fake opera writes OPERA's file formats) and the
+    # per-stratum QTL selection (bin/select_qtl_by_ancestry.py)
+    relay test_opera_tools.py python3 -I "${C}/tests/test_opera_tools.py"
+    relay test_select_qtl_by_ancestry.py python3 -I "${C}/tests/test_select_qtl_by_ancestry.py"
     out="$(env PATH="${RP}" Rscript -e 'for (f in commandArgs(TRUE)) invisible(parse(f)); cat("parsed\n")' \
            "${C}"/bin/coloc_match.R "${C}"/bin/run_colocalization.R "${C}"/bin/harmonize_qtl.R "${C}"/tests/test_coloc_match.R 2>&1)"
     has "$out" parsed && ok "the colocalization R scripts parse" || bad "coloc R parse: $out"
 else
     echo "  (real R with data.table and optparse not available: colocalization suites skipped)"
 fi
-python3 -m py_compile "${C}/bin/prepare_qtl_data.py" "${C}/tests/nf_script_extract.py" \
-    && ok "bin/prepare_qtl_data.py and tests/nf_script_extract.py compile" || bad "py_compile of the coloc helpers failed"
+python3 -m py_compile "${C}/bin/prepare_qtl_data.py" "${C}/tests/nf_script_extract.py" "${C}/bin/opera_tools.py" "${C}/bin/select_qtl_by_ancestry.py" \
+    && ok "bin/prepare_qtl_data.py, opera_tools.py, select_qtl_by_ancestry.py and tests/nf_script_extract.py compile" || bad "py_compile of the coloc helpers failed"
 
 section "Common-practice engine and the 2 x 2 comparison (10 Dec 2026): SAIGE / SPACox per stratum, IVW across strata, compare_2x2.R"
 # tests/test_common_practice.sh with the real R and plink2 first on PATH (a fake SAIGE and a toy SPACox package stand in

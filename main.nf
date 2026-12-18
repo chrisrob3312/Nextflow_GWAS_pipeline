@@ -424,9 +424,23 @@ workflow {
                     .map { row -> [row.name, row.type, file(row.path)] }
             )
         }
+        // the ancestry each QTL study was done in (samplesheets' optional ancestry column): SELECT_QTL_BY_ANCESTRY
+        // matches a dataset to the GWAS stratum of that name even when the QTL config does not list it
+        ch_qtl_ancestry = Channel.empty()
+        [params.eqtl_datasets, params.custom_qtl_datasets].findAll { it }.each { ss ->
+            ch_qtl_ancestry = ch_qtl_ancestry.mix(
+                Channel.fromPath(ss).splitCsv(header: true).map { row -> [row.name, row.ancestry ?: ''] })
+        }
+        def qtl_config = params.qtl_config ?: (params.use_curated_qtl ? "${projectDir}/assets/qtl_datasets/curated_qtl_sources.yml" : null)
+        // OPERA LD reference per ancestry: CSV ancestry,bfile -> [ancestry, [bed, bim, fam]] (each file must exist)
+        ch_opera_ld = params.opera_ld_reference
+            ? Channel.fromPath(params.opera_ld_reference, checkIfExists: true).splitCsv(header: true)
+                .map { row -> [row.ancestry, ['bed', 'bim', 'fam'].collect { e -> file("${row.bfile}.${e}", checkIfExists: true) }] }
+            : Channel.empty()
 
-        // Parallel coloc.susie | HyPrColoc | OPERA on every ancestry-stratified
-        // GWAS (standard + Tractor-GENESIS) AND on the meta/POOLED GWAS
+        // Parallel coloc.susie | HyPrColoc | SMR on every ancestry-stratified GWAS (standard +
+        // Tractor-GENESIS; QTL datasets matched to the stratum) AND on the meta/POOLED GWAS (all datasets);
+        // OPERA (params.run_opera) on the ancestry-stratified GWAS, with the stratum's LD reference
         COLOCALIZATION(
             ch_gwas_results.mix(params.run_tractor ? ch_tractor_results : Channel.empty()),
             params.meta_analysis ? ch_meta_results : Channel.empty(),
@@ -436,7 +450,11 @@ workflow {
             params.qtl_n,
             params.coloc_p1,
             params.coloc_p2,
-            params.coloc_p12
+            params.coloc_p12,
+            ch_qtl_ancestry,
+            qtl_config ? file(qtl_config, checkIfExists: true) : [],
+            ch_opera_ld,
+            params.opera_gene_pos ? file(params.opera_gene_pos, checkIfExists: true) : []
         )
         ch_coloc_results = COLOCALIZATION.out.coloc_results
         ch_coloc_consensus = COLOCALIZATION.out.consensus

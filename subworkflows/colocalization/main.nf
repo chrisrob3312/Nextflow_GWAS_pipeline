@@ -3,8 +3,9 @@
     COLOCALIZATION SUBWORKFLOW
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     Runs the parallel multi-method colocalization (bin/run_colocalization.R:
-    coloc.susie per QTL type | HyPrColoc across QTL types | OPERA on all QTLs)
-    on BOTH:
+    coloc.susie per QTL type | HyPrColoc across QTL types | SMR per QTL type)
+    and, with params.run_opera, the OPERA program (modules/local/opera_multiomics)
+    on BOTH (OPERA: ancestry-stratified GWAS only, see below):
       1. ancestry-stratified GWAS (population-specific regulation)
       2. meta-analysis / POOLED GWAS (power for shared causal variants)
     against the pooled QTL megaset (eQTL, sQTL, pQTL, mQTL, caQTL, hQTL),
@@ -20,11 +21,26 @@
     gives coloc (run_colocalization.R stops on a table without BETA / SE, on purpose);
     the coloc trait type of a survival GWAS (COLOC_RUN logs it); HyPrColoc's
     --tier2_threshold (unset: HyPrColoc does not run, and the log says so).
+
+    18 Dec 2026: ancestry matching. Each ancestry-stratified GWAS is tested only
+    against the QTL datasets SELECT_QTL_BY_ANCESTRY picks for its stratum
+    (bin/select_qtl_by_ancestry.py: the config's pooling_strategy, stratum_qtl_group,
+    and the QTL samplesheet's ancestry column). A stratum with no QTL group or
+    none of its datasets in the run stops the run (params.qtl_unmatched_stratum
+    = 'fail'), or is left out of colocalization with a warning ('skip'). A
+    meta / POOLED GWAS has no single ancestry: it is tested against every dataset.
+    params.qtl_ancestry_matching = false turns matching off (every GWAS, every dataset).
+    OPERA (params.run_opera) runs per ancestry-stratified GWAS with the stratum's
+    own selected datasets and its own LD reference (ch_opera_ld, by ancestry); a
+    stratum without one stops the run. OPERA is not run on a meta / POOLED GWAS.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 */
 
 include { PREPARE_QTL_DATA           } from '../../modules/local/prepare_qtl_data'
 include { POOL_QTL_DATASETS          } from '../../modules/local/prepare_qtl_data'
+include { SELECT_QTL_BY_ANCESTRY      } from '../../modules/local/prepare_qtl_data'
+include { OPERA_MAKE_BESD            } from '../../modules/local/opera_multiomics'
+include { OPERA_RUN                  } from '../../modules/local/opera_multiomics'
 include { COLOC_RUN                  } from '../../modules/local/colocalization'
 include { COLOC_COMBINE              } from '../../modules/local/colocalization'
 include { COLOC_DIVERGENCE_ANALYSIS  } from '../../modules/local/coloc_divergence'
@@ -41,6 +57,10 @@ workflow COLOCALIZATION {
     p1                 // value: prior for trait association
     p2                 // value: prior for QTL association
     p12                // value: prior for colocalization
+    ch_qtl_ancestry    // channel: [ name, ancestry ]  the ancestry each QTL study was done in ('' when not given)
+    qtl_config         // value: QTL config YAML (pooling_strategy, stratum_qtl_group), or [] (no matching)
+    ch_opera_ld        // channel: [ ancestry, [bed, bim, fam] ] LD reference per ancestry for OPERA, or empty
+    opera_gene_pos     // value: gene position table for OPERA (gene, chr, bp[, strand]), or []
 
     main:
     ch_versions = Channel.empty()
@@ -70,6 +90,43 @@ workflow COLOCALIZATION {
         .map { meta, ss -> [meta + [analysis_type: 'ancestry_stratified'], ss] }
         .mix(ch_meta_gwas.map { meta, ss -> [meta + [analysis_type: 'meta_analysis', ancestry: meta.ancestry ?: 'META'], ss] })
 
+    // ------------------------------------------------------------------
+    // QTL datasets per ancestry stratum (SELECT_QTL_BY_ANCESTRY)
+    // ------------------------------------------------------------------
+    def matching = params.qtl_ancestry_matching && qtl_config
+    if (params.qtl_ancestry_matching && !qtl_config)
+        log.warn "COLOCALIZATION: params.qtl_ancestry_matching is set but there is no QTL config (params.qtl_config): " +
+                 "every GWAS stratum is tested against every QTL dataset, whatever its ancestry"
+    if (params.run_opera && !matching)
+        error "COLOCALIZATION: params.run_opera needs QTL ancestry matching (params.qtl_ancestry_matching and params.qtl_config): " +
+              "OPERA runs each stratum with its own ancestry's QTL datasets and LD reference"
+
+    // available datasets: name, QTL type, declared ancestry (QTL samplesheet), one TSV for the run
+    ch_available = PREPARE_QTL_DATA.out.standardized
+        .map { name, type, f -> [name, type] }
+        .join(ch_qtl_ancestry, remainder: true)
+        .filter { name, type, anc -> type != null }
+        .collectFile(name: 'available_qtl_datasets.tsv', seed: 'dataset\tqtl_type\tancestry\n', sort: true) { name, type, anc ->
+            "${name}\t${type}\t${anc ?: ''}\n" }
+
+    ch_strata = ch_ancestry_gwas.map { meta, ss -> meta.ancestry }.filter { it }.unique()
+    ch_selected = Channel.empty()
+    if (matching) {
+        SELECT_QTL_BY_ANCESTRY(
+            ch_strata.combine(Channel.value(qtl_config)).combine(ch_available),
+            params.qtl_unmatched_stratum
+        )
+        ch_versions = ch_versions.mix(SELECT_QTL_BY_ANCESTRY.out.versions)
+        // a header-only table (--unmatched skip): the stratum is left out, with a warning
+        ch_selected = SELECT_QTL_BY_ANCESTRY.out.selected
+            .filter { stratum, sel ->
+                def n = sel.readLines().size() - 1
+                if (n < 1) log.warn "COLOCALIZATION: no QTL dataset matches stratum ${stratum} (params.qtl_unmatched_stratum = skip): it is not tested"
+                n >= 1 }
+    }
+    // key '__all__' = every dataset (meta / POOLED GWAS, or matching off)
+    ch_sel_keyed = ch_selected.mix(Channel.of(['__all__', []]))
+
     // Optional cohort LD keyed by ancestry (empty -> ABF instead of SuSiE)
     ch_ld_by_anc = ch_cohort_ld.map { meta, ld -> [meta.ancestry ?: 'ALL', ld] }
     ch_coloc_input = ch_gwas_all
@@ -80,15 +137,63 @@ workflow COLOCALIZATION {
             ch_gwas_all.map { meta, ss -> [meta, ss, []] }
         )
         .unique { it[0] }
+        .map { meta, ss, ld -> [(matching && meta.analysis_type == 'ancestry_stratified') ? meta.ancestry : '__all__', meta, ss, ld] }
+        .combine(ch_sel_keyed, by: 0)
+        .map { key, meta, ss, ld, sel -> [meta, ss, ld, sel] }
         .combine(ch_qtl_megaset)
-        .map { meta, ss, ld, qtl_files, qtl_types -> [meta, ss, qtl_files, qtl_types, ld] }
+        .map { meta, ss, ld, sel, qtl_files, qtl_types -> [meta, ss, qtl_files, qtl_types, ld, sel] }
 
     COLOC_RUN(ch_coloc_input, gwas_n, qtl_n, p1, p2, p12)
     ch_versions = ch_versions.mix(COLOC_RUN.out.versions)
 
+    // ------------------------------------------------------------------
+    // OPERA (the program) per ancestry-stratified GWAS: the stratum's own QTL datasets and LD reference
+    // ------------------------------------------------------------------
+    ch_opera = Channel.empty()
+    if (params.run_opera) {
+        // [stratum, ld_files]; a stratum without an LD reference stops the run (no silent fallback)
+        ch_opera_ld_by_stratum = ch_strata
+            .map { s -> [s] }
+            .join(ch_opera_ld, remainder: true)     // [stratum, ld_files], ld_files null when the stratum has none
+            .map { row ->
+                def s = row[0]; def ld = row.size() > 1 ? row[1] : null
+                if (!ld) error "OPERA: no LD reference for GWAS stratum ${s} in params.opera_ld_reference " +
+                               "(OPERA needs an LD reference of the stratum's own ancestry); add one or set run_opera = false"
+                [s, ld] }
+
+        // one BESD per stratum x selected dataset
+        ch_std_by_name = PREPARE_QTL_DATA.out.standardized.map { name, type, f -> [name, type, f] }
+        ch_besd_input = ch_selected
+            .flatMap { stratum, sel ->
+                sel.splitCsv(header: true, sep: '\t').collect { r -> [r.dataset, stratum] } }
+            .combine(ch_std_by_name, by: 0)                      // [dataset, stratum, type, file]
+            .map { ds, stratum, type, f -> [stratum, ds, type, f] }
+            .combine(ch_opera_ld_by_stratum, by: 0)              // [stratum, ds, type, f, ld_files]
+            .map { stratum, ds, type, f, ld ->
+                [[stratum: stratum, dataset: ds, qtl_type: type], f, ld.find { it.name.endsWith('.bim') }, opera_gene_pos ?: []] }
+        OPERA_MAKE_BESD(ch_besd_input)
+        ch_versions = ch_versions.mix(OPERA_MAKE_BESD.out.versions)
+
+        ch_besd_by_stratum = OPERA_MAKE_BESD.out.besd
+            .map { m, besd, esi, epi, pmap -> [m.stratum, [besd.baseName, m.dataset, m.qtl_type], [besd, esi, epi], pmap] }
+            .groupTuple(by: 0)
+            .map { s, exps, files, maps -> [s, exps, files.flatten(), maps] }
+
+        ch_opera_input = ch_gwas_all
+            .filter { meta, ss -> meta.analysis_type == 'ancestry_stratified' }
+            .map { meta, ss -> [meta.ancestry, meta, ss] }
+            .combine(ch_besd_by_stratum, by: 0)
+            .combine(ch_opera_ld_by_stratum, by: 0)
+            .map { s, meta, ss, exps, files, maps, ld -> [meta, ss, exps, files, maps, ld] }
+        OPERA_RUN(ch_opera_input, gwas_n)
+        ch_versions = ch_versions.mix(OPERA_RUN.out.versions)
+        ch_opera = OPERA_RUN.out.opera
+    }
+
     ch_all_results = COLOC_RUN.out.coloc_susie
         .mix(COLOC_RUN.out.hyprcoloc)
-        .mix(COLOC_RUN.out.opera)
+        .mix(COLOC_RUN.out.smr)
+        .mix(ch_opera)
 
     // ------------------------------------------------------------------
     // Per-trait consensus across strata and methods
@@ -136,7 +241,9 @@ workflow COLOCALIZATION {
     coloc_skipped      = COLOC_RUN.out.coloc_skipped              // channel: [ meta, genes not tested and why ]
     coloc_variant_match = COLOC_RUN.out.coloc_variant_match       // channel: [ meta, per-gene matched / flipped / dropped counts ]
     hyprcoloc          = COLOC_RUN.out.hyprcoloc                  // channel: [ meta, hyprcoloc.tsv ]
-    opera              = COLOC_RUN.out.opera                      // channel: [ meta, opera.tsv ]
+    smr                = COLOC_RUN.out.smr                        // channel: [ meta, smr.tsv ] (single-SNP SMR, no HEIDI)
+    opera              = ch_opera                                 // channel: [ meta, opera.tsv ] (OPERA program; empty unless run_opera)
+    qtl_selection      = ch_selected                              // channel: [ stratum, selected_qtl_datasets.tsv ]
     combined           = COLOC_COMBINE.out.combined               // channel: [ meta(trait), combined ]
     consensus          = COLOC_COMBINE.out.consensus              // channel: [ meta(trait), consensus ]
     method_comparison  = COLOC_COMBINE.out.comparison

@@ -1357,15 +1357,16 @@ echo "Running colocalization for ${GWAS_TRAIT} / ${QTL_TYPE}..."
 
 # This task's QTL type only: run_colocalization.R honours --qtl_types since 30 Nov 2026 (before, every
 # task tested all six). coloc.susie runs on it; HyPrColoc compares two or more QTL types and needs
-# --tier2_threshold, which is not decided, so it does not run here and the log says so; OPERA (an R
-# multi-QTL SMR when the opera binary is not on PATH) runs on this one type. Whether STEP 4 should be one
+# --tier2_threshold, which is not decided, so it does not run here and the log says so; SMR (single SNP,
+# no HEIDI; it was called "OPERA" here before 18 Dec 2026) runs on this one type. The OPERA program is not
+# run in this step: the GWAS is the POOLED (multi-ancestry) one, and OPERA needs an LD reference of the
+# GWAS's own ancestry (--methods opera with --geno; docs/methods/OPERA_QTL.md). Whether STEP 4 should be one
 # all-type run per trait instead (as the Nextflow COLOC_RUN is) is an open design question.
 Rscript "${SCRIPT_DIR}/bin/run_colocalization.R" \
     --gwas "${GWAS_FILE}" \
     --qtl_dir "${SCRIPT_DIR}/data/qtl" \
     --qtl_types "${QTL_TYPE}" \
-    --methods coloc_susie,hyprcoloc,opera \
-    --run_opera \
+    --methods coloc_susie,hyprcoloc,smr \
     --output_prefix "${OUT_DIR}/${QTL_TYPE}" \
     --threads "${SLURM_CPUS_PER_TASK}" \
     --verbose

@@ -125,15 +125,15 @@ out="$(co --qtl_types eqtl --methods coloc_susie --min_shared_snps 50)"; rc=$?
     && [[ "$(tail -n +2 "${TD}/out.coloc_skipped.tsv" | wc -l)" -eq 3 ]] \
     && ok "no gene testable: out.coloc_susie.tsv written header-only (the Nextflow output is not optional), 3 skips listed, log line" || bad "empty: rc=$rc $(tail -6 <<< "$out")"
 
-# 4. OPERA's R fallback: per study, lead variant aligned (S2's swapped alleles do not flip the SMR sign)
-out="$(co --qtl_types eqtl --methods opera)"; rc=$?
-s1="$(awk -F'\t' 'NR > 1 && $3 == "S1" && $1 == "G1" { print $4, $7, $13 }' "${TD}/out.opera.tsv")"
-s2="$(awk -F'\t' 'NR > 1 && $3 == "S2" && $1 == "G1" { print $4, $7, $13 }' "${TD}/out.opera.tsv")"
+# 4. SMR (--methods smr, formerly OPERA's R fallback): per study, lead variant aligned (S2's swapped alleles do not flip the SMR sign)
+out="$(co --qtl_types eqtl --methods smr)"; rc=$?
+s1="$(awk -F'\t' 'NR > 1 && $3 == "S1" && $1 == "G1" { print $4, $7, $13 }' "${TD}/out.smr.tsv")"
+s2="$(awk -F'\t' 'NR > 1 && $3 == "S2" && $1 == "G1" { print $4, $7, $13 }' "${TD}/out.smr.tsv")"
 [[ $rc -eq 0 && "$s1" == "chr1:3000:A:G 12 0.1" && "$s2" == "chr1:3000:G:A 12 0.1" ]] \
-    && ok "SMR (R fallback): per study, lead at rs3, 12 QTL rows of G1 (not every row of the file), same smr_beta for S1 and S2 (S2's alleles swapped, sign aligned)" \
+    && ok "SMR: per study, lead at rs3, 12 QTL rows of G1 (not every row of the file), same smr_beta for S1 and S2 (S2's alleles swapped, sign aligned)" \
     || bad "smr: rc=$rc S1='$s1' S2='$s2' $(tail -4 <<< "$out")"
-[[ "$(awk -F'\t' '$1 == "opera_smr"' "${TD}/out.coloc_skipped.tsv" | wc -l)" -eq 0 ]] && has "$out" "Testing 2 genes across 1 QTL types" \
-    && ok "SMR: G2 tested too (its lead is in the GWAS); OPERA line names 2 genes" || bad "smr genes: $(grep Testing <<< "$out")"
+[[ "$(awk -F'\t' '$1 == "smr"' "${TD}/out.coloc_skipped.tsv" | wc -l)" -eq 0 ]] && has "$out" "Testing 2 genes across 1 QTL types" \
+    && ok "SMR: G2 tested too (its lead is in the GWAS); the Testing line names 2 genes" || bad "smr genes: $(grep Testing <<< "$out")"
 
 # 5. HyPrColoc: traits lined up by SNP and allele (sQTL rows reversed and swapped)
 out="$(TOY_HYPR_DUMP="${TD}/hypr.tsv" co --qtl_types eqtl,sqtl --methods coloc_susie,hyprcoloc --tier2_threshold 0.5)"; rc=$?
@@ -163,8 +163,8 @@ out="$(co --qtl_dir qtln --qtl_types eqtl --methods coloc_susie --qtl_n NA)"; rc
 #    Here the IDs are the QTL's chr:pos:ref:alt of S1, so an ID-only match would find S1 and miss S2
 { printf 'CHROM\tGENPOS\tID\tALLELE0\tALLELE1\tA1FREQ\tINFO\tN\tTEST\tBETA\tSE\tCHISQ\tLOG10P\tEXTRA\n'
   for i in $(seq 1 30); do printf '1\t%d\tchr1:%d:A:G\tA\tG\t0.9\t1\t1000\tADD\t0.%02d\t0.05\t4\t2\tNA\n' $((i * 1000)) $((i * 1000)) "$i"; done; } > "${TD}/gwas_regenie.tsv"
-out="$(co --gwas gwas_regenie.tsv --qtl_types eqtl --methods opera)"; rc=$?
-ac() { awk -F'\t' -v d="$1" 'NR == 1 { for (i = 1; i <= NF; i++) if ($i == "alleles_checked") k = i; next } $3 == d && $1 == "G1" { print $13, $k }' "${TD}/out.opera.tsv"; }
+out="$(co --gwas gwas_regenie.tsv --qtl_types eqtl --methods smr)"; rc=$?
+ac() { awk -F'\t' -v d="$1" 'NR == 1 { for (i = 1; i <= NF; i++) if ($i == "alleles_checked") k = i; next } $3 == d && $1 == "G1" { print $13, $k }' "${TD}/out.smr.tsv"; }
 s1="$(ac S1)"; s2="$(ac S2)"
 [[ $rc -eq 0 && "$s1" == "0.1 TRUE" && "$s2" == "0.1 TRUE" ]] && has "$out" "Variant matching (alleles): 29 QTL rows, 29 shared, 12 beta signs flipped" \
     && ok "REGENIE GWAS (GENPOS, ALLELE0/ALLELE1): allele mode, S2's swapped alleles aligned in the SMR fallback (smr_beta 0.1 for both, alleles_checked TRUE)" \
@@ -186,27 +186,27 @@ out="$(TOY_MAF_DUMP="${TD}/maf.tsv" co --gwas gwas_regenie_nofreq.tsv --qtl_type
     || bad "maf borrow: rc=$rc $(col "${TD}/out.coloc_susie.tsv" n_maf_gwas_from_qtl) $(grep NOTE <<< "$out")"
 # 9. ID-only match (GWAS without alleles): SMR rows say alleles_checked FALSE, and the log says the sign is not checked
 cut -f3,10,11 "${TD}/gwas_regenie.tsv" | sed '1s/ID/SNP/' > "${TD}/gwas_ids_only.tsv"     # IDs = S1's variant_id, no alleles
-rm -f "${TD}/out.opera.tsv"
-out="$(co --gwas gwas_ids_only.tsv --qtl_types eqtl --methods opera)"; rc=$?
-[[ $rc -eq 0 && "$(col "${TD}/out.opera.tsv" alleles_checked | sort -u)" == FALSE && "$(col "${TD}/out.opera.tsv" match_status | sort -u)" == id_only ]] \
+rm -f "${TD}/out.smr.tsv"
+out="$(co --gwas gwas_ids_only.tsv --qtl_types eqtl --methods smr)"; rc=$?
+[[ $rc -eq 0 && "$(col "${TD}/out.smr.tsv" alleles_checked | sort -u)" == FALSE && "$(col "${TD}/out.smr.tsv" match_status | sort -u)" == id_only ]] \
     && has "$out" "WARNING: SMR rows of eqtl say alleles_checked = FALSE" \
     && ok "ID-only match: every SMR row says alleles_checked FALSE, with a WARNING (smr_p is sign-free; smr_beta's direction is not)" \
-    || bad "id smr: rc=$rc $(head -2 "${TD}/out.opera.tsv") $(grep WARNING <<< "$out")"
+    || bad "id smr: rc=$rc $(head -2 "${TD}/out.smr.tsv") $(grep WARNING <<< "$out")"
 # 10. HyPrColoc's table names its QTL types, and COLOC_COMBINE puts its row with the gene's other methods
-out="$(co --qtl_types eqtl,sqtl --methods coloc_susie,hyprcoloc,opera --tier2_threshold 0.5)"; rc=$?
+out="$(co --qtl_types eqtl,sqtl --methods coloc_susie,hyprcoloc,smr --tier2_threshold 0.5)"; rc=$?
 [[ $rc -eq 0 && "$(col "${TD}/out.hyprcoloc.tsv" qtl_type)" == "eqtl;sqtl" && "$(col "${TD}/out.hyprcoloc.tsv" alleles_checked)" == TRUE ]] \
     && ok "HyPrColoc table: qtl_type eqtl;sqtl (every QTL type in the trait set), alleles_checked TRUE" \
     || bad "hypr qtl_type: rc=$rc $(head -2 "${TD}/out.hyprcoloc.tsv" 2>/dev/null) $(tail -3 <<< "$out")"
 mkdir -p "${TD}/comb/results"; rm -f "${TD}"/comb/results/*
-for k in coloc_susie hyprcoloc opera; do cp "${TD}/out.${k}.tsv" "${TD}/comb/results/os.EUR.os.${k}.tsv"; done
+for k in coloc_susie hyprcoloc smr; do cp "${TD}/out.${k}.tsv" "${TD}/comb/results/os.EUR.os.${k}.tsv"; done
 python3 -I "${REPO}/tests/nf_script_extract.py" "${REPO}/modules/local/colocalization/main.nf" COLOC_COMBINE "${TD}/comb/combine.R" \
     prefix=os task.process=COLOC_COMBINE meta.trait=os
 cout="$(cd "${TD}/comb" && Rscript combine.R 2>&1)"; rc=$?
 g1e="$(awk -F'\t' 'NR > 1 && $1 == "G1" && $2 == "eqtl" { print $3 "|" $4 "|" $NF }' "${TD}/comb/os.coloc_consensus.tsv" 2>/dev/null)"
 g1s="$(awk -F'\t' 'NR > 1 && $1 == "G1" && $2 == "sqtl" { print $3 "|" $4 }' "${TD}/comb/os.coloc_consensus.tsv" 2>/dev/null)"
 na="$(awk -F'\t' 'NR > 1 && ($2 == "" || $2 == "NA")' "${TD}/comb/os.coloc_consensus.tsv" 2>/dev/null | wc -l)"
-[[ $rc -eq 0 && "$g1e" == "3|coloc_susie;hyprcoloc;opera|high" && "$g1s" == "3|coloc_susie;hyprcoloc;opera" && "$na" -eq 0 ]] \
-    && ok "COLOC_COMBINE: G1's HyPrColoc row counts under eqtl and sqtl, with coloc_susie and opera (3 methods, high); no NA qtl_type row" \
+[[ $rc -eq 0 && "$g1e" == "3|coloc_susie;hyprcoloc;smr|high" && "$g1s" == "3|coloc_susie;hyprcoloc;smr" && "$na" -eq 0 ]] \
+    && ok "COLOC_COMBINE: G1's HyPrColoc row counts under eqtl and sqtl, with coloc_susie and smr (3 methods, high); no NA qtl_type row" \
     || bad "combine: rc=$rc eqtl='$g1e' sqtl='$g1s' na=$na $(tail -3 <<< "$cout")"
 [[ "$(awk -F'\t' 'NR == 1 { for (i = 1; i <= NF; i++) if ($i == "method") m = i; if (!m) exit; next } $m == "hyprcoloc"' "${TD}/comb/os.coloc_combined.tsv" | wc -l)" -eq 1 ]] \
     && ok "COLOC_COMBINE: the combined table keeps HyPrColoc's raw row once (eqtl;sqtl), split only for the consensus" || bad "combined hypr rows"
@@ -251,6 +251,40 @@ mc="$(awk -F'\t' 'NR > 1 { print $1 }' "${TD}/comb/os.method_comparison.tsv" 2>/
 [[ $rc -eq 0 && "$gx" == "1|coloc_susie|AFR;EUR|medium" && "$mc" == "coloc_susie" ]] \
     && ok "COLOC_COMBINE: one gene in two strata, coloc.abf with and without full LD -> n_methods 1 (coloc_susie), not high on coloc alone; method_comparison by label" \
     || bad "combine methods: rc=$rc gx='$gx' mc='$mc' $(tail -3 <<< "$cout")"
+
+# ---- 18 Dec 2026: SMR / OPERA split, ancestry selection -------------------------------------------
+# 15. --methods opera without the OPERA program: stops before any work, nothing written as OPERA's
+rm -f "${TD}/out.opera.tsv"
+for e in bed bim fam; do : > "${TD}/ldref.${e}"; done
+out="$(cd "$TD" && PATH="$(dirname "$(command -v Rscript)"):/usr/bin:/bin" OPERA_BIN= R_LIBS="${TD}/lib" Rscript "$CO" --gwas gwas.tsv --qtl_dir qtl --gwas_n 1000 --qtl_n 500 \
+       --output_prefix out --qtl_types eqtl --methods opera --geno ldref 2>&1)"; rc=$?
+[[ $rc -ne 0 && ! -e "${TD}/out.opera.tsv" ]] && has "$out" "the OPERA program is not available" && has "$out" "nothing is run in its place" \
+    && ok "--methods opera, no OPERA binary: stops (fail closed), no out.opera.tsv; no R stand-in" || bad "opera no binary: rc=$rc $(tail -3 <<< "$out")"
+out="$(co --qtl_types eqtl --methods opera)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "--methods opera needs --geno" && ok "--methods opera without --geno (the stratum's LD reference): stops" || bad "opera no geno: rc=$rc $(tail -2 <<< "$out")"
+out="$(co --qtl_types eqtl --methods smr --opera_fdr 0.05)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "--opera_fdr was removed" && ok "--opera_fdr (the old R stand-in's FDR): refused with what replaced it" || bad "opera_fdr: rc=$rc $(tail -2 <<< "$out")"
+# 16. --qtl_selection (SELECT_QTL_BY_ANCESTRY's table): only its datasets are tested; an empty one stops
+printf 'stratum\tqtl_group\tdataset\tqtl_type\trole\tsource\nAFR\tAFR\tS2\teqtl\tprimary\tpooling_strategy.AFR.primary\n' > "${TD}/sel.tsv"
+out="$(co --qtl_types eqtl --methods smr --qtl_selection sel.tsv)"; rc=$?
+[[ $rc -eq 0 && "$(col "${TD}/out.smr.tsv" dataset | sort -u | paste -sd, -)" == S2 ]] && has "$out" "--qtl_selection keeps 1 of 2 dataset(s) of this type" \
+    && ok "--qtl_selection: only the stratum's selected dataset (S2) is tested, and the log counts it" || bad "selection: rc=$rc $(col "${TD}/out.smr.tsv" dataset | sort -u) $(grep -i selection <<< "$out")"
+printf 'stratum\tqtl_group\tdataset\tqtl_type\trole\tsource\n' > "${TD}/sel0.tsv"
+out="$(co --qtl_types eqtl --methods smr --qtl_selection sel0.tsv)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "selects no QTL dataset" && ok "--qtl_selection with no row: stops (nothing to test is not a pass)" || bad "selection empty: rc=$rc $(tail -2 <<< "$out")"
+# 17. COLOC_COMBINE reads OPERA's own table (ppa; a 2-exposure row G1;G2 / eqtl;sqtl counts under both pairs)
+#     and does not read OPERA's pairwise <prefix>.opera.smr.tsv as the R SMR test
+rm -f "${TD}"/comb/results/*
+printf 'qtl_type\tgene\tdataset\tmethod\tPP4\neqtl\tG1\tS1\tcoloc.abf\t0.9\n' > "${TD}/comb/results/os.AFR.os.coloc_susie.tsv"
+printf 'chr\tgwas_snp\tgwas_bp\tn_exposures\tgene\tqtl_type\tdataset\tprobe_ids\tprobe_bp\tppa\tp_heidi\tsource\treported_by_opera\tthresholds\n1\trs1\t100\t2\tG1;G2\teqtl;sqtl\tS1;SQ\tS1__G1;SQ__G2\t150;450\t0.95\t0.3\tx_2_expos_assoc.ppa\tTRUE\tPPA >= 0.9\n' > "${TD}/comb/results/os.AFR.os.opera.tsv"
+printf 'probeID\tdataset\tqtl_type\tgene\tsmr_p\nS1__G9\tS1\teqtl\tG9\t1e-9\n' > "${TD}/comb/results/os.AFR.os.opera.smr.tsv"
+cout="$(cd "${TD}/comb" && Rscript combine.R 2>&1)"; rc=$?
+g1="$(awk -F'\t' 'NR == 1 { for (i = 1; i <= NF; i++) h[$i] = i; next } $1 == "G1" && $2 == "eqtl" { print $h["methods"] "|" $h["max_opera_ppa"] "|" $h["confidence"] }' "${TD}/comb/os.coloc_consensus.tsv" 2>/dev/null)"
+g2="$(awk -F'\t' 'NR > 1 && $1 == "G2" { print $2 "|" $4 }' "${TD}/comb/os.coloc_consensus.tsv" 2>/dev/null)"
+g9="$(awk -F'\t' 'NR > 1 && $1 == "G9"' "${TD}/comb/os.coloc_consensus.tsv" 2>/dev/null | wc -l)"
+[[ $rc -eq 0 && "$g1" == "coloc_susie;opera|0.95|high" && "$g2" == "sqtl|opera" && "$g9" -eq 0 ]] \
+    && ok "COLOC_COMBINE: OPERA's 2-exposure row splits into G1/eqtl (with coloc_susie: high, max_opera_ppa 0.95) and G2/sqtl; OPERA's own .opera.smr.tsv not read as SMR" \
+    || bad "combine opera: rc=$rc g1='$g1' g2='$g2' g9=$g9 $(tail -3 <<< "$cout")"
 
 echo "coloc_run passed ${pass}, failed ${failn}"
 [[ $failn -eq 0 ]]

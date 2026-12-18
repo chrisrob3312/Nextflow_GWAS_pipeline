@@ -16,10 +16,14 @@
 #    - Tests if multiple QTLs share the same causal variant
 #    - Run on ALL QTL types simultaneously
 #
-# 3. OPERA (multi-QTL SMR-based) - PARALLEL, NOT TIERED
-#    - Uses ALL QTLs simultaneously
-#    - Built-in multiple testing correction (Bonferroni + FDR)
-#    - NOT causal mediation - tests for shared causal variants
+# 3. SMR (--methods smr): the single-SNP SMR test (Zhu et al. 2016, Nat Genet 48:481, PMID 27019110) at
+#    each (dataset, gene)'s lead QTL variant, computed here; no HEIDI test. BH FDR within each QTL type.
+#    (Until 18 Dec 2026 this ran under the name "opera" whenever the opera program was missing.)
+#
+# 4. OPERA (--methods opera): the OPERA program itself (Wu et al. 2023, Cell Genomics, PMID 37601976),
+#    run through bin/opera_tools.py: BESD from each QTL dataset, the GWAS as .ma, the LD reference of the
+#    stratum's ancestry (--geno), stage 1 (--estimate-pi) then stage 2; its PPA and HEIDI p-values are
+#    parsed from OPERA's own files. No OPERA program or LD reference: the run stops (no fallback).
 #
 # QTL MEGASET: Draws from curated_qtl_sources.yml containing:
 #   - eQTL: eQTLGen, GTEx, OneK1K, DICE, BLUEPRINT, MESA, etc.
@@ -75,15 +79,25 @@ option_list <- list(
     make_option(c("--ld"), type = "character", default = NULL,
                 help = "LD matrix file (RDS format from calculate_cohort_ld.R)"),
     make_option(c("--geno"), type = "character", default = NULL,
-                help = "PLINK prefix OPERA reads LD from (--bfile); needed when the opera program runs"),
+                help = "PLINK prefix of the LD reference OPERA reads (--bfile): the same ancestry group as the GWAS stratum; required by --methods opera"),
+    make_option(c("--qtl_selection"), type = "character", default = NULL,
+                help = "TSV from bin/select_qtl_by_ancestry.py (column dataset): only these QTL datasets are tested (the GWAS stratum's ancestry-matched sources)"),
+    make_option(c("--opera_gene_pos"), type = "character", default = NULL,
+                help = "TSV gene, chr, bp [, strand]: gene positions for OPERA's BESD when the QTL tables have no gene_chr / gene_pos"),
+    make_option(c("--opera_thresh_ppa"), type = "numeric", default = 0.9,
+                help = "OPERA --thresh-ppa: PPA at which OPERA reports an association and runs HEIDI [default: 0.9, OPERA's own]"),
+    make_option(c("--opera_thresh_heidi"), type = "numeric", default = 0.01,
+                help = "OPERA --thresh-heidi [default: 0.01, OPERA's own]"),
+    make_option(c("--opera_bin"), type = "character", default = NULL,
+                help = "The OPERA program (else $OPERA_BIN, then opera / opera_Linux on PATH)"),
 
     # Method selection
-    make_option(c("--methods"), type = "character", default = "coloc_susie,hyprcoloc,opera",
-                help = "Methods to run (comma-separated): coloc_susie, hyprcoloc, opera; one not named is not run [default: all]"),
+    make_option(c("--methods"), type = "character", default = "coloc_susie,hyprcoloc,smr",
+                help = "Methods to run (comma-separated): coloc_susie, hyprcoloc, smr, opera; one not named is not run [default: coloc_susie,hyprcoloc,smr]"),
     make_option(c("--parallel"), action = "store_true", default = TRUE,
                 help = "Run methods in parallel (not hierarchical) [default: TRUE]"),
     make_option(c("--run_opera"), action = "store_true", default = TRUE,
-                help = "Run OPERA when --methods names it (handles own MTC) [default: TRUE]"),
+                help = "Run OPERA when --methods names it [default: TRUE]"),
     make_option(c("--no_opera"), action = "store_false", dest = "run_opera",
                 help = "Do not run OPERA, whatever --methods says"),
 
@@ -97,8 +111,10 @@ option_list <- list(
     make_option(c("--tier2_threshold"), type = "numeric", default = NULL,
                 help = paste("coloc PP4 at which a gene goes on to HyPrColoc. No default: the value is not decided,",
                              "and without it HyPrColoc does not run (the log says so)")),
-    make_option(c("--opera_fdr"), type = "numeric", default = 0.05,
-                help = "OPERA FDR threshold [default: 0.05]"),
+    make_option(c("--smr_fdr"), type = "numeric", default = 0.05,
+                help = "SMR (--methods smr): BH FDR within each QTL type at which a row is marked significant [default: 0.05]"),
+    make_option(c("--opera_fdr"), type = "numeric", default = NULL,
+                help = "REMOVED 18 Dec 2026 (stops if given): it was the FDR of the R SMR, now --smr_fdr; OPERA reports PPA (--opera_thresh_ppa)"),
     make_option(c("--min_shared_snps"), type = "integer", default = 10,
                 help = "A (dataset, gene) is tested when it shares at least this many variants with the GWAS; the others are listed in <prefix>.coloc_skipped.tsv [default: 10]"),
 
@@ -148,6 +164,8 @@ opt <- parse_args(OptionParser(
 # ignored; --include_all_qtl_types defaulted to TRUE as a store_true, so every run tested all six
 # types and --qtl_types was never read (each SLURM array task ran all six); OPERA could not be
 # switched off (store_true, default TRUE): --no_opera does it now, as does leaving it out of --methods
+if (!is.null(opt$opera_fdr)) stop("--opera_fdr was removed (18 Dec 2026): the R SMR test's FDR is --smr_fdr; OPERA reports its own PPA ",
+                                  "(--opera_thresh_ppa) and no R stand-in for OPERA remains", call. = FALSE)
 unused <- c("ld_dir", "region", "regions_file", "gene", "max_causal", "coloc_method", "qtl_megaset")
 given <- unused[!vapply(unused, function(o) is.null(opt[[o]]), NA)]
 if (length(given)) stop("not implemented: ", paste0("--", given, collapse = ", "), " (parsed but never used by this script; ",
@@ -160,11 +178,31 @@ if (length(qtl_types) == 0) stop("--qtl_types names no QTL type", call. = FALSE)
 
 # Parse methods
 methods <- unique(trimws(strsplit(opt$methods, ",")[[1]]))
-bad_methods <- setdiff(methods, c("coloc_susie", "hyprcoloc", "opera"))
-if (length(bad_methods)) stop("--methods: unknown ", paste(bad_methods, collapse = ", "), " (coloc_susie, hyprcoloc, opera)", call. = FALSE)
+bad_methods <- setdiff(methods, c("coloc_susie", "hyprcoloc", "smr", "opera"))
+if (length(bad_methods)) stop("--methods: unknown ", paste(bad_methods, collapse = ", "), " (coloc_susie, hyprcoloc, smr, opera)", call. = FALSE)
 run_coloc <- "coloc_susie" %in% methods
 run_hypr  <- "hyprcoloc" %in% methods
+run_smr   <- "smr" %in% methods
 run_opera <- "opera" %in% methods && isTRUE(opt$run_opera)
+# OPERA: everything it needs is checked before any work (18 Dec 2026: a missing program used to switch to an
+# R "multi-QTL SMR" written to <prefix>.opera.tsv as if it were OPERA's)
+opera_tools <- local({
+    f <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))
+    file.path(if (length(f) > 0) dirname(normalizePath(f[1])) else "bin", "opera_tools.py")
+})
+if (run_opera) {
+    if (is.null(opt$geno)) stop("--methods opera needs --geno: the PLINK prefix of an LD reference of the GWAS stratum's own ancestry group ",
+                                "(OPERA reads LD from it; there is no default panel)", call. = FALSE)
+    miss_geno <- paste0(opt$geno, c(".bed", ".bim", ".fam"))[!file.exists(paste0(opt$geno, c(".bed", ".bim", ".fam")))]
+    if (length(miss_geno)) stop("--geno ", opt$geno, ": missing ", paste(miss_geno, collapse = ", "), call. = FALSE)
+    if (!file.exists(opera_tools)) stop("bin/opera_tools.py not found next to this script (", opera_tools, ")", call. = FALSE)
+    ob <- if (!is.null(opt$opera_bin)) opt$opera_bin else if (nzchar(Sys.getenv("OPERA_BIN"))) Sys.getenv("OPERA_BIN") else {
+        w <- Sys.which(c("opera", "opera_Linux")); w <- w[nzchar(w)]; if (length(w)) w[[1]] else "" }
+    if (!nzchar(ob) || !file.exists(ob))
+        stop("--methods opera: the OPERA program is not available (--opera_bin, $OPERA_BIN, opera / opera_Linux on PATH). ",
+             "Build containers/opera/Dockerfile or install opera_Linux from github.com/wuyangf7/OPERA; nothing is run in its place", call. = FALSE)
+    opt$opera_bin <- unname(ob)
+}
 # A method asked for whose package is missing stops the run, rather than printing a line per gene
 # and ending in "No Tier 1 results" with exit 0
 if (run_coloc && !(has_coloc && has_susie))
@@ -183,14 +221,14 @@ cat("║ MODE: PARALLEL (each method handles its own MTC)                 ║\n"
 cat("╠══════════════════════════════════════════════════════════════════╣\n")
 cat("║ 1. coloc.susie  - Fine-mapping colocalization per QTL type       ║\n")
 cat("║ 2. HyPrColoc    - Multi-trait across ALL QTL types               ║\n")
-cat("║ 3. OPERA        - Multi-QTL SMR (ALL QTLs, built-in MTC)         ║\n")
+cat("║ 3. SMR          - single-SNP SMR at the lead QTL variant (no HEIDI)║\n")
+cat("║ 4. OPERA        - the OPERA program (PPA + HEIDI), when asked      ║\n")
 cat("╠══════════════════════════════════════════════════════════════════╣\n")
 cat(sprintf("║ QTL types: %-53s ║\n", paste(qtl_types, collapse = ", ")))
 cat(sprintf("║ Methods: %-55s ║\n", paste(methods, collapse = ", ")))
 cat(sprintf("║ PP4 threshold: %-49.2f ║\n", opt$pp4_threshold))
-if (run_opera) {
-    cat(sprintf("║ OPERA FDR: %-53.3f ║\n", opt$opera_fdr))
-}
+if (run_smr) cat(sprintf("║ SMR FDR: %-55.3f ║\n", opt$smr_fdr))
+if (run_opera) cat(sprintf("║ OPERA PPA / HEIDI thresholds: %-34s ║\n", paste(opt$opera_thresh_ppa, opt$opera_thresh_heidi, sep = " / ")))
 cat("╚══════════════════════════════════════════════════════════════════╝\n\n")
 
 # QTL megaset sources (from curated_qtl_sources.yml)
@@ -221,7 +259,7 @@ cat("  GWAS:", nrow(gwas), "variants\n")
 # swallowed). A Tractor table has BETA_TOTAL / SE_TOTAL and BETA_<anc>, no BETA: which of them coloc
 # should use is not decided here (OWNER DECISION, open: the effect column for Tractor / POOLED tables),
 # so the run stops, naming what the table has
-if ((run_coloc || run_hypr || run_opera) && !all(c("snp", "beta", "se") %in% names(gwas)))
+if ((run_coloc || run_hypr || run_smr || run_opera) && !all(c("snp", "beta", "se") %in% names(gwas)))
     stop(opt$gwas, " has no ", paste(setdiff(c("snp", "beta", "se"), names(gwas)), collapse = " / "), " column (looked for ",
          paste(vapply(GWAS_COLS[c("snp", "beta", "se")], paste, "", collapse = "|"), collapse = "; "), "; it has: ",
          paste(head(grep("^(BETA|SE|P)", names(gwas), value = TRUE, ignore.case = TRUE), 12), collapse = ", "), ")", call. = FALSE)
@@ -267,10 +305,16 @@ cat("═════════════════════════
 cat("TIER 1: coloc.susie - Testing each QTL type individually\n")
 cat("════════════════════════════════════════════════════════════════════\n\n")
 
-opera_path <- Sys.which("opera")
-if (opera_path == "") opera_path <- file.path(Sys.getenv("OPERA_PATH", ""), "opera")
-opera_binary <- run_opera && file.exists(opera_path)
-opera_fallback <- run_opera && !opera_binary
+# The ancestry-matched QTL datasets of this GWAS stratum (SELECT_QTL_BY_ANCESTRY), when given: the others are not tested
+qtl_sel <- NULL
+if (!is.null(opt$qtl_selection)) {
+    if (!file.exists(opt$qtl_selection)) stop("--qtl_selection ", opt$qtl_selection, ": no such file", call. = FALSE)
+    qs <- fread(opt$qtl_selection)
+    if (!"dataset" %in% names(qs)) stop("--qtl_selection ", opt$qtl_selection, ": no dataset column", call. = FALSE)
+    qtl_sel <- unique(as.character(qs$dataset))
+    if (length(qtl_sel) == 0) stop("--qtl_selection ", opt$qtl_selection, " selects no QTL dataset: nothing to test for this stratum", call. = FALSE)
+    cat("QTL datasets selected for this stratum (", opt$qtl_selection, "): ", paste(qtl_sel, collapse = ", "), "\n", sep = "")
+}
 
 pairs_rows <- list(); snp_rows <- list(); gene_rows <- list(); skipped_rows <- list(); match_rows <- list()
 smr_results <- list(); hypr_store <- list()
@@ -341,7 +385,7 @@ run_one_coloc <- function(mg) {
     list(method = "coloc.abf (no LD matrix)", ex = coloc_extract(res), n = nrow(mg))
 }
 
-for (qt in if (run_coloc || opera_fallback) qtl_types else character()) {
+for (qt in if (run_coloc || run_smr) qtl_types else character()) {
     cat("Processing", toupper(qt), "...\n")
 
     # Load QTL data for this type (every requested type's file was checked above)
@@ -355,6 +399,11 @@ for (qt in if (run_coloc || opera_fallback) qtl_types else character()) {
     if ("qtl_type" %in% names(qtl)) {
         qtl <- qtl[qtl_type == qt]
     }
+    if (!is.null(qtl_sel)) {
+        n_before <- uniqueN(qtl$dataset)
+        qtl <- qtl[dataset %in% qtl_sel]
+        cat("  --qtl_selection keeps", uniqueN(qtl$dataset), "of", n_before, "dataset(s) of this type\n")
+    }
 
     cat("  QTL variants:", nrow(qtl), " datasets:", paste(unique(qtl$dataset), collapse = ", "), "\n")
     if (nrow(qtl) == 0) {
@@ -366,7 +415,7 @@ for (qt in if (run_coloc || opera_fallback) qtl_types else character()) {
     mt <- match_gwas_qtl(gwas, qtl, drop_ambiguous = opt$drop_ambiguous)
     if (mt$mode == "id") {
         cat("  WARNING: variants matched on ID only, alleles NOT checked (the GWAS or the QTL table has no chr / pos / alleles)\n")
-        if (opera_fallback)
+        if (run_smr)
             cat("  WARNING: SMR rows of", qt, "say alleles_checked = FALSE: smr_p does not depend on the sign, but the direction of smr_beta cannot be trusted\n")
         if (!is.null(ld_matrix) && run_coloc)
             stop("coloc.susie with LD uses the beta signs, and the alleles of ", qtl_file, " and ", opt$gwas,
@@ -438,17 +487,17 @@ for (qt in if (run_coloc || opera_fallback) qtl_types else character()) {
             }
         }
 
-        # --- OPERA's R fallback: SMR on the unit's lead QTL variant (all QTL rows), aligned to the GWAS ---
-        if (opera_fallback) {
+        # --- SMR (Zhu et al. 2016) on the unit's lead QTL variant (all QTL rows), aligned to the GWAS ---
+        if (run_smr) {
             qu <- qtl[dataset == ds & gene == g]
             if (!"pvalue" %in% names(qu) || all(is.na(qu$pvalue))) {
-                note_skip("opera_smr", qt, ds, g, nrow(qu), nrow(mg), "QTL table has no p-value: the lead variant cannot be chosen")
+                note_skip("smr", qt, ds, g, nrow(qu), nrow(mg), "QTL table has no p-value: the lead variant cannot be chosen")
                 next
             }
             lead <- qu[order(pvalue)][1]
             lm <- mg[variant_id == lead$variant_id]
             if (nrow(lm) == 0) {
-                note_skip("opera_smr", qt, ds, g, nrow(qu), nrow(mg), paste("lead QTL variant", lead$variant_id, "not matched in the GWAS"))
+                note_skip("smr", qt, ds, g, nrow(qu), nrow(mg), paste("lead QTL variant", lead$variant_id, "not matched in the GWAS"))
                 next
             }
             beta_gwas <- lm$beta_gwas[1]; se_gwas <- lm$se_gwas[1]; beta_qtl <- lm$beta_qtl[1]; se_qtl <- lm$se_qtl[1]
@@ -463,7 +512,7 @@ for (qt in if (run_coloc || opera_fallback) qtl_types else character()) {
                     smr_beta = smr_beta, smr_se = smr_se, smr_z = smr_z, smr_p = 2 * pnorm(-abs(smr_z)),
                     alleles_checked = mt$mode == "alleles")
             } else {
-                note_skip("opera_smr", qt, ds, g, nrow(qu), nrow(mg), "lead QTL beta is 0 or missing")
+                note_skip("smr", qt, ds, g, nrow(qu), nrow(mg), "lead QTL beta is 0 or missing")
             }
         }
     }
@@ -616,107 +665,83 @@ if (nrow(tier2_candidates) > 0 && has_hyprcoloc) {
 }
 
 # ============================================================================
-# OPERA: Multi-QTL SMR Analysis (PARALLEL - runs on ALL QTLs)
+# SMR (single-SNP, lead QTL variant; computed in the loop above)
+# ============================================================================
+if (run_smr) {
+    cat("\n════════════════════════════════════════════════════════════════════\n")
+    cat("SMR - single-SNP test at each (dataset, gene)'s lead QTL variant (Zhu et al. 2016); no HEIDI\n")
+    cat("════════════════════════════════════════════════════════════════════\n")
+    cat("Testing", length(all_genes), "genes across", length(qtl_types), "QTL types\n")
+    smr_file <- paste0(opt$output_prefix, ".smr.tsv")
+    if (length(smr_results) > 0) {
+        smr_dt <- rbindlist(smr_results, fill = TRUE)
+        # FDR within each QTL type, Bonferroni across types (descriptive)
+        smr_dt[, fdr_within_qtl := p.adjust(smr_p, method = "BH"), by = qtl_type]
+        smr_dt[, bonf_across_qtl := pmin(smr_p * length(qtl_types), 1)]
+        smr_dt[, significant := fdr_within_qtl < opt$smr_fdr]
+        smr_dt[, method := "SMR (single SNP, lead QTL variant, no HEIDI)"]
+        smr_dt <- smr_dt[order(smr_p)]
+        fwrite(smr_dt, smr_file, sep = "\t")
+        cat("  pairs tested:", nrow(smr_dt), " significant (BH FDR <", opt$smr_fdr, "within type):", sum(smr_dt$significant, na.rm = TRUE), "\n")
+        cat("  SMR results:", smr_file, "\n")
+        sig <- smr_dt[significant == TRUE]
+        if (nrow(sig) > 0) fwrite(sig, paste0(opt$output_prefix, ".smr.significant.tsv"), sep = "\t")
+    } else {
+        cat("  SMR: no gene-QTL pair tested (no table written); why each was not is in ", opt$output_prefix, ".coloc_skipped.tsv\n", sep = "")
+    }
+    if (length(skipped_rows) > 0) fwrite(rbindlist(skipped_rows, use.names = TRUE, fill = TRUE), paste0(opt$output_prefix, ".coloc_skipped.tsv"), sep = "\t")
+}
+
+# ============================================================================
+# OPERA: the OPERA program, through bin/opera_tools.py (one BESD per QTL dataset, this stratum's LD reference)
 # ============================================================================
 if (!run_opera) cat("\nOPERA not run (", if (!"opera" %in% methods) "--methods does not name it" else "--no_opera", ")\n", sep = "")
 if (run_opera) {
-    cat("\n")
+    cat("\n════════════════════════════════════════════════════════════════════\n")
+    cat("OPERA - the OPERA program (Wu et al. 2023): stage 1 --estimate-pi, stage 2 per chromosome\n")
     cat("════════════════════════════════════════════════════════════════════\n")
-    cat("OPERA - Multi-QTL SMR Analysis (PARALLEL on ALL QTLs)\n")
-    cat("════════════════════════════════════════════════════════════════════\n\n")
-
-    # OPERA is NOT causal mediation - it's SMR-based
-    # Tests for shared causal variants between GWAS and QTL
-    # BUILT-IN multiple testing correction (Bonferroni + FDR)
-    cat("NOTE: OPERA runs on ALL QTL types simultaneously (not hierarchical)\n")
-    cat("      Built-in MTC: Bonferroni within, FDR across QTL types\n")
-    cat("      NOT causal mediation - tests shared causal variants\n\n")
-
-    opera_results <- list()
-
-    if (opera_binary) {
-        cat("Running OPERA on ALL QTL types:\n")
-        cat("  ", paste(qtl_types, collapse = ", "), "\n\n")
-
-        besd_files <- c()
-        for (qt in qtl_types) {
-            besd_file <- file.path(opt$qtl_dir, paste0(qt, ".besd"))
-            if (file.exists(besd_file)) {
-                besd_files <- c(besd_files, besd_file)
-                cat("  Found:", qt, "\n")
-            }
-        }
-
-        if (length(besd_files) > 0) {
-            if (is.null(opt$geno)) stop("OPERA needs --geno (the PLINK prefix it reads LD from)", call. = FALSE)
-            config_file <- paste0(opt$output_prefix, ".opera_config.txt")
-            writeLines(besd_files, config_file)
-            cmd <- paste(
-                opera_path,
-                "--bfile", opt$geno,
-                "--gwas-summary", opt$gwas,
-                "--beqtl-summary-list", config_file,
-                "--out", paste0(opt$output_prefix, ".opera"),
-                "--thread-num", opt$threads,
-                "--diff-freq-prop 0.1"  # Allow MAF diff up to 10%
-            )
-            cat("\nRunning OPERA...\n")
-            if (opt$verbose) cat("  ", cmd, "\n")
-            rc <- system(cmd, ignore.stdout = !opt$verbose)
-            if (rc != 0) stop("OPERA exited ", rc, ": ", cmd, call. = FALSE)     # 30 Nov 2026: was not checked
-            opera_out <- paste0(opt$output_prefix, ".opera.smr")
-            if (file.exists(opera_out)) {
-                opera_results <- fread(opera_out)
-                cat("  OPERA complete:", nrow(opera_results), "genes tested\n")
-            }
-        } else {
-            cat("  No <type>.besd file in --qtl_dir for", paste(qtl_types, collapse = ", "), ": OPERA has nothing to run on\n")
-        }
-    } else {
-        # R-based multi-QTL SMR approximation (computed per (dataset, gene) in the loop above, on the
-        # allele-aligned match; 9 Dec 2026: the loop variable was called gene, so qtl[gene == gene] took
-        # every row, and each gene re-read every QTL file)
-        cat("OPERA not found - using R-based multi-QTL SMR\n")
-        cat("Full OPERA: https://github.com/yanglab-emory/OPERA\n\n")
-        cat("Testing", length(all_genes), "genes across", length(qtl_types), "QTL types\n\n")
-
-        if (length(smr_results) > 0) {
-            opera_results <- rbindlist(smr_results, fill = TRUE)
-            # FDR within each QTL type, then Bonferroni across types
-            opera_results[, fdr_within_qtl := p.adjust(smr_p, method = "BH"), by = qtl_type]
-            opera_results[, bonf_across_qtl := pmin(smr_p * length(qtl_types), 1)]
-            opera_results[, significant := fdr_within_qtl < opt$opera_fdr]
-            opera_results <- opera_results[order(smr_p)]
-
-            cat("SMR Results:\n")
-            cat("  Total gene-QTL pairs tested:", nrow(opera_results), "\n")
-            cat("  Significant (FDR <", opt$opera_fdr, "):", sum(opera_results$significant, na.rm = TRUE), "\n")
-            cat("\n  By QTL type:\n")
-            for (qt in unique(opera_results$qtl_type)) {
-                n_sig <- sum(opera_results$qtl_type == qt & opera_results$significant, na.rm = TRUE)
-                n_tot <- sum(opera_results$qtl_type == qt)
-                cat("    ", toupper(qt), ":", n_sig, "/", n_tot, "significant\n")
-            }
-        }
-        if (length(skipped_rows) > 0) fwrite(rbindlist(skipped_rows, use.names = TRUE, fill = TRUE), paste0(opt$output_prefix, ".coloc_skipped.tsv"), sep = "\t")
+    od <- paste0(opt$output_prefix, ".opera_work")
+    dir.create(od, showWarnings = FALSE, recursive = TRUE)
+    py <- Sys.which("python3")
+    if (!nzchar(py)) stop("--methods opera: python3 (with pandas) is needed for bin/opera_tools.py", call. = FALSE)
+    tool <- function(args, what) {
+        cat("  $ opera_tools.py", paste(args, collapse = " "), "\n")
+        rc <- system2(py, c(shQuote(opera_tools), vapply(args, shQuote, "")))
+        if (rc != 0) stop("OPERA step failed (", what, ", exit ", rc, "): no OPERA result is written", call. = FALSE)
     }
-
-    # Write OPERA results: every pair tested (raw); the significant ones also in a second file
-    if (length(opera_results) > 0 && nrow(opera_results) > 0) {
-        opera_file <- paste0(opt$output_prefix, ".opera.tsv")
-        fwrite(opera_results, opera_file, sep = "\t")
-        cat("\nOPERA results:", opera_file, "\n")
-        if ("significant" %in% names(opera_results)) {
-            sig_hits <- opera_results[significant == TRUE]
-            if (nrow(sig_hits) > 0) {
-                sig_file <- paste0(opt$output_prefix, ".opera.significant.tsv")
-                fwrite(sig_hits, sig_file, sep = "\t")
-                cat("Significant hits:", sig_file, "\n")
-            }
+    bim <- paste0(opt$geno, ".bim")
+    exposures <- list()
+    for (qt in qtl_types) {
+        qf <- qtl_file_of(qt)
+        keep_cols <- intersect(c("dataset", "qtl_type"), names(fread(qf, nrows = 0)))
+        q <- if (length(keep_cols)) fread(qf, select = keep_cols) else data.table()
+        dsets <- if ("dataset" %in% names(q)) unique(as.character(q[if ("qtl_type" %in% names(q)) qtl_type == qt else TRUE]$dataset)) else qt
+        if (!is.null(qtl_sel)) dsets <- intersect(dsets, qtl_sel)
+        for (ds in dsets) {
+            tag <- gsub("[^A-Za-z0-9_.-]", "_", paste(qt, ds, sep = "."))
+            qry <- file.path(od, paste0(tag, ".query.txt")); pm <- file.path(od, paste0(tag, ".probe_map.tsv"))
+            args <- c("make-query", "--qtl", qf, "--dataset", ds, "--qtl-type", qt, "--bim", bim, "--out", qry, "--probe-map", pm,
+                      "--log", file.path(od, "make_inputs.log"))
+            if (!is.null(opt$opera_gene_pos)) args <- c(args, "--gene-pos", opt$opera_gene_pos)
+            tool(args, paste("query", ds))
+            tool(c("make-besd", "--query", qry, "--out", file.path(od, tag), "--opera", opt$opera_bin), paste("BESD", ds))
+            exposures[[length(exposures) + 1]] <- data.table(besd_prefix = file.path(od, tag), dataset = ds, qtl_type = qt, probe_map = pm)
         }
-    } else {
-        cat("\nOPERA: no gene-QTL pair tested (no table written); why each was not is in ", opt$output_prefix, ".coloc_skipped.tsv\n", sep = "")
     }
+    if (length(exposures) == 0) stop("--methods opera: no QTL dataset to give OPERA (types ", paste(qtl_types, collapse = ", "),
+                                     if (!is.null(qtl_sel)) paste0("; selection ", paste(qtl_sel, collapse = ", ")) else "", ")", call. = FALSE)
+    ex_file <- file.path(od, "exposures.tsv")
+    fwrite(rbindlist(exposures), ex_file, sep = "\t")
+    ma <- file.path(od, "gwas.ma")
+    ma_args <- c("make-ma", "--gwas", opt$gwas, "--bim", bim, "--out", ma, "--log", file.path(od, "make_inputs.log"))
+    if (!is.null(opt$gwas_n)) ma_args <- c(ma_args, "--n", opt$gwas_n)
+    tool(ma_args, "GWAS .ma")
+    tool(c("run", "--exposures", ex_file, "--gwas-ma", ma, "--bfile", opt$geno, "--opera", opt$opera_bin,
+           "--threads", opt$threads, "--thresh-ppa", opt$opera_thresh_ppa, "--thresh-heidi", opt$opera_thresh_heidi,
+           "--out", opt$output_prefix), "OPERA stages 1 and 2")
+    op <- fread(paste0(opt$output_prefix, ".opera.tsv"))
+    cat("  OPERA reported", nrow(op), "association(s) at PPA >=", opt$opera_thresh_ppa, "and p_HEIDI >=", opt$opera_thresh_heidi,
+        "(every combination's PPA: ", opt$output_prefix, ".opera.combo.tsv)\n", sep = " ")
 }
 
 # ============================================================================

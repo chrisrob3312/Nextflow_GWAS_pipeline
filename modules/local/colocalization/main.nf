@@ -1,6 +1,8 @@
 // Multi-Method Colocalization (thin wrappers around bin/run_colocalization.R)
 // PARALLEL methods, each with its own multiple-testing handling:
-//   coloc.susie per QTL type | HyPrColoc across ALL QTL types | OPERA on ALL QTLs
+//   coloc.susie per QTL type | HyPrColoc across ALL QTL types | SMR (single SNP, no HEIDI) per QTL type
+// The OPERA program runs in its own processes (modules/local/opera_multiomics), with the stratum's LD
+// reference; COLOC_COMBINE reads its <prefix>.opera.tsv beside these.
 // One COLOC_RUN task per GWAS (stratum x trait, or meta) x QTL megaset;
 // parallelism comes from the many GWAS inputs. COLOC_COMBINE builds the
 // per-trait consensus across strata and methods.
@@ -15,7 +17,9 @@ process COLOC_RUN {
         'your-registry/coloc:latest' }"
 
     input:
-    tuple val(meta), path(gwas), path(qtl_files, stageAs: 'qtl_in/*'), val(qtl_types), path(ld_matrix)
+    // qtl_selection: the stratum's SELECT_QTL_BY_ANCESTRY table ([] for a meta / POOLED GWAS, or when
+    // params.qtl_ancestry_matching is false): only its datasets are tested
+    tuple val(meta), path(gwas), path(qtl_files, stageAs: 'qtl_in/*'), val(qtl_types), path(ld_matrix), path(qtl_selection, stageAs: 'qtl_selection/*')
     val gwas_n
     val qtl_n
     val p1
@@ -34,8 +38,8 @@ process COLOC_RUN {
     tuple val(meta), path("${prefix}.coloc_variant_match.tsv"),  emit: coloc_variant_match
     tuple val(meta), path("${prefix}.coloc_errors.tsv"),         emit: coloc_errors, optional: true
     tuple val(meta), path("${prefix}.hyprcoloc.tsv"),            emit: hyprcoloc, optional: true
-    tuple val(meta), path("${prefix}.opera.tsv"),                emit: opera, optional: true
-    tuple val(meta), path("${prefix}.opera.significant.tsv"),    emit: opera_significant, optional: true
+    tuple val(meta), path("${prefix}.smr.tsv"),                  emit: smr, optional: true
+    tuple val(meta), path("${prefix}.smr.significant.tsv"),      emit: smr_significant, optional: true
     path "versions.yml", emit: versions
 
     when:
@@ -45,6 +49,7 @@ process COLOC_RUN {
     def args = task.ext.args ?: ''
     prefix = task.ext.prefix ?: "${meta.id ?: meta.trait}.${meta.ancestry ?: meta.analysis_type ?: 'meta'}.${meta.trait}"
     def ld_arg = ld_matrix ? "--ld ${ld_matrix}" : ''
+    def sel_arg = qtl_selection ? "--qtl_selection ${qtl_selection}" : ''
     def s_arg  = meta.case_prop ? "--gwas_s ${meta.case_prop}" : ''
     // OWNER DECISION, open: the coloc trait type of a survival (time-to-event) GWAS. Current behaviour kept:
     // anything not binary runs as quant; the task log says so for a survival trait
@@ -70,8 +75,8 @@ process COLOC_RUN {
         --qtl_dir qtl \\
         ${qn_arg} \\
         --qtl_types ${(qtl_types instanceof List ? qtl_types : [qtl_types]).join(',')} \\
-        --methods coloc_susie,hyprcoloc,opera \\
-        --run_opera \\
+        --methods coloc_susie,hyprcoloc,smr \\
+        ${sel_arg} \\
         ${ld_arg} \\
         --p1 ${p1} --p2 ${p2} --p12 ${p12} \\
         --output_prefix ${prefix} \\
@@ -119,8 +124,9 @@ process COLOC_COMBINE {
     # The method label goes in `method`. coloc_susie.tsv has a method column of its own (coloc.susie, or
     # coloc.abf and why): it is kept as method_detail (9 Dec 2026: d[, method := method] read the file's
     # column, not the label, so coloc.susie and coloc.abf rows of one gene counted as two methods)
-    load_set <- function(pattern, label) {
+    load_set <- function(pattern, label, exclude = NULL) {
         fs <- list.files("results", pattern = pattern, full.names = TRUE)
+        if (!is.null(exclude)) fs <- fs[!grepl(exclude, basename(fs))]
         if (length(fs) == 0) return(data.table())
         rbindlist(lapply(fs, function(f) {
             d <- fread(f)
@@ -134,11 +140,15 @@ process COLOC_COMBINE {
     }
     cs <- load_set("coloc_susie\\\\.tsv\$", "coloc_susie")
     hy <- load_set("hyprcoloc\\\\.tsv\$",  "hyprcoloc")
-    op <- load_set("opera\\\\.tsv\$",      "opera")
-    all <- rbindlist(list(cs, hy, op), fill = TRUE)
+    # smr: the single-SNP SMR test of run_colocalization.R (<prefix>.smr.tsv; not OPERA's own <prefix>.opera.smr.tsv)
+    sm <- load_set("\\\\.smr\\\\.tsv\$",  "smr", exclude = "\\\\.opera\\\\.smr\\\\.tsv\$")
+    # opera: the associations the OPERA program itself reported (bin/opera_tools.py parse; column ppa)
+    op <- load_set("\\\\.opera\\\\.tsv\$", "opera")
+    all <- rbindlist(list(cs, hy, sm, op), fill = TRUE)
     if (nrow(all) == 0) all <- data.table(gene = character(), method = character())
 
     if (!"PP4" %in% names(all)) all[, PP4 := NA_real_]
+    if (!"ppa" %in% names(all)) all[, ppa := NA_real_]
     if (!"smr_p" %in% names(all)) all[, smr_p := NA_real_]
     if (!"posterior_prob" %in% names(all)) all[, posterior_prob := NA_real_]
     if (!"qtl_type" %in% names(all)) all[, qtl_type := NA_character_]
@@ -149,11 +159,16 @@ process COLOC_COMBINE {
     # For the consensus it counts once under each of them, so it meets that gene's coloc_susie / opera rows
     # (9 Dec 2026: HyPrColoc had no qtl_type, landed in an NA row of its own, and never added to n_methods).
     # The combined table above keeps the raw row.
+    # An OPERA row of a multi-exposure association joins its genes and QTL types in the same order
+    # (gene G1;G2, qtl_type eqtl;sqtl): it is split into those pairs, so it counts under each gene x type.
     qt <- as.character(all[["qtl_type"]])
     parts <- strsplit(qt, ";", fixed = TRUE)
     parts[lengths(parts) == 0] <- list(NA_character_)
+    gparts <- strsplit(as.character(all[["gene"]]), ";", fixed = TRUE)
+    gparts[lengths(gparts) == 0] <- list(NA_character_)
+    gparts <- Map(function(g, q) if (length(g) == length(q)) g else rep(g[1], length(q)), gparts, parts)
     byqt <- all[rep(seq_len(nrow(all)), lengths(parts))]
-    if (nrow(byqt) > 0) byqt[, qtl_type := trimws(unlist(parts))]
+    if (nrow(byqt) > 0) byqt[, `:=`(qtl_type = trimws(unlist(parts)), gene = trimws(unlist(gparts)))]
 
     # Consensus per gene x QTL type: how many methods / strata support it
     cons <- byqt[!is.na(gene), .(
@@ -163,17 +178,21 @@ process COLOC_COMBINE {
         strata = paste(sort(unique(stratum)), collapse = ";"),
         max_pp4 = suppressWarnings(max(PP4, na.rm = TRUE)),
         max_hyprcoloc_pp = suppressWarnings(max(posterior_prob, na.rm = TRUE)),
-        min_smr_p = suppressWarnings(min(smr_p, na.rm = TRUE))
+        min_smr_p = suppressWarnings(min(smr_p, na.rm = TRUE)),
+        max_opera_ppa = suppressWarnings(max(ppa, na.rm = TRUE))
     ), by = .(gene, qtl_type)]
     cons[is.infinite(max_pp4), max_pp4 := NA]; cons[is.infinite(max_hyprcoloc_pp), max_hyprcoloc_pp := NA]; cons[is.infinite(min_smr_p), min_smr_p := NA]
-    cons[, confidence := fifelse(n_methods >= 2 & (max_pp4 >= 0.8 | max_hyprcoloc_pp >= 0.8 | min_smr_p < 0.05), "high",
-                         fifelse(max_pp4 >= 0.5 | max_hyprcoloc_pp >= 0.5 | min_smr_p < 0.05, "medium", "low"))]
+    cons[is.infinite(max_opera_ppa), max_opera_ppa := NA]
+    # OPERA's own default PPA threshold is 0.9 (--thresh-ppa); its rows are already the ones it reported at that threshold
+    strong <- with(cons, max_pp4 >= 0.8 | max_hyprcoloc_pp >= 0.8 | min_smr_p < 0.05 | max_opera_ppa >= 0.9)
+    cons[, confidence := fifelse(n_methods >= 2 & strong, "high",
+                         fifelse(max_pp4 >= 0.5 | max_hyprcoloc_pp >= 0.5 | min_smr_p < 0.05 | max_opera_ppa >= 0.5, "medium", "low"))]
     cons[is.na(confidence), confidence := "low"]
     setorder(cons, -n_methods, -max_pp4, na.last = TRUE)
     fwrite(cons, "${prefix}.coloc_consensus.tsv", sep = "\\t")
 
     comp <- byqt[, .(n_genes = length(unique(gene)),
-                    n_significant = sum(PP4 >= 0.8 | posterior_prob >= 0.8 | smr_p < 0.05, na.rm = TRUE)),
+                    n_significant = sum(PP4 >= 0.8 | posterior_prob >= 0.8 | smr_p < 0.05 | ppa >= 0.9, na.rm = TRUE)),
                 by = .(method, stratum, qtl_type)]
     fwrite(comp, "${prefix}.method_comparison.tsv", sep = "\\t")
     cat("Combined", nrow(all), "rows;", nrow(cons), "gene x QTL-type consensus entries;",
