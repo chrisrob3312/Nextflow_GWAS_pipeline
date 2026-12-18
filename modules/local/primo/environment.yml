@@ -1,0 +1,27 @@
+# The conda environment of the PRIMO process (modules/local/primo/main.nf, bin/run_primo.R). The versions follow
+# envs/gwas-r.yml, where the reason for each pin is written. Primo and lcmix are on neither conda channel: install
+# them into this environment by hand after it is built, with the two remotes::install_github lines in
+# envs/gwas-r.yml (Primo at commit 431adf58, lcmix at commit e076ba48). Or set params.primo_conda to the path of
+# a gwas-r environment that already has them. Without Primo the task stops with exit 1 and writes no result.
+# No conda solve was run where this file was written.
+name: primo
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+dependencies:
+  - r-base=4.5
+  - r-data.table=1.18.6.1
+  - bioconductor-limma=3.66.0
+  - r-remotes
+  - r-r.methodss3
+  - r-nnls
+  - r-mass
+  - r-matrixstats
+  - r-mvtnorm
+  - r-nloptr
+  - r-reshape2
+  - r-dplyr
+  - r-magrittr
+  - r-rcpp
+  - r-rcpparmadillo

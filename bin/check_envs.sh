@@ -9,7 +9,8 @@
 # check_envs.sh: activate each of the four conda envs and show it can do its job
 # ============================================================================
 #   gwas-r   library() on every R package the SLURM path loads (bin/check_r_libs.R); bcftools;
-#            hyprcoloc reported (installed by hand, needed only with RUN_COLOC=true)
+#            hyprcoloc and Primo reported (installed by hand; hyprcoloc needed only with RUN_COLOC=true,
+#            Primo with lcmix and limma only by the PRIMO module)
 #   gwas-py  import pandas, numpy, scipy
 #   lai      java -version (FLARE needs Java 11 or later); the imports Tractor's scripts use; bcftools;
 #            Tractor's extract_tracts.py (rfmix2) and extract_tracts_flare.py (flare) reported, not failed
@@ -80,6 +81,11 @@ gwas_r_check() {
         echo "ok      hyprcoloc    installed (used with RUN_COLOC=true)"
     else
         echo "note    hyprcoloc    not installed: needed only with RUN_COLOC=true (install: envs/gwas-r.yml)"
+    fi
+    if Rscript "${REPO}/bin/check_r_libs.R" Primo lcmix limma >/dev/null 2>&1; then
+        echo "ok      Primo        installed with lcmix and limma (used by the PRIMO module)"
+    else
+        echo "note    Primo        Primo, lcmix or limma not installed: the PRIMO module stops without them (install: envs/gwas-r.yml)"
     fi
     return "$rc"
 }

@@ -35,6 +35,21 @@
 # The colocalization job refuses to start, naming the package, if coloc, susieR or hyprcoloc is
 # missing. pROC (optional, RUN_PRS validation) is not here.
 #
+# Primo (Gleason et al. 2020, Genome Biol 21:236, PMID 32912334; 18 Dec 2026): joint GWAS + multi-omic QTL
+# association patterns, run by bin/run_primo.R (modules/local/primo). Primo is on neither channel; it and lcmix
+# (R-Forge only) are installed by hand into this env from GitHub, after the env is built, like hyprcoloc:
+#   conda activate "$GWAS_ENVS_DIR/gwas-r"
+#   Rscript -e 'remotes::install_github("rforge/lcmix", subdir = "pkg", ref = "e076ba483d332fc372ec500ea6be7af42a3be1bb",
+#                                      dependencies = FALSE, upgrade = "never")'
+#   Rscript -e 'remotes::install_github("kjgleason/Primo@431adf58a93041c54ac8aae7337d4a57e146bef0",
+#                                      dependencies = FALSE, upgrade = "never", build_vignettes = FALSE)'
+# (Primo 0.2.1, last commit 2 Sep 2021; lcmix 0.3, last commit 1 Dec 2012.) limma comes from bioconda at the version of
+# the Bioconductor release GENESIS 2.40.0 is built for (3.66.0: same build string family as Biobase 2.70.0, the Biobase
+# that genesis 2.40.0 depends on, checked with micromamba repoquery on 18 Dec 2026); the other Primo / lcmix dependencies
+# are below, unpinned. No conda solve with these additions was run where this was written. Without Primo,
+# bin/run_primo.R stops (exit 1) and writes nothing; bin/check_envs.sh reports it as a note, as it does hyprcoloc.
+# Both packages were built and Primo's test (tests/test_primo.R) run against them on R 4.3 on 18 Dec 2026.
+#
 # bcftools 1.25 (bioconda): bin/check_handoff_bundle.sh needs bcftools and Rscript on PATH
 # together, so it runs in this env.
 name: gwas-r
@@ -71,4 +86,15 @@ dependencies:
   - r-rcolorbrewer
   - r-knitr
   - r-rmarkdown
+  - bioconductor-limma=3.66.0   # Primo (installed by hand, above); Bioconductor release of GENESIS 2.40.0
+  - r-r.methodss3         # lcmix dependencies, unpinned (lcmix and Primo are installed by hand, above)
+  - r-nnls
+  - r-mass
+  - r-matrixstats         # Primo dependencies, unpinned
+  - r-mvtnorm
+  - r-nloptr
+  - r-reshape2
+  - r-dplyr
+  - r-magrittr
+  - r-rcpparmadillo
   - bcftools=1.24         # not 1.25: its builds need gsl 2.6, r-base 4.5 gsl 2.7 (2 Dec 2026, above)
