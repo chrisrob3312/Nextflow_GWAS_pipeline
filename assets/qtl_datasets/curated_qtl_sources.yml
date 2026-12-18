@@ -1680,6 +1680,18 @@ pooling_strategy:
     secondary: [mesa_eqtl, onek1k_pbmc]
 
 # -----------------------------------------------------------------------------
+# GWAS STRATUM -> QTL GROUP (read by bin/select_qtl_by_ancestry.py, SELECT_QTL_BY_ANCESTRY)
+# A stratum with its own pooling_strategy entry (EUR, AFR, AAC, EAS) uses it directly. The Latino strata use
+# HISP ("Hispanic/Latino combined"). Strata not listed here and without an entry (AMR, SAS, MID, AHI, HET)
+# have no QTL group: which QTL sources fit them is not decided, so the run stops for such a stratum unless
+# --qtl_unmatched_stratum skip (or the QTL samplesheet's ancestry column names that stratum).
+# -----------------------------------------------------------------------------
+stratum_qtl_group:
+  LAT1: HISP
+  LAT2: HISP
+  LATINO: HISP
+
+# -----------------------------------------------------------------------------
 # CUSTOM DATASET TEMPLATE - FOR USER'S OWN DATA
 # -----------------------------------------------------------------------------
 custom_datasets:

@@ -70,8 +70,15 @@ process POOL_QTL_DATASETS {
     """
 }
 
+// The QTL datasets of one GWAS ancestry stratum: bin/select_qtl_by_ancestry.py reads the config's
+// pooling_strategy (and stratum_qtl_group for strata that use another group's sources, e.g. LAT1 -> HISP) and
+// the samplesheet's declared ancestry of each dataset. 18 Dec 2026: this process was defined but never called,
+// and its inline code read only primary / secondary, so HISP (public_primary / public_secondary) selected
+// nothing; it now runs from subworkflows/colocalization for every ancestry-stratified GWAS stratum.
+// unmatched: 'fail' (default) stops the run for a stratum with no QTL group or no dataset of it in this run;
+// 'skip' writes a header-only table, and the subworkflow then leaves that stratum out of colocalization.
 process SELECT_QTL_BY_ANCESTRY {
-    tag "$target_ancestry"
+    tag "$stratum"
     label 'process_low'
 
     conda "conda-forge::python=3.11 conda-forge::pandas conda-forge::pyyaml"
@@ -80,12 +87,11 @@ process SELECT_QTL_BY_ANCESTRY {
         'quay.io/biocontainers/pandas:2.0.0' }"
 
     input:
-    val target_ancestry
-    path qtl_config
-    path available_datasets
+    tuple val(stratum), path(qtl_config), path(available_datasets)
+    val unmatched
 
     output:
-    path "${target_ancestry}.selected_qtl_datasets.txt", emit: selected
+    tuple val(stratum), path("${stratum}.selected_qtl_datasets.tsv"), emit: selected
     path "versions.yml", emit: versions
 
     when:
@@ -93,44 +99,20 @@ process SELECT_QTL_BY_ANCESTRY {
 
     script:
     """
-    #!/usr/bin/env python3
+    select_qtl_by_ancestry.py --stratum '${stratum}' --config '${qtl_config}' --available '${available_datasets}' \\
+        --unmatched ${unmatched} --out '${stratum}.selected_qtl_datasets.tsv'
 
-    import yaml
-    import sys
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        python: \$(python3 -c 'import sys; print(sys.version.split()[0])')
+        pyyaml: \$(python3 -c 'import yaml; print(yaml.__version__)')
+    END_VERSIONS
+    """
 
-    # Load QTL configuration
-    with open("${qtl_config}", 'r') as f:
-        config = yaml.safe_load(f)
-
-    # Get pooling strategy for target ancestry
-    target = "${target_ancestry}"
-    strategy = config.get('pooling_strategy', {}).get(target, {})
-
-    primary = strategy.get('primary', [])
-    secondary = strategy.get('secondary', [])
-
-    # Load available datasets
-    available = set()
-    with open("${available_datasets}", 'r') as f:
-        for line in f:
-            available.add(line.strip())
-
-    # Select datasets
-    selected = []
-    for ds in primary:
-        if ds in available:
-            selected.append(f"{ds}\\tprimary")
-    for ds in secondary:
-        if ds in available:
-            selected.append(f"{ds}\\tsecondary")
-
-    with open("${target_ancestry}.selected_qtl_datasets.txt", 'w') as f:
-        f.write("\\n".join(selected))
-
-    print(f"Selected {len(selected)} QTL datasets for {target}", file=sys.stderr)
-
-    with open("versions.yml", 'w') as f:
-        f.write('"${task.process}":\\n')
-        f.write('    python: "' + sys.version.split()[0] + '"\\n')
+    stub:
+    """
+    printf 'stratum\\tqtl_group\\tdataset\\tqtl_type\\trole\\tsource\\n' > '${stratum}.selected_qtl_datasets.tsv'
+    awk -F'\\t' -v s='${stratum}' 'NR > 1 { print s "\\tstub\\t" \$1 "\\t" \$2 "\\tstub\\tstub" }' '${available_datasets}' >> '${stratum}.selected_qtl_datasets.tsv'
+    printf '"${task.process}":\\n    python: stub\\n' > versions.yml
     """
 }
