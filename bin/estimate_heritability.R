@@ -100,9 +100,11 @@ option_list <- list(
     make_option(c("--sldxr_frq"), type = "character", default = NULL, help = "s_ldxr: two comma-separated --frqfile prefixes (pop1,pop2)"),
     make_option(c("--sldxr_annot"), type = "character", default = NULL, help = "s_ldxr: comma-separated --annot prefixes (same order as --sldxr_ref_ld)"),
     make_option(c("--sldxr_shrinkage"), type = "double", default = 0.5, help = "s_ldxr: --apply-shrinkage [default: 0.5, as the S-LDXR docs]"),
-    make_option(c("--sldxr_admixed_labels"), type = "character",
-                default = "POOLED,META,AAC,LAT1,LAT2,LAT3,LATINO,AMR,OTHER,ADMIXED,MIXED",
-                help = "s_ldxr: stratum labels refused as admixed (S-LDXR needs a homogeneous reference panel per population)"),
+    make_option(c("--sldxr_homogeneous_labels"), type = "character", default = "EUR,AFR,EAS,SAS",
+                help = paste("s_ldxr: the only stratum labels accepted as homogeneous populations; any other label",
+                             "(admixed, pooled, AHI, HET, a new one) is refused [default: EUR,AFR,EAS,SAS]")),
+    make_option(c("--sldxr_admixed_labels"), type = "character", default = NULL,
+                help = "REMOVED 18 Dec 2026 (stops if given): the denylist let unlisted labels through; use --sldxr_homogeneous_labels"),
 
     # rg after an h2 method
     make_option(c("--estimate_rg"), action = "store_true", default = FALSE, help = "Estimate rg between --sumstats and --sumstats2"),
@@ -428,12 +430,17 @@ run_s_ldxr <- function(sumstats1 = opt$sumstats, sumstats2 = opt$sumstats2) {
     cat("S-LDXR: stratified squared trans-ethnic genetic correlation between two ancestry-stratified GWAS.\n\n")
     a1 <- opt$ancestry; a2 <- opt$ancestry2
     if (is.null(a2) || identical(a1, "NA")) fail("s_ldxr needs --ancestry (population 1) and --ancestry2 (population 2) labels")
-    refused <- toupper(strsplit(opt$sldxr_admixed_labels, ",")[[1]])
-    bad <- c(a1, a2)[toupper(c(a1, a2)) %in% refused]
+    if (!is.null(opt$sldxr_admixed_labels))
+        fail("--sldxr_admixed_labels was removed (18 Dec 2026): a denylist accepted any label it did not name (AHI, HET, ",
+             "a new one) as homogeneous. Name the accepted populations with --sldxr_homogeneous_labels instead.")
+    # An allowlist, so an unknown label fails closed (Shi et al. 2021 model two homogeneous populations)
+    allowed <- toupper(trimws(strsplit(opt$sldxr_homogeneous_labels, ",")[[1]]))
+    allowed <- allowed[nzchar(allowed)]
+    bad <- c(a1, a2)[!toupper(c(a1, a2)) %in% allowed]
     if (length(bad))
         fail("s_ldxr refused for ", paste(bad, collapse = ", "), ": S-LDXR compares two populations each with its own ",
-             "homogeneous LD reference panel; an admixed or pooled stratum has no such panel (docs/methods/HERITABILITY.md). ",
-             "The admixed labels are set by --sldxr_admixed_labels.")
+             "homogeneous LD reference panel; an admixed, pooled or unlisted stratum has no such panel (docs/methods/HERITABILITY.md). ",
+             "Accepted labels (--sldxr_homogeneous_labels): ", paste(allowed, collapse = ", "), ".")
     if (identical(toupper(a1), toupper(a2))) fail("s_ldxr needs two different populations (got ", a1, " twice)")
     need_file(sumstats1, "--sumstats (population 1)"); need_file(sumstats2, "--sumstats2 (population 2)")
     for (f in c(sumstats1, sumstats2)) {

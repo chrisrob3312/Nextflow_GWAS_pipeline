@@ -220,6 +220,14 @@ out="$(R --method s_ldxr --sumstats "${TD}/eas.txt" --sumstats2 "${TD}/eur.txt" 
     && ok "an admixed stratum (LAT1) is refused: S-LDXR needs a homogeneous reference panel per population" || bad "admixed: rc=$rc $out"
 out="$(R --method s_ldxr --sumstats "${TD}/eas.txt" --sumstats2 "${TD}/eur.txt" --ancestry POOLED --ancestry2 EUR "${SL[@]}" --output_prefix "${TD}/s0")"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "refused for POOLED" && ok "the POOLED stratum is refused too" || bad "pooled: rc=$rc $out"
+# An allowlist (--sldxr_homogeneous_labels, default EUR,AFR,EAS,SAS): AHI, HET and any unknown label fail closed
+for lab in AHI HET NEWGROUP; do
+    out="$(R --method s_ldxr --sumstats "${TD}/eas.txt" --sumstats2 "${TD}/eur.txt" --ancestry EUR --ancestry2 "$lab" "${SL[@]}" --output_prefix "${TD}/s0")"; rc=$?
+    [[ $rc -ne 0 ]] && has "$out" "s_ldxr refused for ${lab}" && has "$out" "Accepted labels (--sldxr_homogeneous_labels): EUR, AFR, EAS, SAS" \
+        && ok "a stratum not on the homogeneous allowlist (${lab}) is refused" || bad "allowlist ${lab}: rc=$rc $out"
+done
+out="$(R --method s_ldxr --sumstats "${TD}/eas.txt" --sumstats2 "${TD}/eur.txt" --ancestry EAS --ancestry2 EUR --sldxr_admixed_labels AAC "${SL[@]}" --output_prefix "${TD}/s0")"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "--sldxr_admixed_labels was removed" && ok "the old denylist option --sldxr_admixed_labels stops the script" || bad "old denylist: rc=$rc $out"
 out="$(R --method s_ldxr --sumstats "${TD}/eas.txt" --sumstats2 "${TD}/eur.txt" --ancestry EAS --ancestry2 EUR --sldxr "${TD}/nope.py" \
         --sldxr_python python3 --sldxr_ref_ld a --sldxr_w_ld b --sldxr_frq c,d --sldxr_annot e --output_prefix "${TD}/s1")"; rc=$?
 [[ $rc -ne 0 ]] && has "$out" "s-ldxr.py not found at ${TD}/nope.py" && ok "s-ldxr.py missing: stops" || bad "no sldxr: rc=$rc $out"
