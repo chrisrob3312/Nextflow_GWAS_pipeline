@@ -846,6 +846,46 @@ integrative_tools:
     availability: "VERIFIED - GitHub"
     enabled: true
 
+  primo:
+    name: "Primo"
+    description: "Posterior probability of every association pattern of a variant across a GWAS and several QTL studies"
+    url: "https://github.com/kjgleason/Primo"
+    software_version: "0.2.1"
+    software_commit: "431adf58a93041c54ac8aae7337d4a57e146bef0"
+    license: "GPL-3"
+    publication: "Gleason KJ et al. Genome Biol 2020;21:236"
+    pmid: "32912334"
+    doi: "10.1186/s13059-020-02125-w"
+    access: "public"
+    types: [tool]
+    pipeline_entry: "bin/run_primo.R, modules/local/primo (PRIMO); docs/methods/PRIMO.md"
+    status: "wrapped; fails closed without Primo/lcmix/limma; module not yet wired into a subworkflow"
+    availability: "VERIFIED - GitHub (PubMed 32912334 checked 18 Dec 2026)"
+    enabled: true
+
+  prism_xqtl:
+    name: "PRISM-xQTL (reimplementation)"
+    description: >-
+      Framework of pleiotropic-SNP colocalization (HyPrColoc, PPFC > 0.7, +/- 500 kb), two-sample MR and
+      two-step MR mediation across xQTLs. The authors released no code; the pipeline carries OUR reimplementation
+      of the computational steps described in the paper, not the authors' software.
+    url: null  # no public code (checked 18 Dec 2026)
+    publication: "Enduru N, Zhao Z. Alzheimers Dement 2026;22(2):e71073"
+    pmid: "41611629"
+    pmcid: "PMC12854938"
+    doi: "10.1002/alz.71073"
+    access: "public (paper); no software released"
+    types: [framework]
+    pipeline_entry: "bin/run_prism_xqtl.R (steps coloc, mr, mediation); docs/methods/PRISM_XQTL.md"
+    status: >-
+      reimplementation; coloc needs hyprcoloc and fails closed without it; the pleiotropy (cond/conjFDR) and
+      annotate (AlphaGenome, LDpair, DrugBank, TACA) steps are NOT available and exit 1; no Nextflow module yet
+    depends_on:
+      - "hyprcoloc 0.0.2 (github.com/jrs95/hyprcoloc; Foley CN et al. Nat Commun 2021;12:764, PMID 33536417)"
+      - "MR estimators ported from TwoSampleMR 0.7.15 (github.com/MRCIEU/TwoSampleMR, MIT)"
+    availability: "REIMPLEMENTED - paper verified on PubMed 18 Dec 2026; no authors' code"
+    enabled: true
+
 # -----------------------------------------------------------------------------
 # FUNCTIONAL ANNOTATION DATABASES
 # -----------------------------------------------------------------------------
