@@ -25,6 +25,11 @@
 #    stratum's ancestry (--geno), stage 1 (--estimate-pi) then stage 2; its PPA and HEIDI p-values are
 #    parsed from OPERA's own files. No OPERA program or LD reference: the run stops (no fallback).
 #
+# --mode related_traits (18 Dec 2026): MRD level, EFS and OS of ONE stratum together (the same children
+#    in every trait): HyPrColoc with sample.overlap = all 1 and trait.cor = the traits' null-z correlation,
+#    and/or mvSuSiE (mvsusieR::mvsusie_rss) with that correlation as its residual correlation.
+#    bin/related_traits_coloc.R; docs/methods/RELATED_TRAITS_COLOC.md.
+#
 # QTL MEGASET: Draws from curated_qtl_sources.yml containing:
 #   - eQTL: eQTLGen, GTEx, OneK1K, DICE, BLUEPRINT, MESA, etc.
 #   - sQTL: GTEx, AFGR, AIDA
@@ -46,10 +51,13 @@ local({
     source(file.path(if (length(f) > 0) dirname(normalizePath(f[1])) else "bin", "coloc_match.R"))
 })
 
-# Check for colocalization packages
-has_coloc <- requireNamespace("coloc", quietly = TRUE)
-has_susie <- requireNamespace("susieR", quietly = TRUE)
-has_hyprcoloc <- requireNamespace("hyprcoloc", quietly = TRUE)
+# Check for colocalization packages: installed, not loaded. Loading here would fix susieR's version for the
+# whole session before --mode related_traits can put its own library (newer susieR, for mvsusieR) first;
+# coloc:: / susieR:: / hyprcoloc:: below load each one when it is first used.
+has_pkg <- function(p) nzchar(system.file(package = p))
+has_coloc <- has_pkg("coloc")
+has_susie <- has_pkg("susieR")
+has_hyprcoloc <- has_pkg("hyprcoloc")
 
 # ============================================================================
 # Command-line Arguments
@@ -143,6 +151,47 @@ option_list <- list(
     make_option(c("--p12"), type = "numeric", default = 1e-5,
                 help = "Prior for colocalization [default: 1e-5]"),
 
+    # Related traits measured on the same children (--mode related_traits; bin/related_traits_coloc.R,
+    # docs/methods/RELATED_TRAITS_COLOC.md). The defaults are those of the COLOC_RT_* switches (bin/run_record.sh).
+    make_option(c("--mode"), type = "character", default = "qtl",
+                help = "qtl = GWAS against QTL datasets (the methods above); related_traits = MRD level, EFS, OS (or any related traits of ONE stratum) together [default: qtl]"),
+    make_option(c("--rt_traits"), type = "character", default = NULL,
+                help = "related_traits: NAME=file:kind,... (kind: cox, trend, linear, logistic); the first trait's alleles orient the rest, e.g. MRD_LEVEL=mrd.tsv:trend,EFS=efs.tsv:cox,OS=os.tsv:cox"),
+    make_option(c("--rt_method"), type = "character", default = "both",
+                help = "related_traits engine: hyprcoloc, mvsusie or both [default: both] (COLOC_RT_METHOD)"),
+    make_option(c("--rt_regions"), type = "character", default = NULL,
+                help = "related_traits: TSV region_id, chr, start, end (the loci to test)"),
+    make_option(c("--rt_ld_dir"), type = "character", default = NULL,
+                help = "related_traits: directory of <region_id>.ld.rds, the in-sample LD of the same stratum (bin/calculate_cohort_ld.R --format coloc)"),
+    make_option(c("--rt_null_snps"), type = "character", default = NULL,
+                help = "related_traits: file of LD-pruned variant IDs (one per line, the first trait's ID column) for the trait correlation"),
+    make_option(c("--rt_trait_cor"), type = "character", default = NULL,
+                help = "related_traits: a trait correlation estimated before (<prefix>.related_trait_cor.tsv), used instead of --rt_null_snps"),
+    make_option(c("--rt_null_z"), type = "numeric", default = 2,
+                help = "related_traits: a null variant has |z| below this in every trait [default: 2, mashr's z_thresh] (COLOC_RT_NULL_Z)"),
+    make_option(c("--rt_min_null"), type = "integer", default = 1000L,
+                help = "related_traits: fewest null variants the trait correlation may rest on; fewer stops the run [default: 1000] (COLOC_RT_MIN_NULL)"),
+    make_option(c("--rt_n"), type = "numeric", default = NULL,
+                help = "related_traits: children in the stratum's analysis, one N for every trait (mvSuSiE)"),
+    make_option(c("--rt_allow_n_mismatch"), action = "store_true", default = FALSE,
+                help = "related_traits: go on when the tables' N differ from --rt_n (the mismatch is written in every row)"),
+    make_option(c("--rt_beta_col"), type = "character", default = "BETA_TOTAL",
+                help = "related_traits: effect column (log HR for Cox, trend beta for MRD level) [default: BETA_TOTAL] (COLOC_RT_BETA_COL)"),
+    make_option(c("--rt_se_col"), type = "character", default = "SE_P_TOTAL",
+                help = "related_traits: SE column; SE_P_TOTAL agrees with the saddlepoint-corrected p [default: SE_P_TOTAL] (COLOC_RT_SE_COL)"),
+    make_option(c("--rt_cox_prior"), type = "character", default = "logit",
+                help = "related_traits, HyPrColoc: Cox traits take its log-odds prior (logit) or its continuous-trait prior (identity) [default: logit] (COLOC_RT_COX_PRIOR)"),
+    make_option(c("--rt_lfsr"), type = "numeric", default = 0.01,
+                help = "related_traits, mvSuSiE: a credible set is called in a trait when its lfsr there is below this [default: 0.01] (COLOC_RT_LFSR)"),
+    make_option(c("--rt_L"), type = "integer", default = 10L,
+                help = "related_traits, mvSuSiE: most single effects per region [default: 10] (COLOC_RT_L)"),
+    make_option(c("--rt_coverage"), type = "numeric", default = 0.95,
+                help = "related_traits, mvSuSiE: credible-set coverage [default: 0.95] (COLOC_RT_COVERAGE)"),
+    make_option(c("--rt_rlib"), type = "character", default = NULL,
+                help = "related_traits: an R library put first on .libPaths() before the engines load; it holds susieR >= 0.15.54 and mvsusieR, which the gwas-r env's susieR 0.14.2 (coloc) cannot serve (bin/install_related_traits_pkgs.sh) [default: $COLOC_RT_RLIB, else none] (COLOC_RT_RLIB)"),
+    make_option(c("--rt_patterns"), type = "character", default = "EFS_OS=EFS+OS",
+                help = "related_traits, mvSuSiE: sharing patterns added to the canonical prior, NAME=T1+T2,...; none = none [default: EFS_OS=EFS+OS] (COLOC_RT_PATTERNS)"),
+
     # Output
     make_option(c("-o", "--output_prefix"), type = "character", default = "coloc",
                 help = "Output prefix [default: coloc]"),
@@ -170,6 +219,18 @@ unused <- c("ld_dir", "region", "regions_file", "gene", "max_causal", "coloc_met
 given <- unused[!vapply(unused, function(o) is.null(opt[[o]]), NA)]
 if (length(given)) stop("not implemented: ", paste0("--", given, collapse = ", "), " (parsed but never used by this script; ",
                         "leave them out)", call. = FALSE)
+if (!opt$mode %in% c("qtl", "related_traits")) stop("--mode must be qtl or related_traits (got ", opt$mode, ")", call. = FALSE)
+if (opt$mode == "related_traits") {
+    # MRD level + EFS + OS of one stratum (complete sample overlap): bin/related_traits_coloc.R. Nothing of the
+    # GWAS-vs-QTL run below happens in this mode.
+    local({
+        f <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))
+        source(file.path(if (length(f) > 0) dirname(normalizePath(f[1])) else "bin", "related_traits_coloc.R"))
+    })
+    rt_main(opt)
+    cat("\nDone (related_traits)\n")
+    quit(save = "no", status = 0)
+}
 if (is.null(opt$gwas)) stop("--gwas is required", call. = FALSE)
 ALL_QTL_TYPES <- c("eqtl", "sqtl", "pqtl", "mqtl", "caqtl", "hqtl")
 qtl_types <- if (opt$include_all_qtl_types) ALL_QTL_TYPES else unique(trimws(strsplit(opt$qtl_types, ",")[[1]]))
