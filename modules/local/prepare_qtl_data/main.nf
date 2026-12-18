@@ -82,9 +82,9 @@ process SELECT_QTL_BY_ANCESTRY {
     label 'process_low'
 
     conda "conda-forge::python=3.11 conda-forge::pandas conda-forge::pyyaml"
-    container "${ workflow.containerEngine == 'singularity' && !task.ext.singularity_pull_docker_container ?
-        'https://depot.galaxyproject.org/singularity/pandas:2.0.0' :
-        'quay.io/biocontainers/pandas:2.0.0' }"
+    // The script imports yaml: the pandas-only biocontainer it used before had no confirmed PyYAML. The image is
+    // built from containers/qtl_select/Dockerfile (pandas + PyYAML, pinned; the build imports both).
+    container "${params.qtl_select_container}"
 
     input:
     tuple val(stratum), path(qtl_config), path(available_datasets)

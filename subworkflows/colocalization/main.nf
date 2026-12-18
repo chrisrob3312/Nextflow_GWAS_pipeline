@@ -97,6 +97,26 @@ workflow COLOCALIZATION {
     if (params.qtl_ancestry_matching && !qtl_config)
         log.warn "COLOCALIZATION: params.qtl_ancestry_matching is set but there is no QTL config (params.qtl_config): " +
                  "every GWAS stratum is tested against every QTL dataset, whatever its ancestry"
+    // Before any work: which strata ancestry inference can produce (the GrafAnc groups and the Latino strata)
+    // have no QTL group in the config. With qtl_unmatched_stratum = 'fail' such a stratum, once it reaches
+    // min_ancestry_n, stops the run at SELECT_QTL_BY_ANCESTRY, hours in; this says so at start. Same rule as
+    // bin/select_qtl_by_ancestry.py. A QTL samplesheet ancestry column naming the stratum also covers it,
+    // which cannot be seen here. Only a warning: which strata a cohort produces is known only from its data.
+    if (matching && params.qtl_unmatched_stratum == 'fail') {
+        def cfg = new org.yaml.snakeyaml.Yaml().load(file(qtl_config).text) ?: [:]
+        def strategy = (cfg instanceof Map && cfg.pooling_strategy instanceof Map) ? cfg.pooling_strategy : [:]
+        def groups = (cfg instanceof Map && cfg.stratum_qtl_group instanceof Map) ? cfg.stratum_qtl_group : [:]
+        def possible = ['EUR', 'AFR', 'EAS', 'SAS', 'AMR', 'MID', 'AAC', 'AHI', 'HET', 'LAT1', 'LAT2', 'LATINO']
+        def uncovered = possible.findAll { s ->
+            def g = (strategy[s] instanceof Map) ? s : groups[s]
+            !(g && strategy[g] instanceof Map) }
+        if (uncovered)
+            log.warn "COLOCALIZATION: the QTL config (${file(qtl_config).name}) has no QTL group for stratum(s) " +
+                     "${uncovered.join(', ')}. With params.qtl_unmatched_stratum = 'fail', a GWAS stratum of one of them " +
+                     "stops the run at SELECT_QTL_BY_ANCESTRY unless the QTL samplesheet's ancestry column names it. " +
+                     "Map it in stratum_qtl_group, declare it in the samplesheet, or set qtl_unmatched_stratum = 'skip' " +
+                     "(docs/methods/OPERA_QTL.md)"
+    }
     if (params.run_opera && !matching)
         error "COLOCALIZATION: params.run_opera needs QTL ancestry matching (params.qtl_ancestry_matching and params.qtl_config): " +
               "OPERA runs each stratum with its own ancestry's QTL datasets and LD reference"

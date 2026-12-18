@@ -93,6 +93,10 @@ Otherwise it is `stratum_qtl_group[stratum]`, which maps LAT1, LAT2 and LATINO t
 - add it to `stratum_qtl_group`;
 - set `qtl_unmatched_stratum = 'skip'`, which leaves the stratum out of colocalization with a warning.
 
+At start, the colocalization subworkflow warns which of the strata ancestry inference can produce (EUR, AFR, EAS,
+SAS, AMR, MID, AAC, AHI, HET, LAT1, LAT2, LATINO) have no QTL group in the config, so a run that would stop here says
+so before the GWAS, not hours in. With the curated config these are SAS, AMR, MID, AHI and HET.
+
 `COLOC_RUN` gets the stratum's table as `--qtl_selection` and tests only those datasets. A meta or POOLED GWAS has
 no single ancestry, so it is tested against every dataset. `params.qtl_ancestry_matching = false` turns matching off.
 
@@ -115,8 +119,11 @@ because one LD reference cannot describe it.
 - Time-to-event GWAS: the `.ma` takes `b`/`se` as given (a Cox log-HR and its SE). OPERA's SMR step treats them as a
   Wald effect and SE. That this approximation behaves for a log-HR in OPERA has not been validated.
 - SMR's official download location (see above).
-- `quay.io/biocontainers/pandas:2.0.0`, used by `SELECT_QTL_BY_ANCESTRY` as before, was not checked for PyYAML.
-  The conda route installs it.
+- The `SELECT_QTL_BY_ANCESTRY` image (`params.qtl_select_container`, default `gwas-qtl-select:1.0`) is built from
+  `containers/qtl_select/Dockerfile` (pandas 2.2.3 + PyYAML 6.0.2, both imported at build time). It replaces the
+  pandas-only `quay.io/biocontainers/pandas:2.0.0`, in which PyYAML was never confirmed. The image was not built in
+  the build session (no container engine); with docker or singularity, build it before the run, or the task fails
+  to find the image. The conda route installs both packages.
 
 ## Tests
 
