@@ -39,7 +39,9 @@ eqtl:
     name: "OneK1K PBMC sc-eQTL"
     description: "Single-cell eQTL from 1.27M PBMCs, 14 immune cell types"
     url: "https://onek1k.org/"
-    publication: "Yazar et al. Science 2022"
+    publication: "Yazar S et al. Science 2022;376:eabf3041"
+    pmid: "35389779"
+    doi: "10.1126/science.abf3041"
     access: "public"
     types: [eqtl, sc_eqtl]
     tissues: [pbmc]
@@ -116,8 +118,10 @@ eqtl:
   scqtlbase:
     name: "scQTLbase"
     description: "Integrated human single-cell eQTL database - 304 datasets"
-    url: "https://www.bioinfo.org/scqtlbase/"
-    publication: "NAR 2024"
+    url: "http://bioinfo.szbl.ac.cn/scQTLbase"  # URL as printed in the paper's abstract
+    publication: "Ding R et al. Nucleic Acids Res 2024;52:D1010-D1017"
+    pmid: "37791879"
+    doi: "10.1093/nar/gkad781"
     access: "public"
     types: [sc_eqtl]
     tissues: [multiple]
@@ -187,7 +191,10 @@ eqtl:
   afgr_eqtl:
     name: "African Functional Genomics Resource (AFGR)"
     description: "eQTL/sQTL from 6 African populations"
-    publication: "PMID: 37993712"
+    publication: "DeGorter MK et al. Transcriptomics and chromatin accessibility in multiple African population samples. bioRxiv 2023 (preprint, not peer-reviewed)"
+    pmid: "37986808"
+    doi: "10.1101/2023.11.04.564839"
+    citation_note: "PMID corrected 2026-12-18: the previous value 37993712 is an unrelated Nature 2023 paper (caspase-4 structure). PubMed showed no journal version of AFGR as of 2026-12-18; re-check before publication."
     access: "public"
     types: [eqtl, sqtl, sv_eqtl]
     tissues: [lcl]
@@ -335,7 +342,10 @@ caqtl:
   afgr_caqtl:
     name: "AFGR caQTL"
     description: "African chromatin accessibility QTL"
-    publication: "PMID: 37993712"
+    publication: "DeGorter MK et al. Transcriptomics and chromatin accessibility in multiple African population samples. bioRxiv 2023 (preprint, not peer-reviewed)"
+    pmid: "37986808"
+    doi: "10.1101/2023.11.04.564839"
+    citation_note: "PMID corrected 2026-12-18: the previous value 37993712 is an unrelated Nature 2023 paper (caspase-4 structure). PubMed showed no journal version of AFGR as of 2026-12-18; re-check before publication."
     access: "public"
     types: [caqtl]
     tissues: [lcl]
@@ -381,7 +391,7 @@ caqtl:
   diverse_pop_caqtl:
     name: "Multi-ancestry caQTL Fine-mapping"
     description: "caQTL from 10 diverse populations for fine-mapping"
-    publication: "eLife 2019"
+    publication: "eLife 2019 (UNVERIFIED: no matching paper found in PubMed on 2026-12-18)"
     access: "public"
     types: [caqtl]
     tissues: [lcl]
@@ -392,14 +402,18 @@ caqtl:
       EAS: 0.10
       SAS: 0.10
     genome_build: "GRCh37"
-    availability: "VERIFIED - Publication data"
+    availability: "UNVERIFIED - source paper not found in PubMed (2026-12-18); disabled until a citation is confirmed"
     priority_leukemia: 2
-    enabled: true
+    enabled: false
 
   snATAC_pbmc:
     name: "snATAC-seq PBMC caQTL"
     description: "Cell type-specific caQTL from single-nucleus ATAC"
-    publication: "PMC10298776"
+    publication: "Benaglio P et al. PLoS Genet 2023;19:e1010759"
+    pmid: "37289818"
+    pmcid: "PMC10298776"
+    doi: "10.1371/journal.pgen.1010759"
+    n_donors: 13  # per the abstract
     access: "public"
     types: [caqtl, sc_caqtl]
     tissues: [pbmc]
@@ -434,6 +448,9 @@ sqtl:
   afgr_sqtl:
     name: "AFGR sQTL"
     description: "African splicing QTL"
+    publication: "DeGorter MK et al. bioRxiv 2023 (preprint, not peer-reviewed)"
+    pmid: "37986808"
+    doi: "10.1101/2023.11.04.564839"
     access: "public"
     types: [sqtl]
     tissues: [lcl]
@@ -722,22 +739,24 @@ leukemia_specific:
   pediatric_aml_scepi:
     name: "Pediatric AML Single-Cell Epigenetics"
     description: "mtscATAC-seq in pediatric AML"
-    publication: "Blood 2025"
+    publication: "Blood 2025 (UNVERIFIED: no matching paper found in PubMed on 2026-12-18)"
     access: "public"
     types: [sc_atac, clonal_tracking]
     tissues: [bone_marrow]
     cell_types: [AML_cells, CD34_HSPCs]
     disease: "pediatric_AML"
     genome_build: "GRCh38"
-    availability: "VERIFIED - 2025 publication"
+    availability: "UNVERIFIED - source paper not found in PubMed (2026-12-18); also not a QTL dataset (no genotype-phenotype associations); disabled"
     priority_leukemia: 1
-    enabled: true
+    enabled: false
 
   pancanqtl_v2:
     name: "PancanQTLv2.0"
     description: "Cancer eQTL across 33 TCGA cancer types with fine-mapping, drug response, and immune infiltration"
     url: "https://hanlaboratory.com/PancanQTLv2/"
-    publication: "NAR 2024"
+    publication: "Chen C et al. Nucleic Acids Res 2024;52:D1400-D1406"
+    pmid: "37870463"
+    doi: "10.1093/nar/gkad916"
     access: "public"
     types: [eqtl, fine_mapped_eqtl]
     tissues: 33  # cancer types
@@ -761,11 +780,13 @@ leukemia_specific:
   pancan_meqtl:
     name: "Pancan-meQTL"
     description: "Cancer methylation QTL across TCGA cancer types"
-    url: "https://hanlaboratory.com/pancanmeQTL/"
-    publication: "NAR 2019"
+    url: "https://hanlaboratory.com/pancanmeQTL/"  # UNVERIFIED; the paper gives http://bioinfo.life.hust.edu.cn/Pancan-meQTL/
+    publication: "Gong J et al. Nucleic Acids Res 2019;47:D1066-D1072"
+    pmid: "30203047"
+    doi: "10.1093/nar/gky814"
     access: "public"
     types: [mqtl]
-    tissues: 33  # cancer types
+    tissues: 23  # cancer types per the paper (this entry said 33 until 2026-12-18)
     genome_build: "GRCh38"
     availability: "VERIFIED - Web database"
     priority_leukemia: 2
@@ -774,7 +795,10 @@ leukemia_specific:
   cancer_immunity_qtl:
     name: "CancerImmunityQTL"
     description: "Genetic variants affecting immune cell infiltration in tumors"
-    publication: "NAR 2021"
+    url: "http://www.cancerimmunityqtl-hust.com/"  # as printed in the paper's abstract
+    publication: "Tian J et al. Nucleic Acids Res 2021;49:D1065-D1073"
+    pmid: "33010176"
+    doi: "10.1093/nar/gkaa805"
     access: "public"
     types: [immunqtl]
     tissues: [tumor]
@@ -1390,7 +1414,9 @@ databases:
     name: "SingleQ"
     description: "Single-cell eQTL database across human tissues"
     url: "https://academic.oup.com/database/article/doi/10.1093/database/baae010/7624893"
-    publication: "Database 2024"
+    publication: "Zhou Z et al. Database (Oxford) 2024;baae010"
+    pmid: "38459946"
+    doi: "10.1093/database/baae010"
     access: "public"
     types: [sc_eqtl]
     features:
@@ -1428,7 +1454,9 @@ pharmacogenomics:
     name: "PancanQTLv2 Drug Response"
     description: "Cancer eQTL associations with drug response across 33 cancer types"
     url: "https://hanlaboratory.com/PancanQTLv2/"
-    publication: "NAR 2024"
+    publication: "Chen C et al. Nucleic Acids Res 2024;52:D1400-D1406"
+    pmid: "37870463"
+    doi: "10.1093/nar/gkad916"
     access: "public"
     types: [eqtl, drug_response_eqtl]
     n_cancer_types: 33
