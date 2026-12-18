@@ -396,6 +396,28 @@ PRS_ANCESTRY_PROPS = EUR:0.35,AFR:0.15,AMR:0.50
 # MSUS_MEM = 32G
 # MSUS_TIME: MultiSuSiE: time limit per window task  [Slurm time, e.g. 4:00:00]
 # MSUS_TIME = 4:00:00
+# COLOC_RT_METHOD: colocalisation of related traits on the same children (bin/run_colocalization.R --mode related_traits; docs/methods/RELATED_TRAITS_COLOC.md): hyprcoloc = HyPrColoc with complete sample overlap and the estimated trait correlation (one causal variant per trait), mvsusie = mvSuSiE joint fine-mapping (mvsusieR::mvsusie_rss, several causal variants), both = the two side by side  [hyprcoloc | mvsusie | both]
+# COLOC_RT_METHOD = both
+# COLOC_RT_NULL_Z: related traits: the trait correlation is that of the z-scores of LD-pruned variants with abs(z) below this in every trait (mashr's estimate_null_correlation_simple rule)  [a number > 0]
+# COLOC_RT_NULL_Z = 2
+# COLOC_RT_MIN_NULL: related traits: fewest null variants the correlation may be estimated from; fewer stops the run  [whole number >= 1]
+# COLOC_RT_MIN_NULL = 1000
+# COLOC_RT_BETA_COL: related traits: the effect column of each trait's table (log hazard ratio for EFS/OS, linear-trend beta for MRD level)  [comma-separated names]
+# COLOC_RT_BETA_COL = BETA_TOTAL
+# COLOC_RT_SE_COL: related traits: the SE column; SE_P_TOTAL agrees with the saddlepoint-corrected p, so z = effect / SE carries that calibration  [comma-separated names]
+# COLOC_RT_SE_COL = SE_P_TOTAL
+# COLOC_RT_COX_PRIOR: related traits, HyPrColoc: a Cox trait is given the binary-outcome prior scale (logit, 0.2/SE) or the continuous one (identity, 0.15/SE)  [logit | identity]
+# COLOC_RT_COX_PRIOR = logit
+# COLOC_RT_LFSR: related traits, mvSuSiE: a credible set is called shared by a trait when its lfsr there is below this  [a number strictly between 0 and 1]
+# COLOC_RT_LFSR = 0.01
+# COLOC_RT_L: related traits, mvSuSiE: most causal effects per region (L)  [whole number >= 1]
+# COLOC_RT_L = 10
+# COLOC_RT_COVERAGE: related traits, mvSuSiE: credible-set coverage  [a number strictly between 0 and 1]
+# COLOC_RT_COVERAGE = 0.95
+# COLOC_RT_PATTERNS: related traits, mvSuSiE: sharing patterns added to the canonical prior (singletons and all-shared), NAME=T1+T2,...; none = only the canonical ones  [a path or value]
+# COLOC_RT_PATTERNS = EFS_OS=EFS+OS
+# COLOC_RT_RLIB: related traits: an R library put first on .libPaths() before the engines load, holding susieR >= 0.15.54 and mvsusieR (bin/install_related_traits_pkgs.sh); the gwas-r env's susieR 0.14.2 serves coloc and cannot serve mvsusieR; empty = none  [a path or value]
+# COLOC_RT_RLIB =
 # STRUCTURE_SOURCE: step 0: ingest the bundle's PCs and GRM (bundle), or compute them (compute, the comparator)  [bundle | compute]
 # STRUCTURE_SOURCE = bundle
 # SKIP_PCAIR: skip step 0 and reuse the structure already in results/pcair  [true | false]
