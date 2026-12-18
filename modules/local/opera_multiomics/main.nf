@@ -1,309 +1,172 @@
-/*
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    OPERA (Omics PlEiotRopic Association) Multi-Omics Analysis
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    OPERA jointly analyzes GWAS and multi-omics xQTL summary statistics to
-    identify molecular phenotypes associated with complex traits through
-    shared causal variants (pleiotropy).
+// OPERA: multi-omics association of molecular exposures (QTL datasets) with a GWAS trait
+// (Wu et al. 2023, Cell Genomics 3:100344, PMID 37601976; program: github.com/wuyangf7/OPERA).
+//
+// Every number these processes publish is computed by the OPERA program itself. bin/opera_tools.py writes
+// OPERA's inputs (a BESD per QTL dataset, the GWAS as a GCTA-COJO .ma file), runs OPERA's two stages as its
+// README gives them (stage 1 --estimate-pi; stage 2 per chromosome with --prior-pi-file / --prior-var-file,
+// --print-smr-res, --print-combo-ppa-res) and parses OPERA's own output files. Nothing here computes a
+// posterior. (Until 18 Dec 2026 this file named a container that does not exist and, without OPERA, wrote a
+// "marginal_ppa" of 1 - min(1, P * x): that number was made up and is gone.)
+//
+// FAIL CLOSED: the container is containers/opera/Dockerfile (the official opera_Linux binary; the zip and the
+// binary are both pinned by sha256), named by params.opera_container. When the binary is not found, or OPERA
+// does not write a file it must write, opera_tools.py exits non-zero and the task fails; no result is written.
+// The stub blocks (nextflow -stub) write header-only files so the wiring can be checked without OPERA; they
+// are never results.
+//
+// LD: --bfile must be an LD reference of the GWAS stratum's own ancestry (the subworkflow joins it by ancestry
+// and stops when a stratum has none). OPERA is not run on a multi-ancestry (meta / POOLED) GWAS: one LD
+// reference cannot describe it. See docs/methods/OPERA_QTL.md.
 
-    Reference: Wu et al. Cell Genomics 2023
-    GitHub: https://github.com/wuyangf7/OPERA
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-*/
-
-process OPERA_PREPARE {
-    tag "$meta.trait - $meta.ancestry"
+process OPERA_MAKE_BESD {
+    tag "${meta.stratum}:${meta.dataset}:${meta.qtl_type}"
     label 'process_low'
 
+    container "${params.opera_container}"
+
+    // qtl: one dataset's standardised table (PREPARE_QTL_DATA); ld_bim: the stratum's LD reference .bim
+    // (QTL variant IDs are renamed to its IDs); gene_pos: gene, chr, bp[, strand] ([] when the table has them)
     input:
-    tuple val(meta), path(gwas_sumstats)
-    path xqtl_list   // TSV with: name, type, path (eQTL, mQTL, caQTL, pQTL, sQTL)
-    path ld_reference
+    tuple val(meta), path(qtl), path(ld_bim, stageAs: 'ld/*'), path(gene_pos, stageAs: 'gene_pos/*')
 
     output:
-    tuple val(meta), path("${prefix}_opera_input/"), emit: opera_input
+    tuple val(meta), path("${prefix}.besd"), path("${prefix}.esi"), path("${prefix}.epi"), path("${prefix}.probe_map.tsv"), emit: besd
+    tuple val(meta), path("${prefix}.make_query.log"), emit: log
     path "versions.yml", emit: versions
 
     when:
     task.ext.when == null || task.ext.when
 
     script:
-    def args = task.ext.args ?: ''
-    prefix = task.ext.prefix ?: "${meta.id}.${meta.ancestry}.${meta.trait}"
+    prefix = task.ext.prefix ?: "${meta.stratum}.${meta.dataset}.${meta.qtl_type}"
+    def gp = gene_pos ? "--gene-pos ${gene_pos}" : ''
     """
-    mkdir -p ${prefix}_opera_input
-
-    # Standardize GWAS sumstats to OPERA format
-    # Required columns: SNP, A1, A2, FREQ, BETA, SE, P, N
-    python3 << 'EOF'
-import pandas as pd
-
-gwas = pd.read_csv("${gwas_sumstats}", sep="\\t", compression='gzip' if "${gwas_sumstats}".endswith('.gz') else None)
-
-# Map common column names
-col_map = {
-    'ID': 'SNP', 'RSID': 'SNP', 'MarkerName': 'SNP', 'SNP_ID': 'SNP',
-    'ALT': 'A1', 'EFFECT_ALLELE': 'A1', 'A1': 'A1',
-    'REF': 'A2', 'OTHER_ALLELE': 'A2', 'A2': 'A2',
-    'AF': 'FREQ', 'EAF': 'FREQ', 'MAF': 'FREQ', 'FREQ': 'FREQ',
-    'BETA': 'BETA', 'Effect': 'BETA', 'B': 'BETA',
-    'SE': 'SE', 'StdErr': 'SE',
-    'P': 'P', 'Pvalue': 'P', 'PVAL': 'P',
-    'N': 'N', 'NMISS': 'N', 'Neff': 'N'
-}
-
-gwas.rename(columns={c: col_map.get(c, c) for c in gwas.columns}, inplace=True)
-
-# Ensure required columns
-required = ['SNP', 'A1', 'A2', 'BETA', 'SE', 'P']
-for col in required:
-    if col not in gwas.columns:
-        raise ValueError(f"Missing required column: {col}")
-
-# Add FREQ/N if missing
-if 'FREQ' not in gwas.columns:
-    gwas['FREQ'] = 0.5  # placeholder
-if 'N' not in gwas.columns:
-    gwas['N'] = ${meta.n_samples ?: 10000}
-
-gwas[['SNP', 'A1', 'A2', 'FREQ', 'BETA', 'SE', 'P', 'N']].to_csv(
-    "${prefix}_opera_input/gwas.ma", sep="\\t", index=False
-)
-EOF
-
-    # Create xQTL list file for OPERA
-    # Each line: name,type,path
-    cp ${xqtl_list} ${prefix}_opera_input/xqtl_list.txt
+    opera_tools.py make-query \\
+        --qtl ${qtl} --dataset '${meta.dataset}' --qtl-type '${meta.qtl_type}' \\
+        --bim ${ld_bim} ${gp} \\
+        --out ${prefix}.query.txt --probe-map ${prefix}.probe_map.tsv --log ${prefix}.make_query.log
+    opera_tools.py make-besd --query ${prefix}.query.txt --out ${prefix} --log ${prefix}.make_query.log
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":
-        python: \$(python3 --version | sed 's/Python //')
+        opera_binary_sha256: \$(sha256sum "\$(command -v "\${OPERA_BIN:-opera}")" | cut -d' ' -f1)
     END_VERSIONS
+    """
+
+    stub:
+    prefix = task.ext.prefix ?: "${meta.stratum}.${meta.dataset}.${meta.qtl_type}"
+    """
+    touch ${prefix}.besd ${prefix}.esi ${prefix}.epi ${prefix}.make_query.log
+    printf 'probe_id\\tdataset\\tqtl_type\\tgene\\n' > ${prefix}.probe_map.tsv
+    printf '"${task.process}":\\n    opera_binary_sha256: stub\\n' > versions.yml
     """
 }
 
 process OPERA_RUN {
-    tag "$meta.trait - $meta.ancestry"
+    tag "${meta.id ?: meta.trait} - ${meta.ancestry}"
     label 'process_high'
 
-    container 'quay.io/biocontainers/opera:1.0.0'  // Placeholder - use actual OPERA container
+    container "${params.opera_container}"
 
+    // exposures: one [besd_prefix, dataset, qtl_type] per BESD; besd_files / probe_maps: those BESDs' files;
+    // ld_files: the stratum's LD reference .bed/.bim/.fam
     input:
-    tuple val(meta), path(opera_input_dir)
-    path ld_reference
-    val xqtl_types  // e.g., "eQTL,mQTL,caQTL"
+    tuple val(meta), path(gwas), val(exposures), path(besd_files, stageAs: 'besd/*'), path(probe_maps, stageAs: 'besd/*'), path(ld_files, stageAs: 'ld/*')
+    val gwas_n
 
     output:
-    tuple val(meta), path("${prefix}.opera.txt"), emit: results
-    tuple val(meta), path("${prefix}.opera.multi.txt"), emit: multi_omics
-    tuple val(meta), path("${prefix}.opera.log"), emit: log
+    tuple val(meta), path("${prefix}.opera.tsv"),           emit: opera
+    tuple val(meta), path("${prefix}.opera.combo.tsv"),     emit: combo
+    tuple val(meta), path("${prefix}.opera.smr.tsv"),       emit: smr
+    tuple val(meta), path("${prefix}.opera.priors.tsv"),    emit: priors
+    tuple val(meta), path("${prefix}.opera.exposures.tsv"), emit: exposures
+    tuple val(meta), path("${prefix}.opera.log"),           emit: log
     path "versions.yml", emit: versions
 
     when:
     task.ext.when == null || task.ext.when
 
     script:
-    def args = task.ext.args ?: ''
-    prefix = task.ext.prefix ?: "${meta.id}.${meta.ancestry}.${meta.trait}"
+    // the prefix has COLOC_RUN's shape (<id>.<stratum>.<trait>): COLOC_COMBINE reads the stratum from it
+    prefix = task.ext.prefix ?: "${meta.id ?: meta.trait}.${meta.ancestry}.${meta.trait}"
+    def bed = (ld_files instanceof List ? ld_files : [ld_files]).find { it.name.endsWith('.bed') }
+    if (!bed) error "OPERA_RUN ${prefix}: no .bed among the LD reference files ${ld_files}"
+    def bfile = "ld/${bed.baseName}"
+    def n = meta.n ?: gwas_n
+    def n_arg = (n != null && "${n}" != 'null') ? "--n ${n}" : ''
+    def exp_rows = exposures.collect { p, d, t -> "besd/${p}\\t${d}\\t${t}\\tbesd/${p}.probe_map.tsv\\n" }.join('')
     """
-    # OPERA analysis
-    # Step 1: Estimate global proportions (pi) across configurations
-    # Step 2: Compute posterior probabilities for each configuration
-    # Step 3: Compute marginal PPA and joint PPA
+    printf 'besd_prefix\\tdataset\\tqtl_type\\tprobe_map\\n${exp_rows}' > exposures.tsv
 
-    opera \\
-        --bfile ${ld_reference} \\
-        --gwas-summary ${opera_input_dir}/gwas.ma \\
-        --xqtl-list ${opera_input_dir}/xqtl_list.txt \\
-        --out ${prefix}.opera \\
-        --thread-num ${task.cpus} \\
-        ${args} \\
-        2>&1 | tee ${prefix}.opera.log
-
-    # If OPERA binary not available, use R implementation
-    if [ ! -f "${prefix}.opera.txt" ]; then
-        Rscript << 'EOF'
-        # Simplified OPERA-like analysis using SMR methodology
-        library(data.table)
-
-        # Read GWAS
-        gwas <- fread("${opera_input_dir}/gwas.ma")
-
-        # Read xQTL list
-        xqtl_list <- fread("${opera_input_dir}/xqtl_list.txt", header=FALSE)
-        colnames(xqtl_list) <- c("name", "type", "path")
-
-        results <- data.frame()
-
-        for (i in 1:nrow(xqtl_list)) {
-            xqtl_name <- xqtl_list\$name[i]
-            xqtl_type <- xqtl_list\$type[i]
-            xqtl_path <- xqtl_list\$path[i]
-
-            if (file.exists(xqtl_path)) {
-                xqtl <- tryCatch(fread(xqtl_path), error = function(e) NULL)
-
-                if (!is.null(xqtl)) {
-                    # Simple colocalization-like analysis
-                    # Merge on SNP
-                    merged <- merge(gwas, xqtl, by.x = "SNP", by.y = names(xqtl)[1])
-
-                    if (nrow(merged) > 100) {
-                        # Compute PPA (simplified)
-                        # In real OPERA, this uses Bayesian framework
-                        ppa <- 1 - min(1, merged\$P * merged[[ncol(merged)]])
-
-                        results <- rbind(results, data.frame(
-                            xqtl_name = xqtl_name,
-                            xqtl_type = xqtl_type,
-                            n_snps_overlap = nrow(merged),
-                            top_snp = merged\$SNP[which.min(merged\$P)],
-                            gwas_pval = min(merged\$P),
-                            marginal_ppa = mean(ppa)
-                        ))
-                    }
-                }
-            }
-        }
-
-        if (nrow(results) > 0) {
-            fwrite(results, "${prefix}.opera.txt", sep="\\t")
-            fwrite(results, "${prefix}.opera.multi.txt", sep="\\t")
-        } else {
-            writeLines("No xQTL associations found", "${prefix}.opera.txt")
-            writeLines("No multi-omics associations found", "${prefix}.opera.multi.txt")
-        }
-EOF
-    fi
+    opera_tools.py make-ma --gwas ${gwas} --bim ${bfile}.bim --out ${prefix}.gwas.ma ${n_arg} --log ${prefix}.make_ma.log
+    opera_tools.py run \\
+        --exposures exposures.tsv \\
+        --gwas-ma ${prefix}.gwas.ma \\
+        --bfile ${bfile} \\
+        --thresh-ppa ${params.opera_thresh_ppa} \\
+        --thresh-heidi ${params.opera_thresh_heidi} \\
+        --threads ${task.cpus} \\
+        --out ${prefix}
+    cat ${prefix}.make_ma.log >> ${prefix}.opera.log
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":
-        opera: "1.0.0"
+        opera_binary_sha256: \$(sha256sum "\$(command -v "\${OPERA_BIN:-opera}")" | cut -d' ' -f1)
     END_VERSIONS
+    """
+
+    stub:
+    prefix = task.ext.prefix ?: "${meta.id ?: meta.trait}.${meta.ancestry}.${meta.trait}"
+    """
+    printf 'chr\\tgwas_snp\\tgwas_bp\\tn_exposures\\tgene\\tqtl_type\\tdataset\\tprobe_ids\\tprobe_bp\\tppa\\tp_heidi\\tsource\\treported_by_opera\\tthresholds\\n' > ${prefix}.opera.tsv
+    printf 'chr\\tgwas_snp\\tgwas_bp\\tcombination\\tn_exposures\\tdataset\\tqtl_type\\tgene\\tprobe_ids\\tppa\\tp_heidi\\n' > ${prefix}.opera.combo.tsv
+    printf 'probeID\\tdataset\\tqtl_type\\tgene\\tsmr_beta\\tsmr_se\\tsmr_p\\tp_HEIDI\\n' > ${prefix}.opera.smr.tsv
+    printf 'parameter\\tindex\\tpattern\\tmean\\tsd\\n' > ${prefix}.opera.priors.tsv
+    printf 'besd_prefix\\tdataset\\tqtl_type\\tprobe_map\\n' > ${prefix}.opera.exposures.tsv
+    echo 'stub run: OPERA was not run' > ${prefix}.opera.log
+    printf '"${task.process}":\\n    opera_binary_sha256: stub\\n' > versions.yml
     """
 }
 
 process OPERA_VISUALIZE {
-    tag "$meta.trait"
+    tag "${meta.id ?: meta.trait} - ${meta.ancestry}"
     label 'process_low'
 
-    conda "conda-forge::r-base=4.3 conda-forge::r-ggplot2 conda-forge::r-dplyr conda-forge::r-pheatmap"
+    conda "conda-forge::r-ggplot2 conda-forge::r-data.table"
     container "${ workflow.containerEngine == 'singularity' && !task.ext.singularity_pull_docker_container ?
         'https://depot.galaxyproject.org/singularity/r-ggplot2:3.4.4' :
         'quay.io/biocontainers/r-ggplot2:3.4.4' }"
 
     input:
-    tuple val(meta), path(opera_results)
+    tuple val(meta), path(opera_tsv)
 
     output:
     tuple val(meta), path("${prefix}.opera_summary.pdf"), emit: summary_plot
-    tuple val(meta), path("${prefix}.opera_heatmap.pdf"), emit: heatmap
     path "versions.yml", emit: versions
 
     when:
     task.ext.when == null || task.ext.when
 
     script:
-    def args = task.ext.args ?: ''
-    prefix = task.ext.prefix ?: "${meta.id}.${meta.trait}"
+    prefix = task.ext.prefix ?: "${meta.id ?: meta.trait}.${meta.ancestry}.${meta.trait}"
     """
     #!/usr/bin/env Rscript
-
-    library(ggplot2)
-    library(dplyr)
-    library(pheatmap)
-
-    # Read OPERA results
-    opera <- tryCatch(
-        read.table("${opera_results}", header = TRUE, sep = "\\t", stringsAsFactors = FALSE),
-        error = function(e) NULL
-    )
-
-    if (is.null(opera) || nrow(opera) == 0) {
-        # Create placeholder plots
-        pdf("${prefix}.opera_summary.pdf", width = 10, height = 8)
-        plot.new()
-        text(0.5, 0.5, "No significant OPERA results", cex = 2)
-        dev.off()
-
-        pdf("${prefix}.opera_heatmap.pdf", width = 8, height = 8)
-        plot.new()
-        text(0.5, 0.5, "No data for heatmap", cex = 2)
-        dev.off()
+    suppressPackageStartupMessages({ library(data.table); library(ggplot2) })
+    # opera.tsv: the associations OPERA itself reported (PPA >= --thresh-ppa and p_HEIDI >= --thresh-heidi)
+    d <- fread("${opera_tsv}")
+    pdf("${prefix}.opera_summary.pdf", width = 9, height = 6)
+    if (nrow(d) == 0) {
+        plot.new(); text(0.5, 0.5, "OPERA reported no association at its PPA / HEIDI thresholds")
     } else {
-        # Summary barplot by xQTL type
-        p_summary <- ggplot(opera, aes(x = reorder(xqtl_name, -marginal_ppa),
-                                       y = marginal_ppa,
-                                       fill = xqtl_type)) +
-            geom_bar(stat = "identity") +
-            geom_hline(yintercept = 0.5, linetype = "dashed", color = "red") +
-            scale_fill_brewer(palette = "Set2", name = "QTL Type") +
-            labs(title = paste("OPERA Multi-Omics Analysis:", "${meta.trait}"),
-                 subtitle = "Marginal Posterior Probability of Association",
-                 x = "xQTL Dataset",
-                 y = "Marginal PPA") +
-            coord_flip() +
-            theme_bw() +
-            theme(axis.text.y = element_text(size = 8))
-
-        ggsave("${prefix}.opera_summary.pdf", p_summary, width = 10, height = 8)
-
-        # Heatmap of associations by xQTL type and gene
-        if ("gene" %in% colnames(opera)) {
-            opera_wide <- opera %>%
-                select(xqtl_type, gene, marginal_ppa) %>%
-                tidyr::pivot_wider(names_from = xqtl_type,
-                                   values_from = marginal_ppa,
-                                   values_fill = 0) %>%
-                as.data.frame()
-            rownames(opera_wide) <- opera_wide\$gene
-            opera_wide\$gene <- NULL
-
-            pdf("${prefix}.opera_heatmap.pdf", width = 8, height = 8)
-            pheatmap(as.matrix(opera_wide),
-                     main = "Multi-Omics PPA by Gene",
-                     color = colorRampPalette(c("white", "orange", "red"))(100),
-                     cluster_rows = TRUE,
-                     cluster_cols = TRUE,
-                     show_rownames = nrow(opera_wide) < 50)
-            dev.off()
-        } else {
-            # Alternative heatmap by dataset
-            pdf("${prefix}.opera_heatmap.pdf", width = 8, height = 6)
-            opera_mat <- matrix(opera\$marginal_ppa, ncol = 1)
-            rownames(opera_mat) <- opera\$xqtl_name
-            colnames(opera_mat) <- "PPA"
-            pheatmap(opera_mat,
-                     main = "OPERA PPA by Dataset",
-                     color = colorRampPalette(c("white", "orange", "red"))(100),
-                     cluster_rows = TRUE,
-                     cluster_cols = FALSE)
-            dev.off()
-        }
+        d[, label := paste0(gene, " (", qtl_type, ")")]
+        d <- d[order(-ppa)][seq_len(min(.N, 40))]
+        print(ggplot(d, aes(x = reorder(label, ppa), y = ppa, fill = factor(n_exposures))) +
+              geom_col() + coord_flip() +
+              labs(x = NULL, y = "PPA (computed by OPERA)", fill = "exposures",
+                   title = "Associations OPERA reported (top 40 by PPA)") +
+              theme_minimal())
     }
-
-    writeLines(c(
-        '"${task.process}":',
-        paste0('    R: "', R.version.string, '"')
-    ), "versions.yml")
+    invisible(dev.off())
+    writeLines(c('"${task.process}":', paste0('    ggplot2: "', as.character(packageVersion("ggplot2")), '"')), "versions.yml")
     """
 }
-
-/*
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    SUMMARY
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    OPERA analyzes:
-    - eQTL: Gene expression associations
-    - mQTL: DNA methylation associations
-    - caQTL: Chromatin accessibility associations
-    - pQTL: Protein abundance associations
-    - sQTL: Splicing associations
-    - hQTL: Histone modification associations
-
-    Output:
-    - Marginal PPA for each molecular phenotype
-    - Joint PPA for combinations of phenotypes
-    - Identification of shared causal variants
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-*/
