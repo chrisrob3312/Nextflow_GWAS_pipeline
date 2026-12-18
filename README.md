@@ -15,7 +15,7 @@ This pipeline addresses the critical need for ancestry-aware genetic analysis by
 4. **Within-ancestry fine-mapping**: PolyFun+SuSIE for annotation-prioritized fine-mapping
 5. **Multi-ancestry fine-mapping**: MultiSuSiE for one trait at a time across the ancestry strata (each with its own estimates and in-sample LD; survival and quantitative traits), MG-FLASH-FM for related traits, SuSiE-ME as an option
 6. **Ancestry-aware PRS**: Multiple methods including PRS-CSx, GAUDI, and local ancestry-informed approaches
-7. **Heritability analysis**: Ancestry-specific h² and cross-ancestry genetic correlations
+7. **Heritability analysis**: Ancestry-specific h² and cross-ancestry genetic correlations (Nextflow: standard LDSC; cov-LDSC, S-LDXR and admix-kit r_admix through `bin/estimate_heritability.R` — status table in [docs/methods/HERITABILITY.md](docs/methods/HERITABILITY.md))
 8. **Functional annotation**: MAGMA, FUMA, LAVA, FLAMES with cell-type specificity
 9. **Diverse QTL colocalization**: Curated datasets beyond GTEx for blood/immune, mQTL, caQTL, and more
 10. **Survival analysis**: SPA-Cox for time-to-event GWAS

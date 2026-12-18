@@ -1,6 +1,7 @@
 // Heritability Estimation Module
 // Multiple methods appropriate for admixed populations
-// cov-LDSC (preferred for admixed), GREML, BOLT-REML
+// cov-LDSC (in-sample, covariate-adjusted LD scores), GREML, BOLT-REML
+// Not included by any workflow: the HERITABILITY subworkflow runs standard LDSC. See docs/methods/HERITABILITY.md.
 
 process HERITABILITY_LDSC {
     tag "${meta.id} - ${meta.ancestry}"
@@ -43,23 +44,28 @@ process HERITABILITY_LDSC {
 }
 
 process HERITABILITY_COV_LDSC {
-    tag "${meta.id}"
+    tag "${meta.id} - ${meta.ancestry}"
     label 'process_medium'
 
-    // cov-LDSC: Covariate-stratified LDSC for admixed populations
-    conda "bioconda::ldsc conda-forge::r-data.table"
+    // cov-LDSC (Luo et al. 2021, Hum Mol Genet 30:1521, PMID 33987664): LD scores computed in the GWAS
+    // samples themselves after the covariates/PCs are regressed out of every SNP (bin/cov_ldsc_scores.py),
+    // then ldsc.py --h2 with those scores as both the reference and the regression weights.
+    // Needs python3 + numpy, ldsc.py and munge_sumstats.py on PATH. A missing tool or input fails the task;
+    // nothing is estimated without them. This module is not wired into the HERITABILITY subworkflow
+    // (which runs standard LDSC only); see docs/methods/HERITABILITY.md.
+    conda "bioconda::ldsc conda-forge::r-data.table conda-forge::r-optparse conda-forge::numpy"
     container "${ workflow.containerEngine == 'singularity' && !task.ext.singularity_pull_docker_container ?
         'docker://your-registry/ldsc:latest' :
         'your-registry/ldsc:latest' }"
 
     input:
-    tuple val(meta), path(sumstats)
-    path ld_scores
-    path ancestry_file
-    val ancestries                   // Comma-separated list
+    tuple val(meta), path(sumstats), path(bed), path(bim), path(fam)
+    path cov_file                    // FID IID PC1..PCk (+ other covariates), the GWAS model's covariates
 
     output:
-    tuple val(meta), path("${prefix}.heritability.rds"), emit: h2
+    tuple val(meta), path("${prefix}.h2_results.tsv"), emit: h2
+    tuple val(meta), path("${prefix}.heritability.rds"), emit: rds
+    tuple val(meta), path("${prefix}.covld.*.l2.*"), emit: ldscores
     tuple val(meta), path("${prefix}*.log"), emit: logs
     path "versions.yml", emit: versions
 
@@ -68,21 +74,23 @@ process HERITABILITY_COV_LDSC {
 
     script:
     def args = task.ext.args ?: ''
-    prefix = task.ext.prefix ?: "${meta.id}.${meta.trait}"
+    prefix = task.ext.prefix ?: "${meta.id}.${meta.ancestry}.${meta.trait}"
     """
     estimate_heritability.R \\
         --method cov_ldsc \\
         --sumstats ${sumstats} \\
-        --ld_scores ${ld_scores} \\
-        --ancestry_file ${ancestry_file} \\
-        --ancestries ${ancestries} \\
+        --bfile ${bed.baseName} \\
+        --cov_file ${cov_file} \\
+        --ancestry ${meta.ancestry} \\
+        --trait ${meta.trait} \\
         --output_prefix ${prefix} \\
         --verbose \\
         ${args}
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":
-        cov_ldsc: "1.0.0"
+        ldsc: \$(ldsc.py --version 2>&1 | head -1 || echo "unknown")
+        cov_ldsc_scores: "bin/cov_ldsc_scores.py (independent reimplementation of Luo et al. 2021)"
     END_VERSIONS
     """
 }

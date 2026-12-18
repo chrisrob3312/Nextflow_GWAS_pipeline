@@ -77,7 +77,7 @@ nextflow run main.nf \
 | `tractor_genesis_adapter.sh` | Tractor→GENESIS local ancestry-aware GWAS | `tractor_genesis_adapter` |
 | `calculate_cohort_ld.sh` | Cohort-specific LD calculation by ancestry | `cohort_ld` |
 | `harmonize_qtl.sh` | QTL harmonization and liftover | `qtl_harmonization` |
-| `estimate_heritability.sh` | Heritability estimation (cov-LDSC, GREML) | `heritability` |
+| `estimate_heritability.sh` | Heritability and cross-ancestry rg (cov-LDSC, LDSC, GREML, BOLT-REML, S-LDXR, admix-kit r_admix); see docs/methods/HERITABILITY.md | `heritability` |
 | `run_coloc.sh` | Colocalization analysis (planned) | `coloc` |
 | `run_env_mr_mega.sh` | env-MR-MEGA meta-analysis (planned) | `mr_mega_env` |
 

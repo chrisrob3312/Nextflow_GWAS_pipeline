@@ -47,7 +47,7 @@ flowchart TD
     VIS["VISUALIZATION<br/>Manhattan, QQ, Miami"]
     FM["FINE_MAPPING<br/>PolyFun+SuSiE (within) / MultiSuSiE (one trait), MG-FLASH-FM (related traits), SuSiE-ME (multi)"]
     COLOC["COLOCALIZATION (parallel)<br/>coloc.susie | HyPrColoc | OPERA<br/>on the QTL megaset"]
-    H2["HERITABILITY<br/>cov-LDSC, GCTA, local-ancestry h2"]
+    H2["HERITABILITY<br/>LDSC (cov-LDSC, S-LDXR, r_admix via script)"]
     PRS["PRS_WORKFLOW<br/>PRS-CSx + GAUDI, DiscoDivas, SDPR_admix, MUSSEL, PROSPER<br/>validation: overall AND per stratum"]
     FUNC["FUNCTIONAL_ANNOT<br/>MAGMA, FUMA, LAVA, FLAMES"]
     GXG["GXG_INTERACTION (end of pipeline)<br/>hits + known loci + custom list -> LD prune<br/>pairwise SNP x SNP: pooled + per stratum<br/>ancestry modification of the interaction"]
@@ -102,7 +102,7 @@ flowchart TD
 | `FINE_MAPPING` | filtered sumstats, LD reference / cohort LD | credible sets, PIPs | COLOC |
 | `MULTISUSIE_PLAN` -> `MULTISUSIE_FIT` -> `MULTISUSIE_MERGE` (`modules/local/multisusie`; `single_trait_fm = 'multisusie'`, the default) | per survival / quantitative trait, each Tractor-GENESIS group's table, null model (`TRACTOR_GENESIS` keeps it when MultiSuSiE is selected) and VCF (`PLINK_TO_VCF`) | `windows.tsv`, `hits.tsv`, `inputs/`; one fit per window; `<trait>.multisusie.pip.tsv.gz`, `.credible_sets.tsv` (`docs/methods/MULTISUSIE.md`) | COLOC (credible sets) |
 | `COLOCALIZATION` (`COLOC_RUN` = `bin/run_colocalization.R`) | every ancestry-stratified GWAS (standard + Tractor-GENESIS) and the meta/POOLED GWAS; QTL megaset pooled by type (`curated_qtl_sources.yml` via `download_qtl_datasets.R`, `harmonize_qtl.R`); optional cohort LD | per GWAS: `.coloc_susie.tsv`, `.hyprcoloc.tsv`, `.opera.tsv`; per trait: `coloc_combined.tsv`, `coloc_consensus.tsv`, shared / divergent / meta-only tables, PP4 heatmap | REP |
-| `HERITABILITY` | sumstats, meta results, LD reference | h2 per stratum, local-ancestry h2, genetic correlations | REP |
+| `HERITABILITY` | sumstats, meta results, LD reference | LDSC h2 per stratum, genetic correlations (cov-LDSC, S-LDXR and r_admix run through `bin/estimate_heritability.R`; see docs/methods/HERITABILITY.md) | REP |
 | `PRS_WORKFLOW` (`PRS_METHOD` = `bin/calculate_prs_admixed.R`) | ancestry-specific sumstats per trait, LD reference, full-cohort genotypes, local ancestry, phenotype with PC-AiR PCs | per method: weights and `.sscore`; `<trait>.la_partial.scores.tsv` (Tractor dosages x Tractor-GENESIS betas: the part of each score on EUR / AFR / AMR haplotypes); `<trait>.validation.tsv` (OVERALL + one row per stratum, AUC / R2 / C-index); `prs_comparison.tsv`, `best_prs.tsv` (best overall and per stratum, disparity flags) | REP |
 | `FUNCTIONAL_ANNOT` | meta or filtered sumstats | MAGMA / FUMA / LAVA / FLAMES outputs | REP |
 | `GXG_INTERACTION` (`bin/run_gxg_interaction.R`) | see section 4 | see section 4 | REP |
