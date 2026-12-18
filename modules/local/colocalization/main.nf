@@ -152,6 +152,15 @@ process COLOC_COMBINE {
     if (!"smr_p" %in% names(all)) all[, smr_p := NA_real_]
     if (!"posterior_prob" %in% names(all)) all[, posterior_prob := NA_real_]
     if (!"qtl_type" %in% names(all)) all[, qtl_type := NA_character_]
+    # SMR counts as evidence only through its own call: significant = BH FDR within QTL type over rows whose
+    # lead QTL variant passed the instrument threshold (run_colocalization.R --smr_fdr, --smr_peqtl). A raw
+    # smr_p < 0.05 is uncorrected and has no HEIDI test, so it is never used here (18 Dec 2026). An SMR table
+    # without the significant / instrument_ok columns (older run) counts as not significant: it fails closed.
+    if (!"significant" %in% names(all)) all[, significant := NA]
+    if (!"instrument_ok" %in% names(all)) all[, instrument_ok := NA]
+    all[, smr_significant := method == "smr" & as.logical(significant) %in% TRUE & as.logical(instrument_ok) %in% TRUE]
+    if (any(all\$method == "smr") && !all(c("significant", "instrument_ok") %in% names(sm)))
+        message("WARNING: an SMR table has no significant / instrument_ok column (made before 18 Dec 2026); its rows count as not significant")
 
     fwrite(all, "${prefix}.coloc_combined.tsv", sep = "\\t")
 
@@ -179,20 +188,27 @@ process COLOC_COMBINE {
         max_pp4 = suppressWarnings(max(PP4, na.rm = TRUE)),
         max_hyprcoloc_pp = suppressWarnings(max(posterior_prob, na.rm = TRUE)),
         min_smr_p = suppressWarnings(min(smr_p, na.rm = TRUE)),
+        smr_significant = any(smr_significant, na.rm = TRUE),
         max_opera_ppa = suppressWarnings(max(ppa, na.rm = TRUE))
     ), by = .(gene, qtl_type)]
     cons[is.infinite(max_pp4), max_pp4 := NA]; cons[is.infinite(max_hyprcoloc_pp), max_hyprcoloc_pp := NA]; cons[is.infinite(min_smr_p), min_smr_p := NA]
     cons[is.infinite(max_opera_ppa), max_opera_ppa := NA]
-    # OPERA's own default PPA threshold is 0.9 (--thresh-ppa); its rows are already the ones it reported at that threshold
-    strong <- with(cons, max_pp4 >= 0.8 | max_hyprcoloc_pp >= 0.8 | min_smr_p < 0.05 | max_opera_ppa >= 0.9)
-    cons[, confidence := fifelse(n_methods >= 2 & strong, "high",
-                         fifelse(max_pp4 >= 0.5 | max_hyprcoloc_pp >= 0.5 | min_smr_p < 0.05 | max_opera_ppa >= 0.5, "medium", "low"))]
+    # OPERA's own default PPA threshold is 0.9 (--thresh-ppa); its rows are already the ones it reported at that threshold.
+    # high: two or more methods tested the gene and a colocalisation method (coloc PP4, HyPrColoc, OPERA PPA, which
+    # all weigh a shared causal variant against two linked ones) is strong. SMR alone never makes a gene high: its
+    # single-SNP test has no HEIDI here, so it cannot tell one causal variant from linkage (Zhu et al. 2016).
+    # medium: a colocalisation method at 0.5, or SMR significant (FDR + instrument). min_smr_p is kept as a
+    # descriptive column only; it is uncorrected.
+    # (NA, a method that did not test the gene, counts as no evidence: %in% TRUE)
+    coloc_strong <- with(cons, (max_pp4 >= 0.8 | max_hyprcoloc_pp >= 0.8 | max_opera_ppa >= 0.9) %in% TRUE)
+    some_evidence <- with(cons, (max_pp4 >= 0.5 | max_hyprcoloc_pp >= 0.5 | smr_significant | max_opera_ppa >= 0.5) %in% TRUE)
+    cons[, confidence := fifelse(n_methods >= 2 & coloc_strong, "high", fifelse(some_evidence, "medium", "low"))]
     cons[is.na(confidence), confidence := "low"]
     setorder(cons, -n_methods, -max_pp4, na.last = TRUE)
     fwrite(cons, "${prefix}.coloc_consensus.tsv", sep = "\\t")
 
     comp <- byqt[, .(n_genes = length(unique(gene)),
-                    n_significant = sum(PP4 >= 0.8 | posterior_prob >= 0.8 | smr_p < 0.05 | ppa >= 0.9, na.rm = TRUE)),
+                    n_significant = sum(PP4 >= 0.8 | posterior_prob >= 0.8 | smr_significant | ppa >= 0.9, na.rm = TRUE)),
                 by = .(method, stratum, qtl_type)]
     fwrite(comp, "${prefix}.method_comparison.tsv", sep = "\\t")
     cat("Combined", nrow(all), "rows;", nrow(cons), "gene x QTL-type consensus entries;",

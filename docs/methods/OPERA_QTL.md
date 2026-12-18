@@ -17,7 +17,7 @@ Before 18 Dec 2026 the pipeline's "OPERA" was not OPERA:
 
 | method | what computes it | output |
 |---|---|---|
-| `smr` (`run_colocalization.R --methods smr`, the default in `COLOC_RUN` and SLURM step 4) | the single-SNP SMR test of Zhu et al. 2016 (Nat Genet 48:481, PMID 27019110) at the lead QTL variant, in R. **No HEIDI test.** BH FDR within each QTL type (`--smr_fdr`). | `<prefix>.smr.tsv`, `.smr.significant.tsv` |
+| `smr` (`run_colocalization.R --methods smr`, the default in `COLOC_RUN` and SLURM step 4) | the single-SNP SMR test of Zhu et al. 2016 (Nat Genet 48:481, PMID 27019110) at the lead QTL variant, in R. **No HEIDI test.** The lead variant is an instrument only at QTL p < `--smr_peqtl` (5e-8, the SMR software's `--peqtl-smr` default); BH FDR within each QTL type over the instrumented rows (`--smr_fdr`), and `significant` is TRUE only for those. In `COLOC_COMBINE` an SMR row counts only through `significant` (never its raw `smr_p`), and only toward `medium`: `high` needs a colocalisation method (coloc PP4 >= 0.8, HyPrColoc >= 0.8 or OPERA PPA >= 0.9) with two or more methods testing the gene, because without HEIDI the SMR test cannot tell one causal variant from linkage. | `<prefix>.smr.tsv`, `.smr.significant.tsv` |
 | `opera` | the OPERA program of Wu et al. 2023 (Cell Genomics 3:100344, PMID 37601976), github.com/wuyangf7/OPERA, run through `bin/opera_tools.py` | `<prefix>.opera.tsv` (the associations OPERA reported), `.opera.combo.tsv` (the PPA of every combination), `.opera.smr.tsv` (OPERA's pairwise SMR and HEIDI), `.opera.priors.tsv`, `.opera.log` |
 
 `bin/opera_tools.py` computes no statistic of its own. It does five things:

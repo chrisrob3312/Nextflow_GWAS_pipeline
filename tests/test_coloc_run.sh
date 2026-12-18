@@ -134,6 +134,17 @@ s2="$(awk -F'\t' 'NR > 1 && $3 == "S2" && $1 == "G1" { print $4, $7, $13 }' "${T
     || bad "smr: rc=$rc S1='$s1' S2='$s2' $(tail -4 <<< "$out")"
 [[ "$(awk -F'\t' '$1 == "smr"' "${TD}/out.coloc_skipped.tsv" | wc -l)" -eq 0 ]] && has "$out" "Testing 2 genes across 1 QTL types" \
     && ok "SMR: G2 tested too (its lead is in the GWAS); the Testing line names 2 genes" || bad "smr genes: $(grep Testing <<< "$out")"
+# 4b. SMR instrument threshold (--smr_peqtl, 5e-8 = SMR's --peqtl-smr default): G1's lead (QTL p 1e-9) is an instrument,
+#     G2's (1e-4) is not: its row is kept, with no FDR and never significant; the FDR is over instrumented rows only
+inst() { awk -F'\t' 'NR == 1 { for (i = 1; i <= NF; i++) h[$i] = i; next } { print $h["gene"] "/" $h["dataset"] "|" $h["instrument_ok"] "|" $h["fdr_within_qtl"] "|" $h["significant"] }' "${TD}/out.smr.tsv" | sort | paste -sd' ' -; }
+v="$(inst)"
+[[ "$v" == "G1/S1|TRUE|0.550492482749823|FALSE G1/S2|TRUE|0.550492482749823|FALSE G2/S1|FALSE||FALSE" ]] && has "$out" "with an instrument (QTL p < 5e-08 ): 2" \
+    && ok "SMR: a lead QTL variant at p >= 5e-8 (G2, 1e-4) is no instrument: kept, no FDR, never significant; FDR over G1's two rows only" \
+    || bad "smr instrument: '$v' $(grep 'pairs tested' <<< "$out")"
+out="$(co --qtl_types eqtl --methods smr --smr_peqtl 1e-3)"; rc=$?
+[[ $rc -eq 0 && "$(inst)" == *"G2/S1|TRUE|"* ]] && ok "SMR: --smr_peqtl 1e-3 makes G2's lead (1e-4) an instrument" || bad "smr_peqtl: rc=$rc $(inst)"
+out="$(co --qtl_types eqtl --methods smr --smr_peqtl 0)"; rc=$?
+[[ $rc -ne 0 ]] && has "$out" "--smr_peqtl must be in (0, 1]" && ok "SMR: --smr_peqtl 0 refused" || bad "smr_peqtl 0: rc=$rc $(tail -2 <<< "$out")"
 
 # 5. HyPrColoc: traits lined up by SNP and allele (sQTL rows reversed and swapped)
 out="$(TOY_HYPR_DUMP="${TD}/hypr.tsv" co --qtl_types eqtl,sqtl --methods coloc_susie,hyprcoloc --tier2_threshold 0.5)"; rc=$?
@@ -285,6 +296,25 @@ g9="$(awk -F'\t' 'NR > 1 && $1 == "G9"' "${TD}/comb/os.coloc_consensus.tsv" 2>/d
 [[ $rc -eq 0 && "$g1" == "coloc_susie;opera|0.95|high" && "$g2" == "sqtl|opera" && "$g9" -eq 0 ]] \
     && ok "COLOC_COMBINE: OPERA's 2-exposure row splits into G1/eqtl (with coloc_susie: high, max_opera_ppa 0.95) and G2/sqtl; OPERA's own .opera.smr.tsv not read as SMR" \
     || bad "combine opera: rc=$rc g1='$g1' g2='$g2' g9=$g9 $(tail -3 <<< "$cout")"
+# 18. COLOC_COMBINE and SMR: only SMR's own call (significant = BH FDR over instrumented rows) counts, never a raw
+#     smr_p < 0.05, and SMR (no HEIDI) never makes a gene high on its own, even with a second method that tested it
+rm -f "${TD}"/comb/results/*
+printf 'qtl_type\tgene\tdataset\tmethod\tPP4\neqtl\tGA\tS1\tcoloc.abf\t0.1\neqtl\tGB\tS1\tcoloc.abf\t0.1\neqtl\tGC\tS1\tcoloc.abf\t0.9\neqtl\tGD\tS1\tcoloc.abf\t0.1\n' \
+    > "${TD}/comb/results/os.AFR.os.coloc_susie.tsv"
+printf 'gene\tqtl_type\tdataset\tqtl_pvalue\tsmr_p\tinstrument_ok\tfdr_within_qtl\tsignificant\n' > "${TD}/comb/results/os.AFR.os.smr.tsv"
+printf 'GA\teqtl\tS1\t1e-12\t1e-6\tTRUE\t1e-5\tTRUE\nGB\teqtl\tS1\t1e-12\t0.01\tTRUE\t0.2\tFALSE\nGC\teqtl\tS1\t1e-12\t0.5\tTRUE\t0.6\tFALSE\nGD\teqtl\tS1\t1e-4\t1e-6\tFALSE\t\tFALSE\n' \
+    >> "${TD}/comb/results/os.AFR.os.smr.tsv"
+cout="$(cd "${TD}/comb" && Rscript combine.R 2>&1)"; rc=$?
+cf() { awk -F'\t' -v g="$1" 'NR == 1 { for (i = 1; i <= NF; i++) h[$i] = i; next } $1 == g { print $h["n_methods"] "|" $h["smr_significant"] "|" $h["confidence"] }' "${TD}/comb/os.coloc_consensus.tsv" 2>/dev/null; }
+nsig="$(awk -F'\t' 'NR == 1 { for (i = 1; i <= NF; i++) h[$i] = i; next } $h["method"] == "smr" { print $h["n_significant"] }' "${TD}/comb/os.method_comparison.tsv" 2>/dev/null)"
+[[ $rc -eq 0 && "$(cf GA)" == "2|TRUE|medium" && "$(cf GB)" == "2|FALSE|low" && "$(cf GC)" == "2|FALSE|high" && "$(cf GD)" == "2|FALSE|low" && "$nsig" == 1 ]] \
+    && ok "COLOC_COMBINE: SMR significant alone -> medium, not high (GA); raw smr_p 0.01 not significant -> low (GB); coloc PP4 0.9 -> high (GC); no instrument -> low (GD); method_comparison counts 1 SMR" \
+    || bad "combine smr: rc=$rc GA=$(cf GA) GB=$(cf GB) GC=$(cf GC) GD=$(cf GD) nsig='$nsig' $(tail -3 <<< "$cout")"
+printf 'gene\tqtl_type\tdataset\tsmr_p\nGA\teqtl\tS1\t1e-9\n' > "${TD}/comb/results/os.AFR.os.smr.tsv"
+cout="$(cd "${TD}/comb" && Rscript combine.R 2>&1)"; rc=$?
+[[ $rc -eq 0 && "$(cf GA)" == "2|FALSE|low" ]] && has "$cout" "has no significant / instrument_ok column" \
+    && ok "COLOC_COMBINE: an SMR table without significant / instrument_ok (older run) counts as not significant, with a WARNING" \
+    || bad "combine old smr: rc=$rc GA=$(cf GA) $(tail -3 <<< "$cout")"
 
 echo "coloc_run passed ${pass}, failed ${failn}"
 [[ $failn -eq 0 ]]

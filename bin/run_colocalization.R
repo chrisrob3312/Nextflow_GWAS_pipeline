@@ -17,7 +17,10 @@
 #    - Run on ALL QTL types simultaneously
 #
 # 3. SMR (--methods smr): the single-SNP SMR test (Zhu et al. 2016, Nat Genet 48:481, PMID 27019110) at
-#    each (dataset, gene)'s lead QTL variant, computed here; no HEIDI test. BH FDR within each QTL type.
+#    each (dataset, gene)'s lead QTL variant, computed here; no HEIDI test. Only a lead variant with
+#    QTL p < --smr_peqtl (5e-8, the SMR software's --peqtl-smr default and the instrument threshold of the
+#    paper) is an instrument; BH FDR within each QTL type over those rows alone, the others are kept with
+#    instrument_ok = FALSE and are never significant.
 #    (Until 18 Dec 2026 this ran under the name "opera" whenever the opera program was missing.)
 #
 # 4. OPERA (--methods opera): the OPERA program itself (Wu et al. 2023, Cell Genomics, PMID 37601976),
@@ -121,6 +124,10 @@ option_list <- list(
                              "and without it HyPrColoc does not run (the log says so)")),
     make_option(c("--smr_fdr"), type = "numeric", default = 0.05,
                 help = "SMR (--methods smr): BH FDR within each QTL type at which a row is marked significant [default: 0.05]"),
+    make_option(c("--smr_peqtl"), type = "numeric", default = 5e-8,
+                help = paste("SMR (--methods smr): the lead QTL variant is an instrument only at QTL p below this;",
+                             "other rows are written with instrument_ok = FALSE, no FDR, never significant",
+                             "[default: 5e-8, the SMR software's --peqtl-smr default (Zhu et al. 2016)]")),
     make_option(c("--opera_fdr"), type = "numeric", default = NULL,
                 help = "REMOVED 18 Dec 2026 (stops if given): it was the FDR of the R SMR, now --smr_fdr; OPERA reports PPA (--opera_thresh_ppa)"),
     make_option(c("--min_shared_snps"), type = "integer", default = 10,
@@ -213,6 +220,10 @@ opt <- parse_args(OptionParser(
 # ignored; --include_all_qtl_types defaulted to TRUE as a store_true, so every run tested all six
 # types and --qtl_types was never read (each SLURM array task ran all six); OPERA could not be
 # switched off (store_true, default TRUE): --no_opera does it now, as does leaving it out of --methods
+if (!is.finite(opt$smr_peqtl) || opt$smr_peqtl <= 0 || opt$smr_peqtl > 1)
+    stop("--smr_peqtl must be in (0, 1] (got ", opt$smr_peqtl, ")", call. = FALSE)
+if (!is.finite(opt$smr_fdr) || opt$smr_fdr <= 0 || opt$smr_fdr > 1)
+    stop("--smr_fdr must be in (0, 1] (got ", opt$smr_fdr, ")", call. = FALSE)
 if (!is.null(opt$opera_fdr)) stop("--opera_fdr was removed (18 Dec 2026): the R SMR test's FDR is --smr_fdr; OPERA reports its own PPA ",
                                   "(--opera_thresh_ppa) and no R stand-in for OPERA remains", call. = FALSE)
 unused <- c("ld_dir", "region", "regions_file", "gene", "max_causal", "coloc_method", "qtl_megaset")
@@ -289,6 +300,7 @@ cat(sprintf("║ QTL types: %-53s ║\n", paste(qtl_types, collapse = ", ")))
 cat(sprintf("║ Methods: %-55s ║\n", paste(methods, collapse = ", ")))
 cat(sprintf("║ PP4 threshold: %-49.2f ║\n", opt$pp4_threshold))
 if (run_smr) cat(sprintf("║ SMR FDR: %-55.3f ║\n", opt$smr_fdr))
+if (run_smr) cat(sprintf("║ SMR instrument QTL p <: %-40.3g ║\n", opt$smr_peqtl))
 if (run_opera) cat(sprintf("║ OPERA PPA / HEIDI thresholds: %-34s ║\n", paste(opt$opera_thresh_ppa, opt$opera_thresh_heidi, sep = " / ")))
 cat("╚══════════════════════════════════════════════════════════════════╝\n\n")
 
@@ -736,14 +748,19 @@ if (run_smr) {
     smr_file <- paste0(opt$output_prefix, ".smr.tsv")
     if (length(smr_results) > 0) {
         smr_dt <- rbindlist(smr_results, fill = TRUE)
-        # FDR within each QTL type, Bonferroni across types (descriptive)
-        smr_dt[, fdr_within_qtl := p.adjust(smr_p, method = "BH"), by = qtl_type]
+        # Instrument: the lead QTL variant must pass --smr_peqtl (Zhu et al. 2016; SMR's --peqtl-smr). A row
+        # that does not is kept for the record but gets no FDR and is never significant.
+        smr_dt[, instrument_ok := !is.na(qtl_pvalue) & qtl_pvalue < opt$smr_peqtl]
+        # FDR within each QTL type over the instrumented rows only, Bonferroni across types (descriptive)
+        smr_dt[, fdr_within_qtl := NA_real_]
+        smr_dt[instrument_ok == TRUE, fdr_within_qtl := p.adjust(smr_p, method = "BH"), by = qtl_type]
         smr_dt[, bonf_across_qtl := pmin(smr_p * length(qtl_types), 1)]
-        smr_dt[, significant := fdr_within_qtl < opt$smr_fdr]
+        smr_dt[, significant := instrument_ok & !is.na(fdr_within_qtl) & fdr_within_qtl < opt$smr_fdr]
         smr_dt[, method := "SMR (single SNP, lead QTL variant, no HEIDI)"]
         smr_dt <- smr_dt[order(smr_p)]
         fwrite(smr_dt, smr_file, sep = "\t")
-        cat("  pairs tested:", nrow(smr_dt), " significant (BH FDR <", opt$smr_fdr, "within type):", sum(smr_dt$significant, na.rm = TRUE), "\n")
+        cat("  pairs tested:", nrow(smr_dt), " with an instrument (QTL p <", opt$smr_peqtl, "):", sum(smr_dt$instrument_ok),
+            " significant (BH FDR <", opt$smr_fdr, "within type, instrumented rows):", sum(smr_dt$significant, na.rm = TRUE), "\n")
         cat("  SMR results:", smr_file, "\n")
         sig <- smr_dt[significant == TRUE]
         if (nrow(sig) > 0) fwrite(sig, paste0(opt$output_prefix, ".smr.significant.tsv"), sep = "\t")
