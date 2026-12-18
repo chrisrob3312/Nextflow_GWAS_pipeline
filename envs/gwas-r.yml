@@ -30,10 +30,21 @@
 # env is built. Its dependencies are listed below so that only hyprcoloc itself is compiled; they
 # are unpinned (each exists with an r-base 4.5 build) so the solver can match them to the rest:
 #   conda activate "$GWAS_ENVS_DIR/gwas-r"
-#   Rscript -e 'remotes::install_github("jrs95/hyprcoloc@0348bbdd977be731d82e4efda115a9bed63cd44f",
-#                                      dependencies = FALSE, upgrade = "never", build_vignettes = FALSE)'
-# The colocalization job refuses to start, naming the package, if coloc, susieR or hyprcoloc is
+#   bin/install_related_traits_pkgs.sh "$CONDA_PREFIX/lib/R/library" hyprcoloc
+# (18 Dec 2026) That commit does not compile against Eigen 3.4 (RcppEigen >= 0.3.4): two of its C++ files index a matrix
+# with doubles. The install script fetches the same commit, applies containers/hyprcoloc/eigen34_index.patch (an
+# Eigen::Index cast at those calls, nothing else) and installs it; the remotes::install_github line used before fails to
+# build there. The colocalization job refuses to start, naming the package, if coloc, susieR or hyprcoloc is
 # missing. pROC (optional, RUN_PRS validation) is not here.
+#
+# Related traits (bin/run_colocalization.R --mode related_traits, COLOC_RT_*; docs/methods/RELATED_TRAITS_COLOC.md):
+# hyprcoloc as above, and for COLOC_RT_METHOD = mvsusie or both, mvsusieR 0.3.0 (Zou et al. 2026, Nat Genet). mvsusieR
+# needs susieR >= 0.15.54 and this env pins susieR 0.14.2 for coloc 5.2.3, so mvsusieR, its newer susieR and mashr go
+# into a library of their own, never this env's, and the run is given it with COLOC_RT_RLIB (--rt_rlib):
+#   bin/install_related_traits_pkgs.sh <dir> mvsusie
+# None of them was checked as a conda package where this was written; the script builds each from a pinned GitHub
+# commit and needs GMP, GSL, BLAS/LAPACK and a Fortran compiler. Built and run on R 4.3.3 on 18 Dec 2026; no conda
+# solve and no R 4.5 build of them was run.
 #
 # Primo (Gleason et al. 2020, Genome Biol 21:236, PMID 32912334; 18 Dec 2026): joint GWAS + multi-omic QTL
 # association patterns, run by bin/run_primo.R (modules/local/primo). Primo is on neither channel; it and lcmix

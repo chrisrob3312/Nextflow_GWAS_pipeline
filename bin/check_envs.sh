@@ -82,6 +82,11 @@ gwas_r_check() {
     else
         echo "note    hyprcoloc    not installed: needed only with RUN_COLOC=true (install: envs/gwas-r.yml)"
     fi
+    if [[ -n "${COLOC_RT_RLIB:-}" ]] && R_LIBS="${COLOC_RT_RLIB}" Rscript "${REPO}/bin/check_r_libs.R" mvsusieR mashr >/dev/null 2>&1; then
+        echo "ok      mvsusieR     installed in COLOC_RT_RLIB (used by --mode related_traits with COLOC_RT_METHOD mvsusie or both)"
+    else
+        echo "note    mvsusieR     not found in COLOC_RT_RLIB: needed only by --mode related_traits with COLOC_RT_METHOD mvsusie or both (install: bin/install_related_traits_pkgs.sh <dir> mvsusie)"
+    fi
     if Rscript "${REPO}/bin/check_r_libs.R" Primo lcmix limma >/dev/null 2>&1; then
         echo "ok      Primo        installed with lcmix and limma (used by the PRIMO module)"
     else
