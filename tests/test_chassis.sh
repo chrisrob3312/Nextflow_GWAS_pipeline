@@ -3440,13 +3440,19 @@ if [[ -n "${REAL_RSCRIPT}" ]] && "${REAL_RSCRIPT}" -e 'quit(status = !all(sapply
     out="$(co --qtl_types eqtl --region 1:1-2 --max_causal 5)"; rc=$?
     [[ $rc -ne 0 ]] && has "$out" "not implemented: --region, --max_causal (parsed but never used by this script" \
         && ok "--region / --max_causal (parsed, never used): the run stops naming them, not ignored" || bad "unused opts: rc=$rc $(tail -2 <<< "$out")"
-    out="$(co --qtl_types eqtl --methods opera)"; rc=$?
+    # 18 Dec 2026: the R "OPERA fallback" is the SMR method now (--methods smr); --methods opera runs the OPERA
+    # program only and needs --geno, so these checks use smr
+    out="$(co --qtl_types eqtl --methods smr)"; rc=$?
     [[ $rc -eq 0 ]] && has "$out" "Testing 2 genes across 1 QTL types" && has "$out" "coloc.susie not run (--methods does not name coloc_susie)" \
-        && [[ "$(cut -f2 "${TD}/out.opera.tsv" | tail -n +2 | sort -u | paste -sd, -)" == eqtl ]] \
-        && ok "--qtl_types eqtl honoured (one type, not all six); --methods opera runs OPERA's R fallback only" || bad "qtl_types: rc=$rc $(tail -4 <<< "$out")"
+        && [[ "$(cut -f2 "${TD}/out.smr.tsv" | tail -n +2 | sort -u | paste -sd, -)" == eqtl ]] && [[ ! -e "${TD}/out.opera.tsv" ]] \
+        && ok "--qtl_types eqtl honoured (one type, not all six); --methods smr runs the R SMR test only (no OPERA table)" || bad "qtl_types: rc=$rc $(tail -4 <<< "$out")"
     out="$(co --qtl_types eqtl --methods opera --no_opera)"; rc=$?
-    [[ $rc -eq 0 ]] && has "$out" "OPERA not run (--no_opera)" && ! has "$out" "Testing 2 genes" && ok "--no_opera switches OPERA off" || bad "no_opera: rc=$rc $(tail -3 <<< "$out")"
-    out="$(co --include_all_qtl_types --methods opera)"; rc=$?
+    [[ $rc -eq 0 ]] && has "$out" "OPERA not run (--no_opera)" && ! has "$out" "Testing 2 genes" && ! has "$out" "needs --geno" \
+        && ok "--no_opera switches OPERA off, before its --geno check" || bad "no_opera: rc=$rc $(tail -3 <<< "$out")"
+    out="$(co --qtl_types eqtl --methods opera)"; rc=$?
+    [[ $rc -ne 0 ]] && has "$out" "--methods opera needs --geno" && [[ ! -e "${TD}/out.opera.tsv" ]] \
+        && ok "--methods opera without --geno stops before any work (no R stand-in)" || bad "opera no geno: rc=$rc $(tail -3 <<< "$out")"
+    out="$(co --include_all_qtl_types --methods smr)"; rc=$?
     [[ $rc -ne 0 ]] && has "$out" "QTL file(s) missing for --qtl_types eqtl,sqtl,pqtl,mqtl,caqtl,hqtl: qtl/sqtl.harmonized.tsv.gz" \
         && ok "--include_all_qtl_types asks for all six, and a missing QTL file stops the run, named (it used to be skipped, exit 0)" || bad "all types: rc=$rc $(tail -2 <<< "$out")"
     if ! "${REAL_RSCRIPT}" -e 'quit(status = !requireNamespace("coloc", quietly = TRUE))' >/dev/null 2>&1; then
@@ -3540,11 +3546,23 @@ bash -n "${C}/bin/common_practice_gwas.sh" && bash -n "${C}/slurm/submit_common_
     && ok "common_practice_gwas.sh, submit_common_practice.sh and test_common_practice.sh pass bash -n" || bad "bash -n of the common-practice scripts failed"
 
 section "PRS, heritability, coloc: a non-zero system() exit stops the script; STEP 5 says the report is not implemented (30 Nov 2026)"
+# A call site is checked when it goes through run_checked(), or assigns rc <- system(...) / system2(...) and tests
+# rc on the next line. Any other system() / system2() call is unchecked. A script with no external call passes
+# with 0 sites (18 Dec 2026: run_colocalization.R's only call is system2 in its OPERA tool(), rc tested; the old
+# count saw neither system2 nor 0 sites as a pass).
 for f in calculate_prs_admixed.R estimate_heritability.R run_colocalization.R; do
-    k="$(grep -c '^[^#]*run_checked(cmd\|^[^#]*run_checked([a-z0-9_]*_cmd\|^ *rc <- system(cmd, ignore' "${C}/bin/${f}")"
-    [[ "$k" -gt 0 && "$(grep -v 'run_checked <- function\|rc <- system(' "${C}/bin/${f}" | grep -c '^[^#]*[^_a-z]system(')" -eq 0 ]] \
-        && ok "${f}: every system() call's exit status is checked (${k} call site(s))" || bad "${f}: unchecked system(): $(grep -n 'system(' "${C}/bin/${f}" | grep -v 'run_checked\|rc <- system')"
+    k="$(grep -c '^[^#]*run_checked(cmd\|^[^#]*run_checked([a-z0-9_]*_cmd' "${C}/bin/${f}")"
+    k2="$(awk '/^[^#]*rc <- system2?\(/ { want = NR + 1; next } NR == want && /if \(rc != 0\)|if \(!identical\(as.integer\(rc\), 0L\)\)/ { n++ } END { print n + 0 }' "${C}/bin/${f}")"
+    k3="$(grep -c '^[^#]*rc <- system2\?(' "${C}/bin/${f}")"
+    unchecked="$(grep -n '^\([^#]*[^_a-z.]\)\?system2\?(' "${C}/bin/${f}" | grep -v 'rc <- system2\?(')"
+    [[ -z "$unchecked" && "$k2" -eq "$k3" ]] \
+        && ok "${f}: every system() / system2() call's exit status is checked (${k} run_checked site(s), ${k2} rc-tested call(s))" \
+        || bad "${f}: unchecked system(): ${unchecked} (rc tested ${k2} of ${k3})"
 done
+printf 'f <- function() {\n    system2("false")\n    rc <- system("true")\n    cat(rc)\n}\n' > "${W}/unchecked_toy.R"
+unchecked="$(grep -n '^\([^#]*[^_a-z.]\)\?system2\?(' "${W}/unchecked_toy.R" | grep -v 'rc <- system2\?(')"
+k2="$(awk '/^[^#]*rc <- system2?\(/ { want = NR + 1; next } NR == want && /if \(rc != 0\)|if \(!identical\(as.integer\(rc\), 0L\)\)/ { n++ } END { print n + 0 }' "${W}/unchecked_toy.R")"
+[[ -n "$unchecked" && "$k2" -eq 0 ]] && ok "the system() check itself: a bare system2() and an rc never tested are both caught" || bad "system check toy: '${unchecked}' k2=${k2}"
 if [[ -n "${REAL_RSCRIPT}" ]]; then
     out="$("${REAL_RSCRIPT}" -e 'for (x in parse(commandArgs(TRUE)[1])) if (is.call(x) && identical(x[[1]], as.name("<-")) && identical(x[[2]], as.name("run_checked"))) eval(x)
             r <- tryCatch(run_checked("exit 3", "toy step"), error = function(e) conditionMessage(e)); cat(r, "|", run_checked("true", "ok step"), "\n")' "${C}/bin/estimate_heritability.R" 2>&1)"
